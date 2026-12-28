@@ -32,7 +32,7 @@ return { tests: tests.count(), rerun: names.count() }
 
 ## Benchmarks
 
-Median milliseconds across 11 fresh launches after warm-up on an Intel Mac, including startup and I/O. CPython 3.11.18 and Node 22.18.0. Source tokens use `o200k_base`. [Reproduce the benchmarks](bench/tasks/README.md).
+Median milliseconds across 11 fresh launches after warm-up, including startup and I/O. CPython 3.11.18 and Node 22.18.0. Source tokens use `o200k_base`. [Reproduce the benchmarks](bench/tasks/README.md).
 
 | Workflow | JIALAT ms | Python ms | TypeScript ms | Pre-stripped TS ms | Source tokens (JIA / Py / TS) |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -66,4 +66,4 @@ Median milliseconds across 11 fresh launches after warm-up on an Intel Mac, incl
 - [Runtime and CLI](runtime.md) · [Examples](examples) · [Implementation roadmap](ROADMAP.md)
 - [Language proposal](language.md) · [Toolkit catalog](toolkit.md) · [Module and MCP design](modules.md)
 
-JIALAT 0.2 is experimental. Run trusted scripts only. The runtime has been tested on Intel macOS. Linux and Windows x64 builds have been cross-compiled, with native execution still to verify.
+JIALAT 0.2 is experimental. Run trusted scripts only. Native verification on Linux and Windows is still pending.

@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import random
 import shlex
 import shutil
@@ -147,7 +146,7 @@ def check(work, expected, report, proc):
 def run(args):
     env = {k: v for k, v in os.environ.items() if k not in
            ("NODE_OPTIONS", "NODE_COMPILE_CACHE", "PYTHONPATH", "PYTHONHOME")}
-    meta = dict(os=platform.platform(), rounds=args.rounds, tiktoken=tiktoken.__version__,
+    meta = dict(rounds=args.rounds, tiktoken=tiktoken.__version__,
                 versions={lang: subprocess.check_output([exe, "--version"], text=True, env=env).strip()
                           for lang, exe in zip(LANGS, (args.binary, args.python, args.node))})
     print(meta, flush=True)

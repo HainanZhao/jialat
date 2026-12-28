@@ -6,7 +6,7 @@ The target is the [language proposal](language.md) and [toolkit catalog](toolkit
 
 - [x] Standalone CLI, source parser, check before execution, method grants and bounded output.
 - [x] Cranelift float64 kernels over contiguous buffers and native literal search.
-- [x] Run compute, find and latency examples with an empty PATH on Intel macOS.
+- [x] Run compute, find and latency examples with an empty PATH.
 - [ ] Execute native acceptance tests on Windows and Linux. Cross-compilation and dependency inspection are complete.
 
 ## 0.2 · Task language and reports — implemented

@@ -3,7 +3,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import platform
 import random
 import shlex
 import shutil
@@ -71,7 +70,7 @@ def main():
         p.error("--rounds must be positive")
     env = {k: v for k, v in os.environ.items() if k not in
            ("NODE_OPTIONS", "NODE_COMPILE_CACHE", "PYTHONPATH", "PYTHONHOME")}
-    meta = dict(os=platform.platform(), tiktoken=tiktoken.__version__, rounds=args.rounds,
+    meta = dict(tiktoken=tiktoken.__version__, rounds=args.rounds,
                 versions={name: subprocess.check_output(
                     [binary, "--version"], text=True, env=env).strip()
                     for name, binary in zip(LANGS, (args.binary, args.python, args.node))})
