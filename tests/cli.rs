@@ -67,6 +67,32 @@ fn run(args: &[&str]) -> Value {
 }
 
 #[test]
+fn direct_scripts_share_run_options_and_grants() {
+    let ws = Workspace::new();
+    ws.write("my script.jlt", "return repo.read(\"message.txt\").text");
+    ws.write("message.txt", "hello");
+    let file = format!("{}/my script.jlt", ws.path());
+    assert_eq!(run(&[&file, "--root", ws.path()]), "hello");
+    assert_eq!(invoke(&[&file], "", false)["phase"], "authorize");
+    assert_eq!(
+        run(&["examples/compute.jlt", "--args", r#"{"values":[3,4]}"#]),
+        run(&[
+            "run",
+            "examples/compute.jlt",
+            "--args",
+            r#"{"values":[3,4]}"#
+        ])
+    );
+    assert_eq!(invoke(&["missing.jlt"], "", false)["phase"], "source");
+    for arg in ["--typo.jlt", "typo"] {
+        assert!(invoke(&[arg], "", false)["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown command"));
+    }
+}
+
+#[test]
 fn count_ignores_and_literal_search() {
     let ws = Workspace::new();
     ws.write("src/a.ts", "π parse(parse(\r\nparse(\n");
@@ -83,7 +109,7 @@ fn count_ignores_and_literal_search() {
     assert_eq!(
         run(&[
             "run",
-            "examples/find.jia",
+            "examples/find.jlt",
             "--args",
             args,
             "--root",
@@ -135,7 +161,7 @@ fn output_is_bounded_but_counts_are_exact() {
 }
 #[test]
 fn inspection_and_preflight() {
-    let info = run(&["inspect", "examples/latency.jia"]);
+    let info = run(&["inspect", "examples/latency.jlt"]);
     assert_eq!(info["uses"], json!({"repo":["read"]}));
     assert_eq!(info["kernels"], json!(["excessDelay"]));
     assert_eq!(info["throws"], json!(["DecodeError", "IOError"]));
@@ -203,7 +229,7 @@ fn jit_handles_empty_and_nonempty() {
     ] {
         let args = json!({"values":arr}).to_string();
         assert_eq!(
-            run(&["run", "examples/compute.jia", "--args", &args]),
+            run(&["run", "examples/compute.jlt", "--args", &args]),
             json!(want)
         );
     }
@@ -237,7 +263,7 @@ fn json_to_jit() {
     ws.write("data.json", "[90,100,120,135]");
     let args = [
         "run",
-        "examples/latency.jia",
+        "examples/latency.jlt",
         "--args",
         r#"{"limitMs":100,"path":"data.json"}"#,
         "--root",
@@ -265,7 +291,7 @@ fn rejects_bad_source_and_arguments() {
         r#"{"values":[],"extra":1}"#,
     ] {
         assert_eq!(
-            invoke(&["run", "examples/compute.jia", "--args", bad], "", false)["phase"],
+            invoke(&["run", "examples/compute.jlt", "--args", bad], "", false)["phase"],
             "arguments"
         );
     }
@@ -275,7 +301,7 @@ fn rejects_bad_source_and_arguments() {
 fn stdin_arguments_and_broken_input() {
     assert_eq!(
         invoke(
-            &["run", "examples/compute.jia", "--args", "-"],
+            &["run", "examples/compute.jlt", "--args", "-"],
             r#"{"values":[1,-2,3]}"#,
             true
         ),
@@ -307,7 +333,7 @@ fn report_uses_complete_sorted_file_list_and_creates_once() {
     ws.write("skip.log", "longer");
     ws.write("small.log", "xx");
     ws.write("src.txt", "another");
-    let info = run(&["inspect", "examples/report.jia"]);
+    let info = run(&["inspect", "examples/report.jlt"]);
     assert_eq!(info["defaults"]["minBytes"], 1000000);
     assert_eq!(
         info["uses"],
@@ -315,7 +341,7 @@ fn report_uses_complete_sorted_file_list_and_creates_once() {
     );
     let args = [
         "run",
-        "examples/report.jia",
+        "examples/report.jlt",
         "--root",
         ws.path(),
         "--args",
@@ -466,7 +492,7 @@ fn local_os_and_sensor_provider() {
     assert_eq!(run(&["info"]), run(&["eval", "os.info()", "--os"]));
     let args = [
         "run",
-        "examples/health.jia",
+        "examples/health.jlt",
         "--os",
         "--temperature-file",
         path.to_str().unwrap(),
@@ -489,7 +515,7 @@ fn local_os_and_sensor_provider() {
 fn cron_preview_rejects_injection() {
     let cmd = [
         "run",
-        "examples/cron.jia",
+        "examples/cron.jlt",
         "--cron-program",
         "/opt/jobs/check",
     ];
@@ -513,7 +539,7 @@ fn cron_preview_rejects_injection() {
         invoke(
             &[
                 "run",
-                "examples/cron.jia",
+                "examples/cron.jlt",
                 "--cron-program",
                 "/opt/bin/a%bad"
             ],
@@ -585,7 +611,7 @@ fn ssh_uses_fixed_remote_operation_and_validates_response() {
     );
     let mut args = [
         "run",
-        "examples/remote.jia",
+        "examples/remote.jlt",
         "--ssh-client",
         &client,
         "--ssh-host",
@@ -645,7 +671,7 @@ fn fused_reductions_match_materialized_results_and_refresh_captures() {
 fn typed_file_expressions_keep_read_and_decode_contracts() {
     let ws = Workspace::new();
     ws.write("values.json", "[1.0, 99.5, 100, 101.25]");
-    let expr = include_str!("../bench/tasks/filter.jia");
+    let expr = include_str!("../bench/tasks/filter.jlt");
     assert_eq!(run(&["eval", expr, "--root", ws.path()]), 1);
     assert_eq!(
         invoke(
@@ -668,7 +694,7 @@ fn typed_file_expressions_keep_read_and_decode_contracts() {
 
 #[test]
 fn saved_scripts_infer_their_contract_and_keep_write_grants() {
-    let src = include_str!("../bench/tasks/workflows/triage.jia");
+    let src = include_str!("../bench/tasks/workflows/triage.jlt");
     let info = invoke(&["inspect", "-"], src, true);
     assert_eq!(info["kind"], "script");
     assert_eq!(info["needs"], json!({"repo":"ReadDir","out":"WriteDir"}));
@@ -784,7 +810,7 @@ fn discovery_and_narrow_read_grants() {
     ws.write("src/main.rs", "// TODO and FIXME\n");
     ws.write(".git/hidden", "private");
     let eval = |expr| run(&["eval", expr, "--root", ws.path()]);
-    let result = run(&["run", "examples/workspace.jia", "--root", ws.path()]);
+    let result = run(&["run", "examples/workspace.jlt", "--root", ws.path()]);
     assert_eq!(
         result,
         json!({"manifests":["Cargo.toml","web/package.json"],"instructions":["AGENTS.md","src/AGENTS.md"],"todos":2})
@@ -978,7 +1004,7 @@ exit 7"#,
     );
     let args = [
         "run",
-        "examples/diagnostics.jia",
+        "examples/diagnostics.jlt",
         "--tool",
         &program,
         "--tool-args",

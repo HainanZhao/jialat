@@ -108,17 +108,17 @@ def fixture(work, case, root):
 
 def programs(work, case, args, write):
     stem = case.split("-")[0]
-    for suffix in ("jia", "py", "ts"):
+    for suffix in ("jlt", "py", "ts"):
         filename = f"{stem}.{suffix}"
         shutil.copyfile(SUITE / filename, work / filename)
     strip = 'process.stdout.write(require("node:module").stripTypeScriptTypes(require("node:fs").readFileSync(0,"utf8")))'
     js = subprocess.check_output([args.node, "--no-warnings", "-e", strip],
                                  input=(work / f"{stem}.ts").read_bytes())
     (work / f"{stem}.mjs").write_bytes(js)
-    calls = [[args.binary, "run", f"{stem}.jia", "--root", "."] + (["--write-root", "out"] if write else []),
+    calls = [[args.binary, f"{stem}.jlt", "--root", "."] + (["--write-root", "out"] if write else []),
              [args.python, f"{stem}.py"], [args.node, f"{stem}.ts"], [args.node, f"{stem}.mjs"]]
     result = {}
-    for lang, call, suffix, exe in zip(LANGS, calls, ("jia", "py", "ts", "ts"),
+    for lang, call, suffix, exe in zip(LANGS, calls, ("jlt", "py", "ts", "ts"),
                                        ("jialat", "python3", "node", "node")):
         text = (work / f"{stem}.{suffix}").read_text()
         command = shlex.join([exe, *call[1:]]) + "\n"

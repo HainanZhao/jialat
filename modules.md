@@ -2,7 +2,7 @@
 
 A module is a named contract. A provider implements it. A binding connects the two with a limited set of grants. This lets the same task run against local code, a test fixture or an MCP server. The compiler only needs the contract. Calls use the same syntax as the [standard toolkit](toolkit.md).
 
-```jia
+```jialat
 task openTitles(query: string) needs issues: Issues {
   return [issue.title for issue in try issues.search(query) if issue.open]
 }
@@ -27,7 +27,7 @@ Issues.search(query: string): Issue[] throws ModuleError
 type Issue = { id: int, title: string, open: bool }
 ```
 
-The [demo](tools/demo.py) implements the equivalent of the [example task](examples/issues.jia) in Python. It exercises a local provider and a two-page MCP fixture in memory, checks that the returned records agree and prints the compact view. No JIALAT execution, real server launch or HTTP connection occurs.
+The [demo](tools/demo.py) implements the equivalent of the [example task](examples/issues.jlt) in Python. It exercises a local provider and a two-page MCP fixture in memory, checks that the returned records agree and prints the compact view. No JIALAT execution, real server launch or HTTP connection occurs.
 
 ## Adding a module
 

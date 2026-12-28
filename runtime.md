@@ -8,28 +8,28 @@ A single executable contains the parser, checker, task interpreter, file search,
 
 ```sh
 J=./target/release/jialat
-"$J" inspect examples/latency.jia
-"$J" run examples/latency.jia --root examples --args '{"path":"latency.json","limitMs":100}'
-"$J" run examples/compute.jia --args '{"values":[2,3,4]}'
-"$J" eval 'repo.search("return", inFiles: "**/*.jia").count()' --root examples
+"$J" inspect examples/latency.jlt
+"$J" examples/latency.jlt --root examples --args '{"path":"latency.json","limitMs":100}'
+"$J" examples/compute.jlt --args '{"values":[2,3,4]}'
+"$J" eval 'repo.search("return", inFiles: "**/*.jlt").count()' --root examples
 ```
 
-The latency task returns 55.0. It reads [four measurements](examples/latency.json), decodes a typed array, then compiles and runs [excessDelay](examples/latency.jia). Only two values exceed 100. Their excesses are 20 and 35. The standalone [sumSquares function](examples/compute.jia) returns 29.0.
+The latency task returns 55.0. It reads [four measurements](examples/latency.json), decodes a typed array, then compiles and runs [excessDelay](examples/latency.jlt). Only two values exceed 100. Their excesses are 20 and 35. The standalone [sumSquares function](examples/compute.jlt) returns 29.0.
 
 PowerShell can pass JSON and source over stdin to avoid escaping embedded quotation marks in native command arguments.
 
 ```powershell
 $j = ".\target\release\jialat.exe"
-& $j inspect examples/latency.jia
-'{"path":"latency.json","limitMs":100}' | & $j run examples/latency.jia --root examples --args -
-'{"values":[2,3,4]}' | & $j run examples/compute.jia --args -
-'repo.search("return", inFiles: "**/*.jia").count()' | & $j eval - --root examples
+& $j inspect examples/latency.jlt
+'{"path":"latency.json","limitMs":100}' | & $j examples/latency.jlt --root examples --args -
+'{"values":[2,3,4]}' | & $j examples/compute.jlt --args -
+'repo.search("return", inFiles: "**/*.jlt").count()' | & $j eval - --root examples
 ```
 
 ## Command contract
 
 - `inspect FILE` checks all declarations without opening a workspace or initializing Cranelift. It reports the entry point, inputs, inferred result and errors, named handles, method requirements and numeric functions called.
-- `run FILE --args JSON` executes a top-level script, one named task or one standalone numeric function. Named argument keys must match. Omit `--args` when there are no parameters.
+- `jialat file.jlt` executes a top-level script, a named task or a standalone function. Use `--args JSON` for named parameters. The explicit form `jialat run FILE` accepts the same options, any filename and `-` for stdin.
 - `eval EXPR` evaluates one task expression with the conventional handles listed by `jialat tools`. Fallible calls propagate implicitly in eval. Top-level scripts also propagate failures. In named tasks use `try`.
 - `--root DIR` grants read-only workspace methods under that directory. Use `--allow search` or a comma-separated subset to narrow it. The source file itself is a separate CLI input. The runtime authorizes all reachable methods, including those in untaken branches, before executing any task statement.
 - `--write-root DIR` binds a separate output directory. It permits new JSON files. Add `--allow-create` for text creation and copying. A write fails if the name already exists. An I/O interruption can leave a partial file. Earlier effects persist if another statement fails.
@@ -58,7 +58,7 @@ Numeric functions cannot call other functions or tools. Guarded edits, general h
 
 A script can start with record declarations and use top-level statements. End with `return`. A return value such as `return { hits, over }` infers the field names and types. `inspect` shows the result type and which conventional handles the script uses. Each requires an explicit CLI grant. Use a named task for typed inputs or custom handle names.
 
-The [CI example](bench/tasks/workflows/triage.jia) reads a typed array, filters out quarantined or exhausted tests and creates a JSON file. Flat records share their field names in memory. Simple comparisons can filter rows before constructing projected values. Unsupported predicates use the normal evaluator.
+The [CI example](bench/tasks/workflows/triage.jlt) reads a typed array, filters out quarantined or exhausted tests and creates a JSON file. Flat records share their field names in memory. Simple comparisons can filter rows before constructing projected values. Unsupported predicates use the normal evaluator.
 
 ## Agent toolkit
 
@@ -81,7 +81,7 @@ Use `jialat tools` for all runtime signatures. Filter with `jialat tools git`, `
 ```sh
 J=./target/release/jialat
 "$J" tools repo.search
-"$J" run examples/workspace.jia --root .
+"$J" examples/workspace.jlt --root .
 "$J" eval 'repo.lines("src/main.rs", 1, 8)' --root .
 "$J" eval 'repo.search("TODO|FIXME", inFiles: "src/**/*.rs", regex: true)' --root . --compact
 "$J" eval 'json.at(repo.json("modules/issues.json"), ["name"])' --root .
@@ -96,7 +96,7 @@ J=./target/release/jialat
 ### Inspect a Git worktree
 
 ```sh
-"$J" run examples/review.jia --git-client "$(command -v git)" --git-root .
+"$J" examples/review.jlt --git-client "$(command -v git)" --git-root .
 "$J" eval 'git.diff(staged: true).paths' --git-client "$(command -v git)" --git-root .
 ```
 
@@ -105,7 +105,7 @@ Use a trusted worktree and Git executable. The Git grant covers the whole reposi
 ### Run a host-selected program
 
 ```sh
-"$J" run examples/diagnostics.jia --tool "$(command -v cargo)" --tool-args '["check","--locked"]' --tool-cwd . --timeout-ms 120000
+"$J" examples/diagnostics.jlt --tool "$(command -v cargo)" --tool-args '["check","--locked"]' --tool-cwd . --timeout-ms 120000
 ```
 
 The host selects one executable and a fixed JSON array of string arguments. `tool.run()` cannot change them. It runs without an implicit shell, inherits the host environment and OS permissions, and may be called more than once. A program can access files outside the workspace grant. Only authorize trusted programs and arguments. The working directory defaults to the caller's current directory. The default timeout is 30 seconds, configurable from 1 to 600,000 ms. Only the direct child is terminated on timeout.
@@ -122,22 +122,22 @@ Up to 1,024 rows are considered before preview truncation. Search keeps the coun
 
 ```sh
 J=./target/release/jialat
-"$J" inspect examples/report.jia
+"$J" inspect examples/report.jlt
 out=$(mktemp -d)
-"$J" run examples/report.jia --root . --write-root "$out" --args '{"minBytes":1024}'
+"$J" examples/report.jlt --root . --write-root "$out" --args '{"minBytes":1024}'
 ```
 
-[The report](examples/report.jia) lists regular files with the same glob and ignore rules as search. `FileInfo` exposes `path` and `bytes`. The data written to `large.json` contains every matching row in path order. `writeJson` returns the filename and accepts any complete serializable value. A large top-level array on stdout becomes a preview of at most 20 items with `total` and `truncated`.
+[The report](examples/report.jlt) lists regular files with the same glob and ignore rules as search. `FileInfo` exposes `path` and `bytes`. The data written to `large.json` contains every matching row in path order. `writeJson` returns the filename and accepts any complete serializable value. A large top-level array on stdout becomes a preview of at most 20 items with `total` and `truncated`.
 
 ## System toolkit
 
 ```sh
 J=./target/release/jialat
 "$J" eval 'os.disk().availableBytes' --os
-"$J" run examples/health.jia --os --os-root .
+"$J" examples/health.jlt --os --os-root .
 "$J" eval 'os.cpuTemperature()' --os
-"$J" run examples/cron.jia --cron-program /opt/jobs/health
-"$J" inspect examples/remote.jia
+"$J" examples/cron.jlt --cron-program /opt/jobs/health
+"$J" inspect examples/remote.jlt
 ```
 
 - `OS` requires `--os`. `info()` reports platform, architecture and available parallelism. `memory()` returns total, available and used physical bytes. `uptime()` reports whole seconds. The fixed `jialat info` subcommand emits the same record. `disk()` reports total, free and user-available bytes for the filesystem holding `--os-root`, defaulting to the working directory. The Windows backend currently reports the same free and available counts.

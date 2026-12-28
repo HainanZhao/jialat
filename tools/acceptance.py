@@ -25,10 +25,10 @@ def main(binary):
         del values
         cases = {
             "version": (["--version"], None),
-            "toolkit": (["run", "examples/find.jia", "--root", temp,
+            "toolkit": (["examples/find.jlt", "--root", temp,
                          "--args", '{"text":"ERROR"}'], 100000),
-            "JIT": (["run", "examples/compute.jia", "--args", '{"values":[2,3,4]}'], 29),
-            "JSON + JIT": (["run", "examples/latency.jia", "--root", temp,
+            "JIT": (["examples/compute.jlt", "--args", '{"values":[2,3,4]}'], 29),
+            "JSON + JIT": (["examples/latency.jlt", "--root", temp,
                             "--args", '{"path":"values.json","limitMs":100}'], excess),
         }
         times = {key: [] for key in cases}

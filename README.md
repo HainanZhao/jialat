@@ -8,7 +8,7 @@ JIALAT is a scripting language for AI agents. It combines a native workspace too
 
 A build fails. The agent needs the files and lines to fix. Getting there can involve finding the right shell, checking which tools are installed, parsing a log and sending the same error message back to the model dozens of times.
 
-In our [diagnostics example](bench/output/diagnose.jia), 20 errors took **883 output tokens** as JSON objects. JIALAT returned the same 20 errors in **264 tokens** with `--compact`. Every file, line, column, error code, severity and message survived.
+In our [diagnostics example](bench/output/diagnose.jlt), 20 errors took **883 output tokens** as JSON objects. JIALAT returned the same 20 errors in **264 tokens** with `--compact`. Every file, line, column, error code, severity and message survived.
 
 ## Why build it this way?
 
@@ -28,13 +28,13 @@ In our [diagnostics example](bench/output/diagnose.jia), 20 errors took **883 ou
 
 ## Quick start
 
-Build from source with stable Rust on a 64-bit host.
+Run a saved script with `jialat file.jlt`. To build from source, use stable Rust on a 64-bit host.
 
 ```sh
 cargo build --release --locked
-./target/release/jialat eval 'repo.search("return", inFiles: "**/*.jia").count()' --root examples
-./target/release/jialat inspect examples/latency.jia
-./target/release/jialat run examples/latency.jia --root examples --args '{"path":"latency.json","limitMs":100}'
+./target/release/jialat eval 'repo.search("return", inFiles: "**/*.jlt").count()' --root examples
+./target/release/jialat inspect examples/latency.jlt
+./target/release/jialat examples/latency.jlt --root examples --args '{"path":"latency.json","limitMs":100}'
 ```
 
 The last command returns `55.0`, the total milliseconds over budget. On Windows use `target\release\jialat.exe`. See the [runtime guide](runtime.md) for PowerShell examples and platform limits.
@@ -43,7 +43,7 @@ The last command returns `55.0`, the total milliseconds over budget. On Windows 
 
 This script writes a retry list for failed tests and returns a summary. The caller grants separate input and output directories.
 
-```jia
+```jialat
 type Test = { name: string, status: string, quarantined: bool, attempts: int }
 
 let tests = repo.json<Test[]>("tests.json")
@@ -65,13 +65,13 @@ Two sets of 20 diagnostics, with every field checked after decoding. Counts use 
 | JIALAT `--compact` | **264** | **648** |
 | Python or TypeScript with a custom grouping helper | **264** | **648** |
 
-For repeated errors, the full task including source, command and grouped output cost **333 tokens in JIALAT**, 464 in Python and 509 in TypeScript. The custom helpers count toward source once. Reusing them removes that cost. [Run the output comparison](bench/output).
+For repeated errors, the full task including source, command and grouped output cost **332 tokens in JIALAT**, 464 in Python and 509 in TypeScript. The custom helpers count toward source once. Reusing them removes that cost. [Run the output comparison](bench/output).
 
 ### Execution time and source tokens
 
 Median milliseconds across 11 fresh launches after warm-up, including startup and I/O. CPython 3.11.18 and Node 22.18.0. Source tokens use `o200k_base`. [Reproduce the benchmarks](bench/tasks/README.md).
 
-| Workflow | JIALAT ms | Python ms | TypeScript ms | Source tokens (JIA / Py / TS) |
+| Workflow | JIALAT ms | Python ms | TypeScript ms | Source tokens (JIALAT / Py / TS) |
 | --- | ---: | ---: | ---: | ---: |
 | Audit this project's Rust source against 8 rules | **18.68** | 38.78 | 115.37 | **92** / 104 / 147 |
 | Check 1,200 JS bundles and write a size report | **22.84** | 58.44 | 145.69 | **102** / 142 / 163 |
@@ -82,13 +82,13 @@ Median milliseconds across 11 fresh launches after warm-up, including startup an
 | Token cost | JIALAT | Python | TypeScript |
 | --- | ---: | ---: | ---: |
 | Write the four distinct scripts once | 419 | 491 | 609 |
-| Run all five cases with saved scripts, including commands and output | 140 | 100 | 95 |
-| Total | **559** | 591 | 704 |
+| Run all five cases with saved scripts, including commands and output | 135 | 100 | 95 |
+| Total | **554** | 591 | 704 |
 
 <details>
 <summary>Short calls and numerical reductions</summary>
 
-| Task | JIALAT ms | Python ms | TypeScript ms | Source tokens (JIA / Py / TS) |
+| Task | JIALAT ms | Python ms | TypeScript ms | Source tokens (JIALAT / Py / TS) |
 | --- | ---: | ---: | ---: | ---: |
 | Check for over 1 GiB available | **10.58** | 37.90 | 115.57 | **12** / 18 / 37 |
 | Count files ≥ 4 KiB | **14.74** | 46.94 | 132.40 | **16** / 29 / 42 |

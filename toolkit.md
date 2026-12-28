@@ -2,7 +2,7 @@
 
 The first target is a coding agent working in a directory on macOS, Linux or Windows. The host binds a small set of typed handles to that directory. There is no global current directory, implicit shell or requirement that the directory be a Git checkout.
 
-**For the current runtime**, run `jialat tools` or `jialat tools repo`. The [runtime guide](runtime.md#agent-toolkit) lists working operations, CLI grants and output formats. See the runnable [workspace](examples/workspace.jia), [Git review](examples/review.jia) and [diagnostic](examples/diagnostics.jia) scripts.
+**For the current runtime**, run `jialat tools` or `jialat tools repo`. The [runtime guide](runtime.md#agent-toolkit) lists working operations, CLI grants and output formats. See the runnable [workspace](examples/workspace.jlt), [Git review](examples/review.jlt) and [diagnostic](examples/diagnostics.jlt) scripts.
 
 The rest of this document describes the proposed API, including future capabilities such as guarded edits, project adapters and persistent sessions. The [catalog tool](tools/api.py) queries these design signatures.
 
@@ -12,7 +12,7 @@ In an interactive session each submission is an implicit task. A top-level falli
 
 Inspect the workspace and locate the change.
 
-```jia
+```jialat
 repo.instructions("src/main.ts")
 git.status()
 repo.search("timeout = 500", inFiles: "src/**/*.ts", context: 2)
@@ -20,7 +20,7 @@ repo.search("timeout = 500", inFiles: "src/**/*.ts", context: 2)
 
 Prepare a replacement against the exact bytes read. Inspect its diff before granting permission to write.
 
-```jia
+```jialat
 let file = repo.read("src/main.ts")
 let patch = file.replaceOnce("timeout = 500", "timeout = 1000")
 patch.diff()
@@ -28,7 +28,7 @@ patch.diff()
 
 Apply, verify and review. Each line below can be a separate submission. Stop on error. The test outcome is a value, so a failing test still permits review.
 
-```jia
+```jialat
 let receipt = writer.apply(patch)
 let check = project.test()
 check
@@ -37,7 +37,7 @@ repo.diffSinceStart()
 
 If the change should be undone, `writer.undo(receipt)` checks the affected versions first. It cannot discard unrelated changes by resetting the workspace. It does not undo commands, network requests or other effects.
 
-A [saved task](examples/verify.jia) combines the steps for an already authorized change. It applies immediately and leaves the edit in place even if verification fails. The host must record write receipts as they occur, including on task errors, and expose them in failure metadata. Use the interactive sequence for review before writing. A read-only [search task](examples/find.jia) returns just a count. See [result views](results.md) for what reaches the model.
+A [saved task](examples/verify.jlt) combines the steps for an already authorized change. It applies immediately and leaves the edit in place even if verification fails. The host must record write receipts as they occur, including on task errors, and expose them in failure metadata. Use the interactive sequence for review before writing. A read-only [search task](examples/find.jlt) returns just a count. See [result views](results.md) for what reaches the model.
 
 ## What to bind
 

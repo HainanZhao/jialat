@@ -43,14 +43,14 @@ def tokens(text):
 def prepare(work, case, args):
     # A one-expression JIALAT file is the exact text sent to eval.
     base = HERE
-    jia = (base / f"{case}.jia").read_text()
+    jia = (base / f"{case}.jlt").read_text()
     py, ts = [(HERE / f"{case}.{ext}").read_text() for ext in ("py", "ts")]
-    for ext, text in (("py", py), ("ts", ts), ("jia", jia)):
+    for ext, text in (("py", py), ("ts", ts), ("jlt", jia)):
         (work / f"{case}.{ext}").write_text(text)
     strip = 'const fs=require("node:fs");process.stdout.write(require("node:module").stripTypeScriptTypes(fs.readFileSync(0,"utf8")))'
     js = subprocess.check_output([args.node, "--no-warnings", "-e", strip], input=ts, text=True)
     (work / f"{case}.mjs").write_text(js)
-    call = ["run", f"{case}.jia"] if "task " in jia else ["eval", jia.rstrip("\n")]
+    call = [f"{case}.jlt"] if "task " in jia else ["eval", jia.rstrip("\n")]
     grant = ["--os"] if case == "disk" else ["--root", "."]
     commands = [[args.binary, *call, *grant], [args.python, f"{case}.py"],
                 [args.node, f"{case}.ts"], [args.node, f"{case}.mjs"]]

@@ -40,7 +40,7 @@ def parse_table(text):
 
 
 def implementations(args):
-    yield "JIALAT", "jia", args.binary, "jialat", "run diagnose.jia --root ."
+    yield "JIALAT", "jlt", args.binary, "jialat", "diagnose.jlt --root ."
     yield "Python", "py", args.python, "python3", "diagnose.py"
     yield "TypeScript", "ts", args.node, "node", "diagnose.ts"
 
@@ -60,7 +60,7 @@ def main(args):
                 for lang, ext, exe, name, call in implementations(args):
                     source = (HERE / f"diagnose.{ext}").read_text()
                     if mode == "columns":
-                        if ext == "jia":
+                        if ext == "jlt":
                             continue
                         render = {
                             "py": 'keys = sorted(errors[0])\nprint(json.dumps([keys, *[[row[k] for k in keys] for row in errors]], separators=(",", ":")))',
@@ -68,7 +68,7 @@ def main(args):
                         }
                         source = source.rstrip().rsplit("\n", 1)[0] + "\n" + render[ext] + "\n"
                     if mode == "table":
-                        if ext == "jia":
+                        if ext == "jlt":
                             call += " --compact"
                         else:
                             source = source.rstrip().rsplit("\n", 1)[0] + "\n\n" + (HERE / f"table.{ext}").read_text()

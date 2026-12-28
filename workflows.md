@@ -31,7 +31,7 @@ Start with search, read, edit, run and review. Support a host session which bind
 
 ### 1. Find and inspect
 
-```jia
+```jialat
 repo.search("parse(", inFiles: "src/**/*.ts", context: 2)
 repo.lines("src/main.ts", 80, 130)
 ```
@@ -40,7 +40,7 @@ Return path, version, line, column and snippet. Use workspace-relative paths, fo
 
 ### 2. Propose a guarded edit
 
-```jia
+```jialat
 let file = repo.read("src/main.ts")
 let edit = file.replaceOnce("timeout = 500", "timeout = 1000")
 edit.diff()
@@ -50,7 +50,7 @@ edit.diff()
 
 ### 3. Verify and review
 
-```jia
+```jialat
 project.test()
 repo.diffSinceStart()
 ```
@@ -59,7 +59,7 @@ An adapter must expose the selected command. Missing or ambiguous runners return
 
 ### 4. Compose without shell quoting
 
-```jia
+```jialat
 let paths = git.changed("**/*.ts", since: "HEAD")
 project.format(paths)
 ```

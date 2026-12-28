@@ -33,7 +33,7 @@ Build a complete path from typed data through local computation to an explicitly
 
 ## 0.3 · Reusable typed code
 
-Depends on 0.2. Add nonnumeric helpers with checked calls, named arguments, private result inference, early returns and acyclic imports. Infer transitive effects across helpers. Add tagged alternatives, exhaustive match, string interpolation, nullable types, narrowing, optional access, coalescing and typed throws, catch and throw. Add module exports and stable task schemas. Reject ambiguous imports, missing match cases and unhandled failures. Run input.jia and the documented error-recovery examples.
+Depends on 0.2. Add nonnumeric helpers with checked calls, named arguments, private result inference, early returns and acyclic imports. Infer transitive effects across helpers. Add tagged alternatives, exhaustive match, string interpolation, nullable types, narrowing, optional access, coalescing and typed throws, catch and throw. Add module exports and stable task schemas. Reject ambiguous imports, missing match cases and unhandled failures. Run input.jlt and the documented error-recovery examples.
 
 ## 0.4 · Data and numeric coverage
 
@@ -41,15 +41,15 @@ Extend type checking to nested collections, bytes, maps, generics, callbacks and
 
 ## 0.5 · Portable toolkit
 
-The 0.2 toolkit includes workspace discovery, instructions, ranged text, JSON key lookup, regex, read-only Git operations, fixed program execution and grouped JSON output. Add project adapters with argument policies, cancellation, child tree cleanup and output retention. Empty target arrays must skip work. Run changed.jia on paths with spaces, Unicode and leading dashes. External tools remain explicit dependencies.
+The 0.2 toolkit includes workspace discovery, instructions, ranged text, JSON key lookup, regex, read-only Git operations, fixed program execution and grouped JSON output. Add project adapters with argument policies, cancellation, child tree cleanup and output retention. Empty target arrays must skip work. Run changed.jlt on paths with spaces, Unicode and leading dashes. External tools remain explicit dependencies.
 
 ## 0.6 · Editing and recovery
 
-Implement versioned documents, patch planning, checked apply, receipts, undo, snapshots and optional language services. Require conditional update support for guarded writes. Test a stale edit, overlap, denied paths and a failed test after writing. Run verify.jia against an isolated checkout. New-file creation in 0.2 does not imply support for overwrites or transactions.
+Implement versioned documents, patch planning, checked apply, receipts, undo, snapshots and optional language services. Require conditional update support for guarded writes. Test a stale edit, overlap, denied paths and a failed test after writing. Run verify.jlt against an isolated checkout. New-file creation in 0.2 does not imply support for overwrites or transactions.
 
 ## 0.7 · Extension host and MCP
 
-Port the [module contracts](modules.md) from the Python experiment. Bind only approved operations. Implement provider discovery, version checks and typed dispatch. Exercise issues.jia against local and independent MCP fixtures. Test pagination, stale schemas, access denial, oversized responses, malformed input and ambiguous completion. Add live transports and credentials only at the host boundary.
+Port the [module contracts](modules.md) from the Python experiment. Bind only approved operations. Implement provider discovery, version checks and typed dispatch. Exercise issues.jlt against local and independent MCP fixtures. Test pagination, stale schemas, access denial, oversized responses, malformed input and ambiguous completion. Add live transports and credentials only at the host boundary.
 
 ## 0.8 · Agent UX and release gates
 

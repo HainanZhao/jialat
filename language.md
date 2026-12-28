@@ -8,13 +8,13 @@ The unit of optimization is a completed task, including tool descriptions, code,
 
 A saved script can declare types, use top-level statements and finish with `return`. The runner infers its result and needed handles. For a single expression use `jialat eval`. The runner displays the last expression using a [type-aware view](results.md). A script has no ambient OS access. In an interactive host session, explicit grants bind handles once. Each submission runs as an implicit task with top-level error propagation. The host displays only the final expression. A failed submission does not commit new local bindings. External effects may already have occurred.
 
-```jia
+```jialat
 [value * value for value in [1, 2, 3]]
 ```
 
 A function gives reusable logic a name. Local types and private return types can be inferred.
 
-```jia
+```jialat
 function sumSquares(values: float64[]): float64 {
   let total = 0.0
   for value in values {
@@ -26,7 +26,7 @@ function sumSquares(values: float64[]): float64 {
 
 A task is an entry point the host can discover and invoke. Declare inputs and host resources. The checker derives the result, propagated errors and reachable host operations from the body.
 
-```jia
+```jialat
 type Entry = { path: string, bytes: int }
 
 task report(minBytes: int = 1000000)
@@ -43,7 +43,7 @@ An agent supplies only the threshold. The host binds the two directories separat
 
 ## Reading and writing code
 
-- UTF-8 source with the proposed extension `.jia`. Use `//` for comments and `///` for API documentation. Use lowerCamelCase for values and UpperCamelCase for declared types and variants.
+- UTF-8 source with the extension `.jlt`. Use `//` for comments and `///` for API documentation. Use lowerCamelCase for values and UpperCamelCase for declared types and variants.
 - Braces delimit blocks. Newlines separate statements. Continue inside delimiters, after an operator or comma, before a leading dot, or while a declaration still needs its body. A return value starts on the same line as `return`. No semicolons.
 - Use `let` for every local declaration. Update an existing local with `=`, `+=` or another compound assignment. Assignment never declares a name. Reject redeclarations and shadowing of a visible local. Reassignment preserves the inferred type. Parameters and host bindings are read-only. The compiler tracks writes and invalidates narrowing on assignment. Ordinary data has value semantics. Updating a local cannot change a caller's value through an alias. The compiler can reuse storage when unobservable. Handles are opaque references with explicit authority.
 - Double quotes interpolate expressions with `{expr}`. Double the braces for literal braces. Interpolation produces text and never executes commands.
@@ -72,7 +72,7 @@ Parameter types are required on named functions. Callbacks infer them from conte
 
 ### Records and external data
 
-```jia
+```jialat
 type Request = { id: int, name: string, limit: int = 10 }
 
 task readRequest() needs input: ReadDir {
@@ -89,7 +89,7 @@ For example, `{"id":7,"name":"Ada"}` decodes with limit 10. A string id fails at
 
 ### Alternatives and narrowing
 
-```jia
+```jialat
 type Reply = Found(name: string) | Missing(id: int)
 
 function describe(reply: Reply): string {
@@ -102,7 +102,7 @@ function describe(reply: Reply): string {
 
 Variants have explicit tags. The wire form for the first case is `{"kind":"Found","name":"Ada"}`. The tag field is reserved in variant payloads. A match must cover every case. Adding a variant points the agent to each incomplete match. The bar joins tagged cases, literal choices or error alternatives. Arbitrary overlapping record unions are excluded.
 
-```jia
+```jialat
 function title(name: string?): string {
   return name ?? "Untitled"
 }
@@ -114,7 +114,7 @@ Use `?.` for optional access. Checking `name != null` narrows a stable binding i
 
 `throws` declares a closed set of recoverable errors. Prefix a fallible call with `try` to propagate its error. Use `catch` for local recovery. A bare fallible call is a compile error. Errors cannot be silently discarded.
 
-```jia
+```jialat
 function load(input: ReadDir): string throws IOError {
   let file = try input.read("notes.txt")
   return file.text
@@ -135,7 +135,7 @@ Use `items.count()` on arrays and `values.sum()` on float64 arrays. Read typed J
 
 ## Agent contract
 
-The proposed `jialat inspect report.jia --json` checks the program without executing it. It reports both the declared handles and the methods reachable through each one. The report example would yield the following compact description.
+The proposed `jialat inspect report.jlt --json` checks the program without executing it. It reports both the declared handles and the methods reachable through each one. The report example would yield the following compact description.
 
 ```json
 {

@@ -25,7 +25,8 @@ const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
   jialat tools [HANDLE[.METHOD]]
   jialat info
   jialat inspect FILE
-  jialat run FILE [--args JSON] [--root DIR] [--allow read,search,files]
+  jialat FILE.jlt [--args JSON] [--root DIR] [--allow read,search,files]
+  jialat run FILE [same options]
   jialat eval EXPR [--root DIR] [--allow read,search,files]
 
 Pass - as FILE, EXPR or --args to read one input from stdin.
@@ -40,8 +41,8 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 Outputs are JSON. An error is written to stderr and exits with status 1."#;
 fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     let mut args = std::env::args().skip(1);
-    let cmd = args.next().unwrap_or_default();
-    match cmd.as_str() {
+    let first = args.next().unwrap_or_default();
+    let (cmd, source) = match first.as_str() {
         "" | "--help" | "-h" => {
             println!("{HELP}");
             return Ok(None);
@@ -59,10 +60,10 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             ensure!(args.next().is_none(), "info accepts no arguments");
             return Ok(Some(system::info()?));
         }
-        "run" | "eval" | "inspect" => {}
-        _ => bail!("unknown command '{cmd}'"),
-    }
-    let source = args.next().context("missing source")?;
+        cmd @ ("run" | "eval" | "inspect") => (cmd, args.next().context("missing source")?),
+        path if path.ends_with(".jlt") && !path.starts_with('-') => ("run", first),
+        _ => bail!("unknown command '{first}'"),
+    };
     let mut opts = BTreeMap::new();
     while let Some(key) = args.next() {
         ensure!(cmd != "inspect", "inspect only accepts a source");
