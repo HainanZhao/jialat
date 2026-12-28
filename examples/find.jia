@@ -1,0 +1,4 @@
+task countUses(text: string) needs repo: ReadDir {
+  let hits = try repo.search(text, inFiles: "src/**/*.ts")
+  return hits.count()
+}

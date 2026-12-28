@@ -1,0 +1,6 @@
+type Test = { name: string, status: string, quarantined: bool, attempts: int }
+
+let tests = repo.json<Test[]>("tests.json")
+let names = [t.name for t in tests if t.status == "failed" and not t.quarantined and t.attempts < 3]
+out.writeJson("rerun.json", names)
+return { tests: tests.count(), rerun: names.count() }

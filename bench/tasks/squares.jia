@@ -1,0 +1,1 @@
+[x * x for x in repo.json<float64[]>("values.json")].sum()

@@ -1,0 +1,9 @@
+/target/
+/dist/
+.DS_Store
+__pycache__/
+.venv/
+.env
+.env.*
+/bench/tasks/*.json
+/bench/tasks/workflows/*.json

@@ -1,0 +1,11 @@
+type Review = { receipt: Receipt, tests: Tests, changes: Diff }
+
+task verifyChange(path: string, old: string, replacement: string)
+  needs repo: ReadDir, writer: WriteDir, project: Project {
+  let file = try repo.read(path)
+  let patch = try file.replaceOnce(old, replacement)
+  let receipt = try writer.apply(patch)
+  let tests = try project.test()
+  let changes = try repo.diffSinceStart()
+  return Review { receipt, tests, changes }
+}

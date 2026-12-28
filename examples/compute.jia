@@ -1,0 +1,7 @@
+function sumSquares(values: float64[]): float64 {
+  let total = 0.0
+  for value in values {
+    total += value * value
+  }
+  return total
+}

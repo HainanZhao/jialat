@@ -1,0 +1,527 @@
+use crate::rows::Rows;
+use crate::syntax::Reduction;
+use crate::{
+    adapters, check,
+    jit::Engine,
+    syntax::{Expr, Item, Program, Statement, Stmt, Ty},
+    system, toolkit,
+};
+use anyhow::{bail, ensure, Context, Result};
+use cap_std::fs::Dir;
+use serde_json::{json, Value};
+use std::{collections::HashMap, path::Path, rc::Rc};
+
+#[derive(Default)]
+pub struct Grants {
+    pub root: Option<Dir>,
+    pub output: Option<Dir>,
+    pub disk: String,
+    pub sensor: Option<String>,
+    pub job: String,
+    pub crontab: String,
+    pub approved: String,
+    pub ssh: String,
+    pub alias: String,
+}
+
+#[derive(Clone)]
+pub enum Data {
+    Float(f64),
+    Array(Rc<Vec<f64>>),
+    Val(Rc<Value>),
+    Hits(Rc<toolkit::Search>),
+    Table(Rc<Rows>),
+    Row(Rc<Rows>, usize),
+}
+impl From<Value> for Data {
+    fn from(v: Value) -> Self {
+        Self::Val(Rc::new(v))
+    }
+}
+impl Data {
+    fn val(&self) -> &Value {
+        let Self::Val(v) = self else { unreachable!() };
+        v
+    }
+    fn text(&self) -> &str {
+        self.val().as_str().unwrap()
+    }
+    fn truth(&self) -> bool {
+        self.val().as_bool().unwrap()
+    }
+    fn int(&self) -> i64 {
+        self.val().as_i64().unwrap()
+    }
+    pub(crate) fn float(&self) -> f64 {
+        if let Self::Float(f) = self {
+            *f
+        } else {
+            self.val().as_f64().unwrap()
+        }
+    }
+    fn len(&self) -> usize {
+        match self {
+            Self::Table(rows) => rows.len(),
+            Self::Array(a) => a.len(),
+            Self::Val(v) => v.as_array().unwrap().len(),
+            _ => unreachable!(),
+        }
+    }
+    fn at(&self, i: usize) -> Result<Self> {
+        ensure!(i < self.len(), "index {i} out of bounds");
+        Ok(match self {
+            Self::Table(rows) => Self::Row(rows.clone(), i),
+            Self::Array(a) => Self::Float(a[i]),
+            _ => self.val()[i].clone().into(),
+        })
+    }
+    fn value(self) -> Value {
+        match self {
+            Self::Val(v) => Rc::unwrap_or_clone(v),
+            Self::Array(a) => json!(*a),
+            Self::Float(f) => json!(f),
+            Self::Table(rows) => Value::Array((0..rows.len()).map(|i| rows.object(i)).collect()),
+            Self::Row(rows, i) => rows.object(i),
+            Self::Hits(_) => unreachable!(),
+        }
+    }
+    fn output(self) -> Result<Value> {
+        if let Self::Hits(s) = self {
+            let mut rows = s.rows.clone();
+            trim(&mut rows)?;
+            return Ok(
+                json!({"total":s.total,"truncated":s.total>rows.len() as u64,"hits":rows,"binarySkipped":s.binary}),
+            );
+        }
+        let mut value = self.value();
+        if let Value::Array(rows) = &mut value {
+            let total = rows.len();
+            if total > 1024 || serde_json::to_vec(rows)?.len() > 4096 {
+                rows.truncate(20);
+                trim(rows)?;
+                return Ok(json!({"total":total,"truncated":true,"items":rows}));
+            }
+        }
+        Ok(value)
+    }
+}
+fn trim(rows: &mut Vec<Value>) -> Result<()> {
+    while !rows.is_empty() && serde_json::to_vec(rows)?.len() > 3800 {
+        rows.pop();
+    }
+    Ok(())
+}
+fn typed(program: &Program, ty: &Ty, mut v: Value, path: &str) -> Result<Data> {
+    if ty == &Ty::Array {
+        return Ok(Data::Array(Rc::new(
+            serde_json::from_value(v).with_context(|| format!("{path}: expected float64[]"))?,
+        )));
+    }
+    check::validate(&program.records, ty, &mut v, path)?;
+    Ok(v.into())
+}
+
+pub fn arguments(program: &Program, item: &Item, args: &str) -> Result<Vec<Data>> {
+    let mut fields: serde_json::Map<String, Value> = serde_json::from_str(args)?;
+    let mut inputs = vec![];
+    for (name, ty) in &item.params {
+        let value = fields
+            .remove(name)
+            .or_else(|| item.defaults.get(name).cloned())
+            .with_context(|| format!("missing argument '{name}'"))?;
+        inputs.push(typed(program, ty, value, name)?);
+    }
+    if let Some(name) = fields.keys().next() {
+        bail!("unknown argument '{name}'")
+    }
+    Ok(inputs)
+}
+
+fn binary(op: &str, a: Value, b: Value) -> Result<Value> {
+    macro_rules! compare {
+        ($a:expr,$b:expr) => {
+            match op {
+                "<" => json!($a < $b),
+                ">" => json!($a > $b),
+                "<=" => json!($a <= $b),
+                ">=" => json!($a >= $b),
+                _ => unreachable!(),
+            }
+        };
+    }
+    Ok(match op {
+        "==" => json!(a == b),
+        "!=" => json!(a != b),
+        "and" | "or" => b,
+        "+" if a.is_string() => json!(format!("{}{}", a.as_str().unwrap(), b.as_str().unwrap())),
+        _ if a.is_i64() => {
+            let (x, y) = (a.as_i64().unwrap(), b.as_i64().unwrap());
+            let z = match op {
+                "+" => x.checked_add(y),
+                "-" => x.checked_sub(y),
+                "*" => x.checked_mul(y),
+                "/" => x.checked_div(y),
+                _ => return Ok(compare!(x, y)),
+            }
+            .context("integer overflow or division by zero")?;
+            json!(z)
+        }
+        _ => {
+            let (x, y) = (a.as_f64().unwrap(), b.as_f64().unwrap());
+            let z = match op {
+                "+" => x + y,
+                "-" => x - y,
+                "*" => x * y,
+                "/" => x / y,
+                _ => return Ok(compare!(x, y)),
+            };
+            ensure!(z.is_finite(), "non-finite float64");
+            json!(z)
+        }
+    })
+}
+
+enum Flow {
+    Next,
+    Break,
+    Continue,
+}
+struct Host<'a> {
+    program: &'a Program,
+    contract: &'a check::Contract,
+    entry: &'a Item,
+    grants: Grants,
+    env: HashMap<String, Data>,
+    jit: Option<Engine>,
+    preview: bool,
+    remaining: usize,
+}
+impl Host<'_> {
+    fn tick(&mut self) -> Result<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(1)
+            .context("task iteration budget exhausted")?;
+        Ok(())
+    }
+    fn call(&mut self, f: &Item, mut inputs: Vec<Data>) -> Result<Data> {
+        for ((_, ty), v) in f.params.iter().zip(&mut inputs) {
+            match ty {
+                Ty::Float => *v = Data::Float(v.float()),
+                Ty::Array if !matches!(v, Data::Array(_)) => {
+                    *v = Data::Array(Rc::new(serde_json::from_value(v.val().clone())?))
+                }
+                _ => (),
+            }
+        }
+        if self.jit.is_none() {
+            self.jit = Some(Engine::new()?);
+        }
+        Ok(Data::Float(self.jit.as_mut().unwrap().call(f, &inputs)?))
+    }
+    fn method(&self, name: &str, op: &str, args: Vec<Data>) -> Result<Data> {
+        if name == "json" {
+            return Ok(args.into_iter().next().unwrap());
+        }
+        let g = &self.grants;
+        let root = || g.root.as_ref().unwrap();
+        let result = match (self.entry.needs[name].as_str(), op) {
+            ("ReadDir", "read") => {
+                let path = args[0].text();
+                let text = toolkit::read(root(), path).with_context(|| format!("read '{path}'"))?;
+                let mut doc = json!({"path":path});
+                doc["text"] = Value::String(text);
+                doc
+            }
+            ("ReadDir", "files") => toolkit::files(
+                root(),
+                args.first().map_or("**/*", Data::text),
+                args.get(1).map_or(0, Data::int),
+            )?,
+            ("ReadDir", "search") => {
+                let hits = toolkit::search(
+                    root(),
+                    args[0].text(),
+                    args.get(1).map_or("**/*", Data::text),
+                    self.preview,
+                )?;
+                if hits.binary != 0 && !self.preview {
+                    eprintln!("{}", json!({"binarySkipped":hits.binary}));
+                }
+                return Ok(Data::Hits(Rc::new(hits)));
+            }
+            ("WriteDir", "writeJson") => {
+                let path = args[0].text().to_owned();
+                toolkit::write_json(
+                    g.output.as_ref().unwrap(),
+                    &path,
+                    &args.into_iter().nth(1).unwrap().value(),
+                )?;
+                json!(path)
+            }
+            ("OS", "info") => system::info()?,
+            ("OS", "disk") => system::disk(Path::new(&g.disk))?,
+            ("OS", "cpuTemperature") => system::temperature(g.sensor.as_deref().map(Path::new))?,
+            ("SSH", "info") => {
+                return typed(
+                    self.program,
+                    &Ty::Record("SystemInfo".into()),
+                    adapters::remote_info(&g.ssh, &g.alias)?,
+                    "SSH.info",
+                )
+            }
+            ("Cron", _) => {
+                ensure!(
+                    op != "install" || args[0].text() == g.approved,
+                    "schedule differs from approved --install-cron"
+                );
+                adapters::cron(
+                    &g.job,
+                    args[0].text(),
+                    (op == "install").then_some(g.crontab.as_str()),
+                )?
+            }
+            _ => unreachable!(),
+        };
+        Ok(result.into())
+    }
+    fn eval(&mut self, e: &Expr) -> Result<Data> {
+        use Expr::*;
+        Ok(match e {
+            Var(n) => self.env[n].clone(),
+            Num(f) => Data::Float(*f),
+            Int(i) => json!(i).into(),
+            Bool(b) => json!(b).into(),
+            Str(s) => json!(s).into(),
+            Neg(x) => {
+                let v = self.eval(x)?.value();
+                if let Some(n) = v.as_i64() {
+                    json!(n.checked_neg().context("integer overflow")?).into()
+                } else {
+                    Data::Float(-v.as_f64().unwrap())
+                }
+            }
+            Not(x) => json!(!self.eval(x)?.truth()).into(),
+            Binary(op, l, r) => {
+                let a = self.eval(l)?;
+                if (op == "and" && !a.truth()) || (op == "or" && a.truth()) {
+                    return Ok(a);
+                }
+                binary(op, a.value(), self.eval(r)?.value())?.into()
+            }
+            Call(name, args) => {
+                let inputs = args.iter().map(|x| self.eval(x)).collect::<Result<_>>()?;
+                let f = self.program.items.iter().find(|x| &x.name == name).unwrap();
+                self.call(f, inputs)?
+            }
+            Try(x) => self.eval(x)?,
+            Method(n, m, args) => {
+                let inputs = args.iter().map(|x| self.eval(x)).collect::<Result<_>>()?;
+                self.method(n, m, inputs)?
+            }
+            Decode(ty, x) => {
+                let input = self.eval(x)?;
+                if let Ty::List(inner) = ty {
+                    if let Ty::Record(name) = inner.as_ref() {
+                        if let Some(rows) = Rows::decode(&self.program.records[name], input.text())
+                        {
+                            return Ok(Data::Table(Rc::new(rows?)));
+                        }
+                    }
+                }
+                if *ty == Ty::Array {
+                    Data::Array(Rc::new(
+                        serde_json::from_str(input.text())
+                            .context("expected JSON array of float64")?,
+                    ))
+                } else {
+                    typed(self.program, ty, serde_json::from_str(input.text())?, "$")?
+                }
+            }
+            Reduce(kind, id, x) => {
+                if let Some(kernel) = self.contract.reductions.get(id) {
+                    let Collect(_, _, source, _) = x.as_ref() else {
+                        unreachable!()
+                    };
+                    let input = self.eval(source)?;
+                    self.remaining = self
+                        .remaining
+                        .checked_sub(input.len())
+                        .context("task iteration budget exhausted")?;
+                    let mut args = vec![input];
+                    for (name, _) in &kernel.params[1..] {
+                        args.push(self.env[name].clone());
+                    }
+                    let result = self.call(kernel, args)?;
+                    return Ok(if *kind == Reduction::Count {
+                        json!(result.float() as i64).into()
+                    } else {
+                        result
+                    });
+                }
+                let value = self.eval(x)?;
+                if *kind == Reduction::Sum {
+                    let sum = match value {
+                        Data::Array(v) => v.iter().copied().fold(0.0, |a, b| a + b),
+                        _ => value
+                            .val()
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .fold(0.0, |a, b| a + b.as_f64().unwrap()),
+                    };
+                    ensure!(sum.is_finite(), "non-finite sum");
+                    return Ok(Data::Float(sum));
+                }
+                let count = if let Data::Hits(h) = value {
+                    i64::try_from(h.total)?
+                } else {
+                    i64::try_from(value.len())?
+                };
+                json!(count).into()
+            }
+            Field(x, k) => {
+                let object = self.eval(x)?;
+                if let Data::Row(rows, i) = object {
+                    return Ok(rows.cell(i, rows.column(k)).clone().into());
+                }
+                let Data::Val(mut obj) = object else {
+                    unreachable!()
+                };
+                if let Some(v) = Rc::get_mut(&mut obj) {
+                    v[k].take().into()
+                } else {
+                    obj[k].clone().into()
+                }
+            }
+            Index(x, i) => self
+                .eval(x)?
+                .at(usize::try_from(self.eval(i)?.int()).context("negative index")?)?,
+            List(values) => Value::Array(
+                values
+                    .iter()
+                    .map(|v| self.eval(v).map(Data::value))
+                    .collect::<Result<_>>()?,
+            )
+            .into(),
+            Collect(body, name, source, guard) => {
+                let values = self.eval(source)?;
+                let mut rows = vec![];
+                let fast = guard
+                    .as_deref()
+                    .and_then(|test| crate::filter::predicate(test, name, &values, &self.env));
+                for i in 0..values.len() {
+                    self.tick()?;
+                    if fast.as_ref().is_some_and(|f| !f(i)) {
+                        continue;
+                    }
+
+                    self.env.insert(name.clone(), values.at(i)?);
+                    if let (None, Some(test)) = (&fast, guard) {
+                        if !self.eval(test)?.truth() {
+                            continue;
+                        }
+                    }
+                    rows.push(self.eval(body)?.value());
+                }
+                self.env.remove(name);
+                Value::Array(rows).into()
+            }
+            Record(_, fields) | Output(fields) => {
+                let mut obj = json!({});
+                for (k, x) in fields {
+                    obj[k] = self.eval(x)?.value();
+                }
+                if let Record(n, _) = e {
+                    typed(self.program, &Ty::Record(n.clone()), obj, n)?
+                } else {
+                    obj.into()
+                }
+            }
+        })
+    }
+    fn block(&mut self, body: &[Stmt]) -> Result<Flow> {
+        let mut flow = Flow::Next;
+        for (line, s) in body {
+            flow = self.statement(s).with_context(|| format!("line {line}"))?;
+            if !matches!(flow, Flow::Next) {
+                break;
+            }
+        }
+        for (_, s) in body {
+            if let Statement::Let(n, _, _) = s {
+                self.env.remove(n);
+            }
+        }
+        Ok(flow)
+    }
+    fn statement(&mut self, s: &Statement) -> Result<Flow> {
+        use Statement::*;
+        match s {
+            Let(n, _, x) | Set(n, x) => {
+                let v = self.eval(x)?;
+                self.env.insert(n.clone(), v);
+            }
+            Effect(x) => {
+                self.eval(x)?;
+            }
+            If(test, yes, no) => {
+                let body = if self.eval(test)?.truth() { yes } else { no };
+                return self.block(body);
+            }
+            While(test, body) => {
+                while self.eval(test)?.truth() {
+                    self.tick()?;
+                    if matches!(self.block(body)?, Flow::Break) {
+                        break;
+                    }
+                }
+            }
+            Loop(it, source, body) => {
+                let values = self.env[source].clone();
+                for i in 0..values.len() {
+                    self.tick()?;
+                    self.env.insert(it.clone(), values.at(i)?);
+                    if matches!(self.block(body)?, Flow::Break) {
+                        break;
+                    }
+                }
+                self.env.remove(it);
+            }
+            Break => return Ok(Flow::Break),
+            Continue => return Ok(Flow::Continue),
+        }
+        Ok(Flow::Next)
+    }
+}
+pub fn run(
+    program: &Program,
+    contract: &check::Contract,
+    entry: &Item,
+    inputs: Vec<Data>,
+    grants: Grants,
+    result: Ty,
+) -> Result<Value> {
+    let mut host = Host {
+        contract,
+        program,
+        entry,
+        grants,
+        env: HashMap::new(),
+        jit: None,
+        preview: result == Ty::Hits,
+        remaining: 1_000_000,
+    };
+    if !entry.task {
+        return host.call(entry, inputs)?.output();
+    }
+    for ((n, _), value) in entry.params.iter().zip(inputs) {
+        host.env.insert(n.clone(), value);
+    }
+    for (line, s) in &entry.body {
+        host.statement(s).with_context(|| format!("line {line}"))?;
+    }
+    host.eval(&entry.result)
+        .with_context(|| format!("line {}", entry.line))?
+        .output()
+}

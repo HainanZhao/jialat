@@ -1,0 +1,13 @@
+type Rule = { literal: string, limit: int }
+
+let rules = repo.json<Rule[]>("policy.json")
+let hits = 0
+let over = 0
+for rule in rules {
+  let count = repo.search(rule.literal, inFiles: "src/**/*.rs").count()
+  hits += count
+  if count > rule.limit {
+    over += 1
+  }
+}
+return { rules: rules.count(), hits, over }

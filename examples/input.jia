@@ -1,0 +1,15 @@
+type Request = { id: int, name: string, limit: int = 10 }
+
+type Reply = Found(name: string) | Missing(id: int)
+
+function describe(reply: Reply): string {
+  return match reply {
+    Found(name) => name
+    Missing(id) => "Missing {id}"
+  }
+}
+
+task readRequest() needs input: ReadDir {
+  let file = try input.read("request.json")
+  return try json.decode<Request>(file.text)
+}

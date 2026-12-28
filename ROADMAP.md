@@ -1,0 +1,60 @@
+# JIALAT implementation plan
+
+The target is the [language proposal](language.md) and [toolkit catalog](toolkit.md). This is a dependency order. Version numbers mark milestones. A capability is shipped only when its source form, inspection, execution, error cases and documentation agree.
+
+## 0.1 · Native core — delivered
+
+- [x] Standalone CLI, source parser, check before execution, method grants and bounded output.
+- [x] Cranelift float64 kernels over contiguous buffers and native literal search.
+- [x] Run compute, find and latency examples with an empty PATH on Intel macOS.
+- [ ] Execute native acceptance tests on Windows and Linux. Cross-compilation and dependency inspection are complete.
+
+## 0.2 · Task language and reports — implemented
+
+Build a complete path from typed data through local computation to an explicitly granted output. Keep numeric kernels on Cranelift and control flow that orchestrates tools in the task interpreter.
+
+- [x] Checked int arithmetic, booleans, comparisons, short-circuit logic, typed reassignment and defaults.
+- [x] Branches, loops and local scope. Reject shadowing and inspect every branch before opening any directory.
+- [x] Typed arrays, indexing, projections and filtered comprehensions. Preserve contiguous float64 buffers when calling the JIT.
+- [x] Named records with defaults, field access and strict JSON decoding with error paths.
+- [x] File listing, JSON encoding, distinct ReadDir and WriteDir bindings and exclusive JSON creation.
+- [x] Run the unmodified report example. Prove an existing output survives, a missing grant prevents reads and a filtered report uses all files.
+
+- [x] Compile eligible float64 comprehension sums and counts to a single loop. Check results against materialized arrays and compare real CLI calls with Python and TypeScript.
+
+## System toolkit track
+
+- [x] 0.2 provides local system info, volume capacity and CPU temperature with explicit availability. The host selects the volume and optional sensor file.
+- [x] 0.2 separates cron previews from installation. Require a host-approved program and schedule, refuse unreadable existing tables and test idempotence on a fake crontab.
+- [x] 0.2 supports SSH.info via a host-provided client and alias. Validate the returned record and test with an isolated transport fixture.
+- [ ] Test Linux sensors and disk capacity on hardware. Add native Mac and Windows providers where available. Measure compatibility with quotas, removable volumes and missing sensors.
+- [ ] Add scheduling backends for launchd and Windows Task Scheduler. Design owned job IDs, conditional updates and removal. Exercise first-use, conflicting changes, timezone changes and failures on disposable hosts.
+- [ ] Extend the process supervisor in 0.5 to manage child trees, timeouts and cancellation. Test against a disposable SSH server, then add typed remote disk checks and scoped file transfers. Keep credential selection, network policy and host verification in the host.
+
+## 0.3 · Reusable typed code
+
+Depends on 0.2. Add nonnumeric helpers with checked calls, named arguments, private result inference, early returns and acyclic imports. Infer transitive effects across helpers. Add tagged alternatives, exhaustive match, string interpolation, nullable types, narrowing, optional access, coalescing and typed throws, catch and throw. Add module exports and stable task schemas. Reject ambiguous imports, missing match cases and unhandled failures. Run input.jia and the documented error-recovery examples.
+
+## 0.4 · Data and numeric coverage
+
+Extend type checking to nested collections, bytes, maps, generics, callbacks and fixed-width numbers. Lower checked integers and indexing to Cranelift with defined traps. Add function calls, loop cancellation and explicit fallback diagnostics. Compare results against a reference evaluator on boundary values, NaNs, overflows, empty arrays and mixed workloads. Benchmark cold and repeated execution before adding persistent caching or AOT builds.
+
+## 0.5 · Portable toolkit
+
+Expand workspace discovery, instructions, ranged text, JSON paths, regex, Git status and diffs. Add typed tool and project adapters with argument policies, timeout, cancellation, child cleanup and output retention. Empty target arrays must skip work. Run changed.jia on paths with spaces, Unicode and leading dashes. External tools remain explicit dependencies.
+
+## 0.6 · Editing and recovery
+
+Implement versioned documents, patch planning, checked apply, receipts, undo, snapshots and optional language services. Require conditional update support for guarded writes. Test a stale edit, overlap, denied paths and a failed test after writing. Run verify.jia against an isolated checkout. New-file creation in 0.2 does not imply support for overwrites or transactions.
+
+## 0.7 · Extension host and MCP
+
+Port the [module contracts](modules.md) from the Python experiment. Bind only approved operations. Implement provider discovery, version checks and typed dispatch. Exercise issues.jia against local and independent MCP fixtures. Test pagination, stale schemas, access denial, oversized responses, malformed input and ambiguous completion. Add live transports and credentials only at the host boundary.
+
+## 0.8 · Agent UX and release gates
+
+Add source spans, stable diagnostic codes, machine-readable fixes, a formatter, editor support, retained result references, grouped previews and a session worker. Verify expiry and isolation across sessions. Add OS isolation and resource budgets before accepting untrusted code. Package and test signed releases on clean hosts. Track first-pass correctness, full workflow tokens, time to first result, resident memory and binary size against equivalent Python and native baselines.
+
+## Checks for every milestone
+
+Run Rust formatting, warning-free Clippy, release integration tests with an empty PATH, the Python design tests and the packaged acceptance driver. Record which architectures were executed separately from which were built. Preserve the single declaration keyword, inspectability before effects, deterministic semantics and refusal to silently widen permissions.

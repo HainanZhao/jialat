@@ -1,0 +1,4 @@
+task checkChanged() needs git: Git, project: Project {
+  let paths = try git.changed("**/*.test.ts")
+  return try project.test(targets: paths)
+}

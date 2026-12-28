@@ -1,0 +1,10 @@
+type Entry = { path: string, bytes: int }
+
+task report(minBytes: int = 1000000)
+  needs logs: ReadDir, reports: WriteDir {
+  let files = try logs.files("**/*.log", minBytes: minBytes)
+  let large = [Entry { path: file.path, bytes: file.bytes } for file in files]
+  let data = try json.encode(large)
+  try reports.writeJson("large.json", data)
+  return large
+}

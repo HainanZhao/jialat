@@ -1,0 +1,1 @@
+os.disk().availableBytes > 1073741824

@@ -1,0 +1,685 @@
+// A small source grammar. Tool calls and numeric code share an expression tree.
+use anyhow::{anyhow, ensure, Result};
+
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ty {
+    String,
+    Float,
+    Array,
+    Int,
+    Bool,
+    Document,
+    Hits,
+    Record(String),
+    Output(BTreeMap<String, Ty>),
+    List(Box<Ty>),
+    Json,
+}
+impl Ty {
+    pub fn name(&self) -> String {
+        match self {
+            Self::String => "string",
+            Self::Float => "float64",
+            Self::Array => "float64[]",
+            Self::Int => "int",
+            Self::Bool => "bool",
+            Self::Document => "Document",
+            Self::Hits => "Hit[]",
+            Self::Json => "Json",
+            Self::Record(n) => return n.clone(),
+            Self::Output(fields) => {
+                return format!(
+                    "{{ {} }}",
+                    fields
+                        .iter()
+                        .map(|(k, t)| format!("{k}: {}", t.name()))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+            Self::List(t) => return format!("{}[]", t.name()),
+        }
+        .into()
+    }
+    pub fn list(self) -> Self {
+        if self == Self::Float {
+            Self::Array
+        } else {
+            Self::List(Box::new(self))
+        }
+    }
+    pub fn element(&self) -> Result<Self> {
+        match self {
+            Self::Array => Ok(Self::Float),
+            Self::List(t) => Ok(*t.clone()),
+            _ => anyhow::bail!("expected a materialized array, got {}", self.name()),
+        }
+    }
+}
+pub type Fields = BTreeMap<String, (Ty, Option<Value>)>;
+pub type Records = BTreeMap<String, Fields>;
+pub struct Program {
+    pub records: Records,
+    pub items: Vec<Item>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reduction {
+    Count,
+    Sum,
+}
+
+#[derive(Debug, Clone)]
+pub enum Expr {
+    Var(String),
+    Str(String),
+    Num(f64),
+    Int(i64),
+    Bool(bool),
+    Binary(String, Box<Expr>, Box<Expr>),
+    Not(Box<Expr>),
+    Neg(Box<Expr>),
+    Call(String, Vec<Expr>),
+    Method(String, String, Vec<Expr>),
+    Decode(Ty, Box<Expr>),
+    Field(Box<Expr>, String),
+    Reduce(Reduction, usize, Box<Expr>),
+    Try(Box<Expr>),
+    List(Vec<Expr>),
+    Index(Box<Expr>, Box<Expr>),
+    Collect(Box<Expr>, String, Box<Expr>, Option<Box<Expr>>),
+    Record(String, Vec<(String, Expr)>),
+    Output(Vec<(String, Expr)>),
+}
+#[derive(Debug)]
+pub enum Statement {
+    Let(String, Option<Ty>, Expr),
+    Set(String, Expr),
+    Loop(String, String, Vec<Stmt>),
+    If(Expr, Vec<Stmt>, Vec<Stmt>),
+    While(Expr, Vec<Stmt>),
+    Break,
+    Continue,
+    Effect(Expr),
+}
+pub type Stmt = (usize, Statement);
+#[derive(Debug)]
+pub struct Item {
+    pub name: String,
+    pub task: bool,
+    pub params: Vec<(String, Ty)>,
+    pub defaults: BTreeMap<String, Value>,
+    pub needs: BTreeMap<String, String>,
+    pub body: Vec<Stmt>,
+    pub result: Expr,
+    pub line: usize,
+}
+struct Token<'a> {
+    text: &'a str,
+    line: usize,
+}
+struct Parser<'a> {
+    tokens: Vec<Token<'a>>,
+    i: usize,
+    depth: usize,
+}
+fn lex(src: &str) -> Result<Vec<Token<'_>>> {
+    ensure!(src.len() <= 256 * 1024, "source exceeds 256 KiB");
+    let mut tokens = vec![];
+    let mut line = 1;
+    for (index, s) in src.lines().enumerate() {
+        line = index + 1;
+        let bytes = s.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let start = i;
+            let c = bytes[i];
+            i += 1;
+            if c.is_ascii_whitespace() {
+                continue;
+            }
+            if c == b'/' && bytes.get(i) == Some(&b'/') {
+                break;
+            }
+            if c == b'"' {
+                while i < bytes.len() && bytes[i] != b'"' {
+                    if bytes[i] == b'\\' {
+                        i += 1
+                    }
+                    i += 1;
+                }
+                ensure!(i < bytes.len(), "line {line}: unterminated string");
+                i += 1;
+            } else if c.is_ascii_alphabetic() || c == b'_' {
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1
+                }
+            } else if c.is_ascii_digit() {
+                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                    i += 1
+                }
+            } else {
+                ensure!(
+                    b"(){{}}[],.:+-*/=<>!".contains(&c),
+                    "line {line}: unexpected character"
+                );
+                if b"+-*/=<>!".contains(&c) && bytes.get(i) == Some(&b'=') {
+                    i += 1
+                }
+            }
+            tokens.push(Token {
+                text: &s[start..i],
+                line,
+            });
+        }
+    }
+    tokens.push(Token { text: "", line });
+    Ok(tokens)
+}
+
+impl<'a> Parser<'a> {
+    fn peek(&self) -> &'a str {
+        self.tokens[self.i].text
+    }
+    fn line(&self) -> usize {
+        self.tokens[self.i].line
+    }
+    fn eat(&mut self, t: &str) -> bool {
+        if self.peek() == t {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+    fn want(&mut self, t: &str) -> Result<()> {
+        ensure!(self.eat(t), "expected '{t}', found '{}'", self.peek());
+        Ok(())
+    }
+    fn ident(&mut self) -> Result<String> {
+        let s = self.peek();
+        ensure!(
+            s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && !matches!(
+                    s,
+                    "let"
+                        | "task"
+                        | "function"
+                        | "for"
+                        | "in"
+                        | "if"
+                        | "return"
+                        | "try"
+                        | "needs"
+                        | "else"
+                        | "true"
+                        | "false"
+                        | "and"
+                        | "or"
+                        | "not"
+                        | "while"
+                        | "break"
+                        | "continue"
+                        | "type"
+                ),
+            "expected identifier, found '{s}'"
+        );
+        self.i += 1;
+        Ok(s.to_owned())
+    }
+    fn ty(&mut self) -> Result<Ty> {
+        let ty = match self.ident()?.as_str() {
+            "string" => Ty::String,
+            "int" => Ty::Int,
+            "float64" => Ty::Float,
+            "bool" => Ty::Bool,
+            name => Ty::Record(name.to_owned()),
+        };
+        if self.eat("[") {
+            self.want("]")?;
+            Ok(ty.list())
+        } else {
+            Ok(ty)
+        }
+    }
+    fn default_value(&mut self) -> Result<Option<Value>> {
+        if !self.eat("=") {
+            return Ok(None);
+        }
+        let sign = if self.eat("-") { "-" } else { "" };
+        let v: Value = serde_json::from_str(&format!("{sign}{}", self.peek()))?;
+        ensure!(
+            v.is_string() || v.is_boolean() || v.is_number(),
+            "expected a scalar literal"
+        );
+        self.i += 1;
+        Ok(Some(v))
+    }
+    fn record(&mut self) -> Result<(String, Fields)> {
+        let name = self.ident()?;
+        ensure!(
+            name.starts_with(char::is_uppercase),
+            "record names start with uppercase"
+        );
+        self.want("=")?;
+        self.want("{")?;
+        let mut fields = Fields::new();
+        while !self.eat("}") {
+            let key = self.ident()?;
+            self.want(":")?;
+            let ty = self.ty()?;
+            let default = self.default_value()?;
+            ensure!(
+                fields.insert(key.clone(), (ty, default)).is_none(),
+                "duplicate field '{key}'"
+            );
+            if !self.eat(",") {
+                self.want("}")?;
+                break;
+            }
+        }
+        Ok((name, fields))
+    }
+    fn field_values(&mut self) -> Result<Vec<(String, Expr)>> {
+        let mut fields = vec![];
+        while !self.eat("}") {
+            let field = self.ident()?;
+            let value = if self.eat(":") {
+                self.expr(0)?
+            } else {
+                Expr::Var(field.clone())
+            };
+            fields.push((field, value));
+            if !self.eat(",") {
+                self.want("}")?;
+                break;
+            }
+        }
+        Ok(fields)
+    }
+    fn result(&mut self) -> Result<(usize, Expr)> {
+        let line = self.line();
+        self.want("return")?;
+        ensure!(self.line() == line, "return needs a value on this line");
+        let expr = if self.eat("{") {
+            Expr::Output(self.field_values()?)
+        } else {
+            self.expr(0)?
+        };
+        Ok((line, expr))
+    }
+    fn script(&mut self) -> Result<Item> {
+        let body = self.statements()?;
+        let (line, result) = self.result()?;
+        ensure!(
+            self.peek().is_empty(),
+            "unexpected '{}' after script",
+            self.peek()
+        );
+        Ok(Item {
+            name: "$script".into(),
+            task: true,
+            params: vec![],
+            defaults: BTreeMap::new(),
+            needs: [
+                ("repo".into(), "ReadDir".into()),
+                ("out".into(), "WriteDir".into()),
+                ("os".into(), "OS".into()),
+            ]
+            .into(),
+            body,
+            result,
+            line,
+        })
+    }
+    fn item(&mut self) -> Result<Item> {
+        let task = self.eat("task");
+        if !task {
+            self.want("function")?
+        }
+        let name = self.ident()?;
+        self.want("(")?;
+        let mut params = Vec::new();
+        let mut defaults = BTreeMap::new();
+        while !self.eat(")") {
+            let key = self.ident()?;
+            self.want(":")?;
+            params.push((key.clone(), self.ty()?));
+            if let Some(default) = self.default_value()? {
+                ensure!(task, "only tasks support default arguments");
+                defaults.insert(key, default);
+            }
+            if !self.eat(",") {
+                self.want(")")?;
+                break;
+            }
+        }
+        let mut needs = BTreeMap::new();
+        if task && self.eat("needs") {
+            loop {
+                let alias = self.ident()?;
+                self.want(":")?;
+                let kind = self.ident()?;
+                ensure!(
+                    alias != "json"
+                        && !needs.values().any(|v| v == &kind)
+                        && needs.insert(alias, kind).is_none(),
+                    "reserved or duplicate resource"
+                );
+                if !self.eat(",") {
+                    break;
+                }
+            }
+        }
+        if !task {
+            self.want(":")?;
+            self.want("float64")?;
+        }
+        self.want("{")?;
+        let body = self.statements()?;
+        let (line, result) = self.result()?;
+        self.want("}")?;
+        Ok(Item {
+            name,
+            task,
+            params,
+            defaults,
+            needs,
+            body,
+            result,
+            line,
+        })
+    }
+    fn block(&mut self) -> Result<Vec<Stmt>> {
+        self.want("{")?;
+        self.depth += 1;
+        ensure!(self.depth <= 48, "nesting too deep");
+        let body = self.statements()?;
+        self.depth -= 1;
+        self.want("}")?;
+        Ok(body)
+    }
+    fn statements(&mut self) -> Result<Vec<Stmt>> {
+        let mut out = Vec::new();
+        while !matches!(self.peek(), "" | "}" | "return") {
+            let line = self.line();
+            let st = if self.eat("let") {
+                let name = self.ident()?;
+                let annotation = if self.eat(":") {
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                self.want("=")?;
+                Statement::Let(name, annotation, self.expr(0)?)
+            } else if self.eat("for") {
+                let it = self.ident()?;
+                self.want("in")?;
+                Statement::Loop(it, self.ident()?, self.block()?)
+            } else if self.eat("if") {
+                let condition = self.expr(0)?;
+                let yes = self.block()?;
+                let no = if self.eat("else") {
+                    self.block()?
+                } else {
+                    vec![]
+                };
+                Statement::If(condition, yes, no)
+            } else if self.eat("while") {
+                Statement::While(self.expr(0)?, self.block()?)
+            } else if self.eat("break") {
+                Statement::Break
+            } else if self.eat("continue") {
+                Statement::Continue
+            } else if self.peek() == "try"
+                || self.tokens.get(self.i + 1).is_some_and(|t| t.text == ".")
+            {
+                Statement::Effect(self.expr(0)?)
+            } else {
+                let name = self.ident()?;
+                let op = self.peek();
+                ensure!(
+                    matches!(op, "=" | "+=" | "-=" | "*=" | "/="),
+                    "expected assignment"
+                );
+                self.i += 1;
+                let mut rhs = self.expr(0)?;
+                if op != "=" {
+                    rhs = Expr::Binary(
+                        op[..1].to_owned(),
+                        Box::new(Expr::Var(name.clone())),
+                        Box::new(rhs),
+                    )
+                }
+                Statement::Set(name, rhs)
+            };
+            ensure!(
+                self.peek() == "}" || self.line() > self.tokens[self.i - 1].line,
+                "statements need separate lines"
+            );
+            out.push((line, st));
+        }
+        Ok(out)
+    }
+    fn expr(&mut self, min: u8) -> Result<Expr> {
+        self.depth += 1;
+        ensure!(self.depth <= 48, "expression nested too deeply");
+        let start = self.i;
+        let mut lhs = self.atom()?;
+        loop {
+            ensure!(self.i - start < 192, "expression too long");
+            let op = self.peek();
+            let prec = match op {
+                "==" | "!=" | "<" | ">" | "<=" | ">=" => 3,
+                "or" => 1,
+                "and" => 2,
+                "+" | "-" => 4,
+                "*" | "/" => 5,
+                _ => break,
+            };
+            if prec < min {
+                break;
+            }
+            self.i += 1;
+            lhs = Expr::Binary(op.to_owned(), Box::new(lhs), Box::new(self.expr(prec + 1)?));
+        }
+        self.depth -= 1;
+        Ok(lhs)
+    }
+    fn args(&mut self, method: &str) -> Result<Vec<Expr>> {
+        self.want("(")?;
+        let mut args = Vec::new();
+        while !self.eat(")") {
+            if args.len() == 1 && matches!(method, "search" | "files") {
+                self.want(if method == "search" {
+                    "inFiles"
+                } else {
+                    "minBytes"
+                })?;
+                self.want(":")?;
+            }
+            args.push(self.expr(0)?);
+            if !self.eat(",") {
+                self.want(")")?;
+                break;
+            }
+        }
+        Ok(args)
+    }
+    fn array(&mut self) -> Result<Expr> {
+        if self.eat("]") {
+            return Ok(Expr::List(vec![]));
+        }
+        let first = self.expr(0)?;
+        if self.eat("for") {
+            let name = self.ident()?;
+            self.want("in")?;
+            let src = self.expr(0)?;
+            let guard = if self.eat("if") {
+                Some(Box::new(self.expr(0)?))
+            } else {
+                None
+            };
+            self.want("]")?;
+            return Ok(Expr::Collect(Box::new(first), name, Box::new(src), guard));
+        }
+        let mut values = vec![first];
+        while self.eat(",") && self.peek() != "]" {
+            values.push(self.expr(0)?)
+        }
+        self.want("]")?;
+        Ok(Expr::List(values))
+    }
+    fn atom(&mut self) -> Result<Expr> {
+        use Expr::*;
+        let propagate = self.eat("try");
+        let s = self.peek();
+        let mut e = if self.eat("(") {
+            let v = self.expr(0)?;
+            self.want(")")?;
+            v
+        } else if self.eat("[") {
+            self.array()?
+        } else if self.eat("not") {
+            Not(Box::new(self.expr(3)?))
+        } else if self.eat("-") {
+            if self.eat("9223372036854775808") {
+                Int(i64::MIN)
+            } else {
+                Neg(Box::new(self.expr(6)?))
+            }
+        } else if self.eat("true") {
+            Bool(true)
+        } else if self.eat("false") {
+            Bool(false)
+        } else if s.starts_with('"') {
+            self.i += 1;
+            Str(serde_json::from_str(s)?)
+        } else if s.starts_with(|c: char| c.is_ascii_digit()) {
+            self.i += 1;
+            if s.contains('.') {
+                let n = s.parse::<f64>()?;
+                ensure!(n.is_finite(), "invalid number");
+                Num(n)
+            } else {
+                Int(s.parse()?)
+            }
+        } else {
+            let name = self.ident()?;
+            if self.peek() == "(" {
+                Call(name, self.args("")?)
+            } else if name.starts_with(char::is_uppercase) && self.eat("{") {
+                let fields = self.field_values()?;
+                Record(name, fields)
+            } else if self.peek() == "."
+                && self
+                    .tokens
+                    .get(self.i + 2)
+                    .is_some_and(|t| matches!(t.text, "(" | "<"))
+                && !matches!(self.tokens[self.i + 1].text, "count" | "sum")
+                && (self.tokens[self.i + 2].text == "("
+                    || matches!(self.tokens[self.i + 1].text, "decode" | "json"))
+            {
+                self.i += 1;
+                let method = self.ident()?;
+                if (name == "json" && method == "decode") || method == "json" {
+                    self.want("<")?;
+                    let ty = self.ty()?;
+                    self.want(">")?;
+                    self.want("(")?;
+                    let value = self.expr(0)?;
+                    self.want(")")?;
+                    // A typed file decode expands to an ordinary authorized read.
+                    let text = if method == "json" {
+                        let read = Try(Box::new(Method(name, "read".into(), vec![value])));
+                        Field(Box::new(read), "text".into())
+                    } else {
+                        value
+                    };
+                    Decode(ty, Box::new(text))
+                } else {
+                    let args = self.args(&method)?;
+                    Method(name, method, args)
+                }
+            } else {
+                Var(name)
+            }
+        };
+        if propagate {
+            e = Try(Box::new(e))
+        }
+        let mut chain = 0;
+        while matches!(self.peek(), "." | "[") {
+            chain += 1;
+            ensure!(chain <= 24, "method chain too long");
+            e = if self.eat("[") {
+                let index = self.expr(0)?;
+                self.want("]")?;
+                Index(Box::new(e), Box::new(index))
+            } else {
+                self.want(".")?;
+                let field = self.ident()?;
+                if matches!(field.as_str(), "count" | "sum") && self.eat("(") {
+                    self.want(")")?;
+                    let kind = if field == "sum" {
+                        Reduction::Sum
+                    } else {
+                        Reduction::Count
+                    };
+                    Reduce(kind, self.i, Box::new(e))
+                } else {
+                    Field(Box::new(e), field)
+                }
+            }
+        }
+        Ok(e)
+    }
+}
+pub fn parse(src: &str, inline: bool) -> Result<Program> {
+    let mut p = Parser {
+        tokens: lex(src)?,
+        i: 0,
+        depth: 0,
+    };
+    let result = (|| -> Result<Program> {
+        let mut records = Records::new();
+        let mut items = vec![];
+        if inline {
+            let result = p.expr(0)?;
+            ensure!(p.peek().is_empty(), "unexpected '{}'", p.peek());
+            items.push(Item {
+                name: "eval".into(),
+                task: true,
+                params: vec![],
+                defaults: BTreeMap::new(),
+                needs: [
+                    ("repo".into(), "ReadDir".into()),
+                    ("os".into(), "OS".into()),
+                ]
+                .into(),
+                body: vec![],
+                result,
+                line: 1,
+            });
+        } else {
+            while !p.peek().is_empty() {
+                if p.eat("type") {
+                    let (name, fields) = p.record()?;
+                    ensure!(
+                        records.insert(name.clone(), fields).is_none(),
+                        "duplicate record '{name}'"
+                    );
+                } else if items.is_empty() && !matches!(p.peek(), "task" | "function") {
+                    items.push(p.script()?);
+                } else {
+                    items.push(p.item()?)
+                }
+            }
+        }
+        ensure!(!items.is_empty(), "empty program");
+        Ok(Program { records, items })
+    })();
+    result.map_err(|e| anyhow!("line {}: {e}", p.line()))
+}

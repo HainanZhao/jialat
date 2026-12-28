@@ -1,0 +1,17 @@
+type Service = { name: string, limit: float64, allowed: int }
+
+let services = repo.json<Service[]>("services.json")
+let misses = 0
+let excessMs = 0.0
+let failing = 0
+for service in services {
+  let values = repo.json<float64[]>("metrics/" + service.name + ".json")
+  let limit = service.limit
+  let late = [v - limit for v in values if v > limit]
+  misses += late.count()
+  excessMs += late.sum()
+  if late.count() > service.allowed {
+    failing += 1
+  }
+}
+return { failing, misses, excessMs }

@@ -1,0 +1,17 @@
+{
+  "name": "Issues",
+  "version": "1.0.0",
+  "types": {
+    "Issue": {"id": "int", "title": "string", "open": "bool"}
+  },
+  "methods": {
+    "search": {
+      "inputs": {"query": "string"},
+      "returns": "Issue[]"
+    },
+    "get": {
+      "inputs": {"id": "int"},
+      "returns": "Issue"
+    }
+  }
+}

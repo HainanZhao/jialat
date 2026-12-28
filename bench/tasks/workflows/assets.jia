@@ -1,0 +1,12 @@
+type Budget = { perFile: int, total: int }
+
+let budget = repo.json<Budget>("budget.json")
+let files = repo.files("build/**/*.js")
+let bytes = 0
+for file in files {
+  bytes += file.bytes
+}
+let large = [file for file in files if file.bytes > budget.perFile]
+out.writeJson("large.json", large)
+let oversized = large.count()
+return { bytes, oversized, blocked: oversized > 0 or bytes > budget.total }

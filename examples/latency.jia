@@ -1,0 +1,15 @@
+function excessDelay(samples: float64[], limit: float64): float64 {
+  let excess = 0.0
+  for sample in samples {
+    if sample > limit {
+      excess += sample - limit
+    }
+  }
+  return excess
+}
+
+task latency(path: string, limitMs: float64) needs repo: ReadDir {
+  let file = try repo.read(path)
+  let samples = try json.decode<float64[]>(file.text)
+  return excessDelay(samples, limitMs)
+}

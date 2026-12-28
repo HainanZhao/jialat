@@ -1,0 +1,21 @@
+[package]
+name = "jialat"
+version = "0.2.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = "1"
+cap-std = "4"
+cranelift = "=0.139.1"
+cranelift-jit = "=0.139.1"
+cranelift-module = "=0.139.1"
+cranelift-native = "=0.139.1"
+globset = "0.4"
+fs2 = "0.4"
+ignore = "0.4"
+serde = "1"
+serde_json = "1"
+
+[profile.release]
+strip = "symbols"

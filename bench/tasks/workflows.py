@@ -1,0 +1,204 @@
+"""Compare multi-step saved tasks and validate every report outside the timer."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import random
+import shlex
+import shutil
+from statistics import median
+import subprocess
+import tempfile
+from time import perf_counter_ns
+
+from run import HERE, LANGS, tokens, tiktoken
+
+SUITE = HERE / "workflows"
+ROOT = HERE.parents[1]
+CASES = ("audit", "assets", "triage", "triage-large", "latency")
+
+
+def save(path, data):
+    path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf8")
+
+
+def fixture(work, case, root):
+    """Return expected stdout, any artifact to check, and input details."""
+    (work / "out").mkdir()
+    if case == "audit":
+        for src in (root / "src").rglob("*.rs"):
+            if src.is_file() and not src.is_symlink():
+                dest = work / src.relative_to(root)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(src, dest)
+        paths = sorted((work / "src").rglob("*.rs"))
+        if not paths:
+            raise ValueError("source tree has no Rust files")
+        rules = {"unwrap()": 10, "unsafe {": 2, "todo!(": 0, "panic!(": 0,
+                 "unreachable!(": 5, "dbg!(": 0, "FIXME": 0, "TODO": 0}
+        save(work / "policy.json", [dict(literal=k, limit=v) for k, v in rules.items()])
+        blob = b"\n".join(p.read_bytes() for p in paths)
+        counts = {k: blob.count(k.encode()) for k in rules}
+        return (dict(rules=len(rules), hits=sum(counts.values()),
+                     over=sum(n > rules[k] for k, n in counts.items())), None,
+                dict(files=len(paths), counts=counts, sha256=hashlib.sha256(blob).hexdigest()))
+    if case == "assets":
+        save(work / "budget.json", dict(perFile=65536, total=33554432))
+        expected = []
+        total = 0
+        rng = random.Random(17)
+        for i in range(1200):
+            folder = work / "build" / f"chunk {i % 24:02}"
+            folder.mkdir(parents=True, exist_ok=True)
+            name = folder / f"app-{i:04}.js"
+            size = 65536 if i % 40 == 0 else rng.randrange(4096, 80000)
+            with name.open("wb") as f:
+                f.truncate(size)
+            total += size
+            if size > 65536:
+                expected.append(dict(path=name.relative_to(work).as_posix(), bytes=size))
+        (folder / "ignored.js.map").write_bytes(b"x" * 100000)
+        expected.sort(key=lambda row: row["path"])
+        return (dict(bytes=total, oversized=len(expected), blocked=True),
+                ("large.json", expected), dict(bundles=1200))
+    if case.startswith("triage"):
+        n = 2000 if case == "triage" else 100000
+        rng = random.Random(13)
+        expected = []
+        rows = []
+        for i in range(n):
+            name = f"suite {i % 80}/case-{i}" + (' "π"' if i % 11 == 0 else '')
+            failed = rng.randrange(20) == 0
+            skip = rng.randrange(7) == 0
+            attempts = rng.randint(1, 3) if failed else 1
+            if failed and not skip and attempts in (1, 2):
+                expected.append(name)
+            rows.append(dict(name=name, status="failed" if failed else "passed",
+                             attempts=attempts, quarantined=skip))
+        save(work / "tests.json", rows)
+        return (dict(tests=n, rerun=len(expected)), ("rerun.json", expected),
+                dict(rows=n, bytes=(work / "tests.json").stat().st_size))
+    (work / "metrics").mkdir()
+    services = []
+    rng = random.Random(91)
+    missed = excess = failing = 0
+    for i in range(20):
+        name = f"service-{i:02}"
+        limit = 50 + 10 * (i % 5)
+        allowed = 250
+        services.append(dict(name=name, limit=limit, allowed=allowed))
+        # Work in integer quarter milliseconds for an independent exact oracle.
+        count = 0
+        values = []
+        for _ in range(25000):
+            ticks = rng.randrange(limit * 4 + 1)
+            if rng.randrange(1000) < i + 1:
+                ticks = 4 * limit + rng.randint(1, 1000)
+                count += 1
+                excess += ticks - 4 * limit
+            values.append(ticks / 4)
+        missed += count
+        failing += int(count > allowed)
+        save(work / "metrics" / (name + ".json"), values)
+    save(work / "services.json", services)
+    return (dict(misses=missed, failing=failing, excessMs=excess / 4), None,
+            dict(services=20, values=500000))
+
+
+def programs(work, case, args, write):
+    stem = case.split("-")[0]
+    for suffix in ("jia", "py", "ts"):
+        filename = f"{stem}.{suffix}"
+        shutil.copyfile(SUITE / filename, work / filename)
+    strip = 'process.stdout.write(require("node:module").stripTypeScriptTypes(require("node:fs").readFileSync(0,"utf8")))'
+    js = subprocess.check_output([args.node, "--no-warnings", "-e", strip],
+                                 input=(work / f"{stem}.ts").read_bytes())
+    (work / f"{stem}.mjs").write_bytes(js)
+    calls = [[args.binary, "run", f"{stem}.jia", "--root", "."] + (["--write-root", "out"] if write else []),
+             [args.python, f"{stem}.py"], [args.node, f"{stem}.ts"], [args.node, f"{stem}.mjs"]]
+    result = {}
+    for lang, call, suffix, exe in zip(LANGS, calls, ("jia", "py", "ts", "ts"),
+                                       ("jialat", "python3", "node", "node")):
+        text = (work / f"{stem}.{suffix}").read_text()
+        command = shlex.join([exe, *call[1:]]) + "\n"
+        result[lang] = (call, dict(command=command, source=tokens(text), invocation=tokens(command), ms=[]))
+    return result
+
+
+def check(work, expected, report, proc):
+    if proc.returncode or proc.stderr:
+        raise ValueError((proc.args, proc.returncode, proc.stderr))
+    actual = json.loads(proc.stdout)
+    if actual != expected or any(isinstance(actual[k], bool) != isinstance(v, bool) for k, v in expected.items()):
+        raise ValueError((proc.args, proc.returncode, proc.stderr, proc.stdout, expected))
+    out = work / "out"
+    paths = list(out.iterdir())
+    if report:
+        path = out / report[0]
+        if paths != [path] or json.loads(path.read_bytes()) != report[1]:
+            raise ValueError((proc.args, "artifact mismatch"))
+        path.unlink()
+    elif paths:
+        raise ValueError((proc.args, "unexpected write"))
+
+
+def run(args):
+    env = {k: v for k, v in os.environ.items() if k not in
+           ("NODE_OPTIONS", "NODE_COMPILE_CACHE", "PYTHONPATH", "PYTHONHOME")}
+    meta = dict(os=platform.platform(), rounds=args.rounds, tiktoken=tiktoken.__version__,
+                versions={lang: subprocess.check_output([exe, "--version"], text=True, env=env).strip()
+                          for lang, exe in zip(LANGS, (args.binary, args.python, args.node))})
+    print(meta, flush=True)
+    results = {}
+    with tempfile.TemporaryDirectory(prefix="jia workflows ") as temp:
+        runs = {}
+        for case in CASES:
+            work = Path(temp) / case
+            work.mkdir()
+            expected, report, inputs = fixture(work, case, args.root)
+            results[case] = dict(expected=expected, inputs=inputs, runs={})
+            for lang, (cmd, row) in programs(work, case, args, bool(report)).items():
+                results[case]["runs"][lang] = row
+                runs[case, lang] = work, cmd, expected, report, row
+        rng = random.Random(70)
+        for i in range(args.rounds + 1):
+            order = list(runs)
+            rng.shuffle(order)
+            for key in order:
+                work, cmd, expected, report, row = runs[key]
+                start = perf_counter_ns()
+                proc = subprocess.run(cmd, cwd=work, capture_output=True, env=env, timeout=30)
+                ms = (perf_counter_ns() - start) / 1e6
+                check(work, expected, report, proc)
+                if not i:
+                    output = proc.stdout.decode()
+                    row.update(stdout=output, output=tokens(output))
+                    row["exchange"] = {k: sum(row[p][k] for p in ("source", "invocation", "output"))
+                                       for k in row["source"]}
+                else:
+                    if proc.stdout.decode() != row["stdout"]:
+                        raise ValueError("unstable stdout")
+                    row["ms"].append(round(ms, 4))
+        for case, result in results.items():
+            print(case, end=" ")
+            for lang, row in result["runs"].items():
+                row["median_ms"] = round(median(row["ms"]), 2)
+                print(lang, row["median_ms"], row["source"]["o200k_base"], row["exchange"]["o200k_base"], end=" | ")
+            print()
+    args.output.write_text(json.dumps(dict(meta=meta, results=results), indent=2)+"\n")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("binary", type=lambda path: str(Path(path).resolve(strict=True)))
+    p.add_argument("--node", default="node")
+    p.add_argument("--python", default="python3")
+    p.add_argument("--rounds", type=int, default=11)
+    p.add_argument("--root", type=Path, default=ROOT)
+    p.add_argument("--output", type=Path, default=SUITE / "samples.json")
+    args = p.parse_args()
+    if args.rounds < 1:
+        p.error("rounds must be positive")
+    run(args)

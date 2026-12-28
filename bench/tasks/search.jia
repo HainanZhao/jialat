@@ -1,0 +1,1 @@
+repo.search("ERROR", inFiles: "src/**/*.ts").count()

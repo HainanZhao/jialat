@@ -1,0 +1,7 @@
+type Health = { availableBytes: int, lowDisk: bool, cpu: Temperature }
+
+task health(minBytes: int = 10737418240) needs os: OS {
+  let disk = try os.disk()
+  let cpu = try os.cpuTemperature()
+  return Health { availableBytes: disk.availableBytes, lowDisk: disk.availableBytes < minBytes, cpu }
+}
