@@ -1,3 +1,5 @@
+permissions { os.cpuTemperature, os.disk }
+
 type Health = { availableBytes: int, lowDisk: bool, cpu: Temperature }
 
 task health(minBytes: int = 10737418240) needs os: OS {

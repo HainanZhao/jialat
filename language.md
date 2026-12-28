@@ -19,6 +19,8 @@ A saved script can declare types, use top-level statements and finish with `retu
 A function gives reusable logic a name. Local types and private return types can be inferred.
 
 ```jialat
+permissions {}
+
 function sumSquares(values: float64[]): float64 {
   let total = 0.0
   for value in values {
@@ -31,6 +33,8 @@ function sumSquares(values: float64[]): float64 {
 A task is an entry point the host can discover and invoke. Declare inputs and host resources. The checker derives the result, propagated errors and reachable host operations from the body.
 
 ```jialat
+permissions { out.writeJson, repo.files }
+
 type Entry = { path: string, bytes: int }
 
 task report(minBytes: int = 1000000)
@@ -77,6 +81,8 @@ Parameter types are required on named functions. Callbacks infer them from conte
 ### Records and external data
 
 ```jialat
+permissions { repo.read }
+
 type Request = { id: int, name: string, limit: int = 10 }
 
 task readRequest() needs input: ReadDir {

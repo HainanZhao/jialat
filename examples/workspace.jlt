@@ -1,3 +1,5 @@
+permissions { repo.instructions, repo.projects, repo.search }
+
 let projects = repo.projects()
 let rules = repo.instructions("src/main.rs")
 let todos = repo.search("TODO|FIXME", inFiles: "src/**/*.rs", regex: true)

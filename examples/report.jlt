@@ -1,3 +1,5 @@
+permissions { out.writeJson, repo.files }
+
 type Entry = { path: string, bytes: int }
 
 task report(minBytes: int = 1000000)

@@ -1,3 +1,5 @@
+permissions { remote.info }
+
 task remote() needs host: SSH {
   return try host.info()
 }

@@ -1906,3 +1906,26 @@ fn node_runs_a_leading_dash_test_filename_when_available() {
     ]);
     assert_eq!(result["status"], "passed", "{result}");
 }
+
+#[test]
+fn runnable_examples_have_exact_headers_and_matching_schemas() {
+    for entry in fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|name| name.to_str()) != Some("jlt") {
+            continue;
+        }
+        let file = path.file_name().unwrap().to_str().unwrap();
+        // The extension host and guarded editing examples are language proposals.
+        if matches!(file, "issues.jlt" | "verify.jlt") {
+            continue;
+        }
+        let relative = format!("examples/{file}");
+        let report = run(&["inspect", &relative, "--require-permissions"]);
+        let schema = run(&["schema", &relative, "--require-permissions"]);
+        assert_eq!(
+            report["permissions"]["declared"], schema["requiredPermissions"],
+            "{file}"
+        );
+        assert_eq!(report["sourceHash"], schema["sourceHash"], "{file}");
+    }
+}

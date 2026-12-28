@@ -1,3 +1,5 @@
+permissions { cron.plan }
+
 task preview(schedule: string = "0 3 * * *") needs cron: Cron {
   return try cron.plan(schedule)
 }

@@ -1,3 +1,5 @@
+permissions { git.branch, git.changed, git.status }
+
 let branch = git.branch()
 let changes = git.status()
 let untracked = [file.path for file in changes if file.untracked]

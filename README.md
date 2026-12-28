@@ -90,8 +90,8 @@ Run a saved script with `jialat file.jlt`. To build from source, use stable Rust
 ```sh
 cargo build --release --locked
 ./target/release/jialat eval 'repo.search("return", inFiles: "**/*.jlt").count()' --root examples
-./target/release/jialat inspect examples/latency.jlt
-./target/release/jialat examples/latency.jlt --root examples --args '{"path":"latency.json","limitMs":100}'
+./target/release/jialat inspect examples/latency.jlt --require-permissions
+./target/release/jialat examples/latency.jlt --root examples --allow repo.read --args '{"path":"latency.json","limitMs":100}'
 ```
 
 The last command returns `55.0`, the total milliseconds over budget. On Windows use `target\release\jialat.exe`. See the [runtime guide](runtime.md) for PowerShell examples and platform limits.
@@ -101,6 +101,8 @@ The last command returns `55.0`, the total milliseconds over budget. On Windows 
 This script writes a retry list for failed tests and returns a summary. The caller grants separate input and output directories.
 
 ```jialat
+permissions { repo.read, out.writeJson }
+
 type Test = { name: string, status: string, quarantined: bool, attempts: int }
 
 let tests = repo.json<Test[]>("tests.json")

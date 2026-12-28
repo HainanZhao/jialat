@@ -1,3 +1,5 @@
+permissions { repo.read }
+
 type Request = { id: int, name: string, limit: int = 10 }
 
 type Reply = Found(name: string) | Missing(id: int)
