@@ -8,28 +8,38 @@ JIALAT is a scripting language for AI agents. Inspect a script before it runs an
 
 Your disk is full. You ask an agent, “What can I safely delete from the last build?”
 
-It comes back with an `rm -rf` command. You pause. What if the variable holding the build directory is empty? A command meant to clear one folder could start deleting files under the filesystem root, wherever your account has write access.
+It comes back with an `rm -rf` command. You pause. If the build directory variable is empty, a wildcard meant for that directory could match files at the filesystem root.
 
-**The agent only needed to list files.** With JIALAT, you can give it exactly that permission. Here’s the entire [cleanup report](examples/cleanup.jlt) for files at least 10 MiB in size.
+**Why give an agent permission to delete anything when you only asked for a list?**
+
+Here’s the entire [cleanup report](examples/cleanup.jlt). The first line declares the only operation the script may use. The second lists files at least 10 MiB in size.
 
 ```jialat
+permissions { repo.files }
+
 return repo.files(minBytes: 10485760)
 ```
 
+You choose the directory and the access the agent gets.
+
 ```sh
 jialat inspect examples/cleanup.jlt
-jialat examples/cleanup.jlt --root ./build --allow files
+jialat examples/cleanup.jlt --root ./build --allow repo.files
 ```
 
-`inspect` reports `"uses":{"repo":["files"]}` without running the script. The second command lets the script list paths and sizes inside `./build`. It can’t read file contents through `repo.read`, delete files or launch a shell. **You get a list to review. Nothing gets deleted.**
+The script can list paths and sizes in `./build`. It can’t open a file with `repo.read`, launch a shell or delete files. You get a list to review.
 
-If the agent later adds `repo.read`, even inside a helper or a branch that never runs, the same command stops before the first statement.
+### What if the agent changes the script?
 
-```json
-{"error":"denied method 'read'","phase":"authorize"}
-```
+| Change | What stops it |
+| --- | --- |
+| Adds a read inside a helper | The checker catches the undeclared `repo.read` before any statement runs. |
+| Adds `repo.read` to the header too | The host still allows only `repo.files`. |
+| Changes the logic but keeps the same permissions | Pass the `sourceHash` from your review to `--reviewed` to reject any change to the source. |
 
-The host must control the [grants](runtime.md#agent-toolkit). An agent with unrestricted shell access can still run commands outside JIALAT. External programs you approve inherit your OS permissions. Use OS isolation for untrusted code.
+`inspect` reports declared, required and unused permissions without running the script. For automation, [require an exact header and pin the reviewed source](runtime.md#permissions).
+
+The host must control the launch command. An agent with independent shell access can still run commands outside JIALAT. Approved external programs inherit the host’s OS permissions. Use OS isolation for untrusted code.
 
 ### What goes back to the model?
 
@@ -128,4 +138,4 @@ Median milliseconds across 11 fresh launches after warm-up, including startup an
 - [Toolkit in use](runtime.md#agent-toolkit) · [Runtime and CLI](runtime.md) · [Examples](examples) · [Implementation roadmap](ROADMAP.md)
 - [Language proposal](language.md) · [Toolkit catalog](toolkit.md) · [Module and MCP design](modules.md)
 
-JIALAT 0.2 is experimental. Run trusted scripts only. Native verification on Linux and Windows is still pending.
+JIALAT 0.2 is experimental. Run trusted scripts only. [Native checks](https://github.com/HainanZhao/jialat/actions/workflows/check.yml) run on Linux, Windows and macOS.

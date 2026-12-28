@@ -127,6 +127,7 @@ pub fn positions(args: &Arguments, params: &[(String, Ty)]) -> Result<Vec<usize>
 }
 
 pub struct Program {
+    pub permissions: Option<crate::permissions::Policy>,
     pub records: Records,
     pub items: Vec<Item>,
 }
@@ -357,6 +358,22 @@ impl<'a> Parser<'a> {
         );
         self.i += 1;
         Ok(Some(v))
+    }
+    fn permissions(&mut self) -> Result<crate::permissions::Policy> {
+        let mut keys = crate::permissions::Policy::new();
+        self.want("{")?;
+        while !self.eat("}") {
+            let handle = self.ident()?;
+            self.want(".")?;
+            let method = self.ident()?;
+            let key = format!("{handle}.{method}");
+            ensure!(keys.insert(key.clone()), "duplicate permission '{key}'");
+            if !self.eat(",") {
+                self.want("}")?;
+                break;
+            }
+        }
+        Ok(keys)
     }
     fn record(&mut self, records: &mut Records) -> Result<()> {
         let name = self.ident()?;
@@ -955,6 +972,15 @@ pub fn parse(src: &str, inline: bool) -> Result<Program> {
         depth: 0,
     };
     let result = (|| -> Result<Program> {
+        let permissions = if !inline
+            && p.peek() == "permissions"
+            && p.tokens.get(1).is_some_and(|t| t.text == "{")
+        {
+            p.want("permissions")?;
+            Some(p.permissions()?)
+        } else {
+            None
+        };
         let mut records = Records::default();
         let mut items = vec![];
         if inline {
@@ -985,7 +1011,11 @@ pub fn parse(src: &str, inline: bool) -> Result<Program> {
             }
         }
         ensure!(!items.is_empty(), "empty program");
-        Ok(Program { records, items })
+        Ok(Program {
+            records,
+            items,
+            permissions,
+        })
     })();
     result.map_err(|e| anyhow!("line {}: {e}", p.line()))
 }

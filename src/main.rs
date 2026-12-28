@@ -4,6 +4,7 @@ mod check;
 mod filter;
 mod git;
 mod jit;
+mod permissions;
 mod process;
 mod rows;
 mod runtime;
@@ -24,13 +25,15 @@ use std::{
 const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
   jialat tools [HANDLE[.METHOD]]
   jialat info
-  jialat inspect FILE
-  jialat FILE.jlt [--args JSON] [--root DIR] [--allow read,search,files]
+  jialat inspect FILE [--require-permissions] [--allow LIST]
+  jialat FILE.jlt [--args JSON] [--root DIR] [--allow repo.files,repo.search]
   jialat run FILE [same options]
-  jialat eval EXPR [--root DIR] [--allow read,search,files]
+  jialat eval EXPR [--root DIR] [--allow repo.files,repo.search]
 
 Pass - as FILE, EXPR or --args to read one input from stdin.
---root grants read-only workspace access. --allow narrows that grant.
+--root grants read-only workspace access. --allow limits all toolkit handles.
+--allow none permits only pure computation. --require-permissions requires an exact header.
+--reviewed sha256:HEX pins the source bytes returned by inspect.
 --write-root DIR grants new JSON files. Add --allow-create for other new text files.
 --git-client PATH --git-root DIR grants Git inspection.
 --tool PATH [--tool-args JSON_ARRAY] [--tool-cwd DIR] [--timeout-ms N] grants a fixed program.
@@ -66,12 +69,15 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     };
     let mut opts = BTreeMap::new();
     while let Some(key) = args.next() {
-        ensure!(cmd != "inspect", "inspect only accepts a source");
+        ensure!(
+            cmd != "inspect" || matches!(key.as_str(), "--require-permissions" | "--allow"),
+            "invalid inspect option {key}"
+        );
         let value = match key.as_str() {
-            "--os" | "--compact" | "--allow-create" => String::new(),
-            "--git-client" | "--git-root" | "--tool" | "--tool-args" | "--tool-cwd"
-            | "--timeout-ms" | "--install-cron" | "--args" | "--allow" | "--root"
-            | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
+            "--require-permissions" | "--os" | "--compact" | "--allow-create" => String::new(),
+            "--reviewed" | "--git-client" | "--git-root" | "--tool" | "--tool-args"
+            | "--tool-cwd" | "--timeout-ms" | "--install-cron" | "--args" | "--allow"
+            | "--root" | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
             | "--crontab" | "--ssh-client" | "--ssh-host" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
@@ -101,11 +107,27 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             .take(262145)
             .read_to_string(&mut src)?;
     }
+    if let Some(expected) = opts.get("--reviewed") {
+        ensure!(!inline, "--reviewed requires a saved script or stdin");
+        ensure!(
+            expected == &permissions::fingerprint(&src),
+            "source differs from reviewed script"
+        );
+    }
     *phase = "parse";
     let mut items = syntax::parse(&src, inline)?;
     *phase = "check";
     check::builtins(&mut items.records)?;
     let (entry, result, contract) = check::check(&items)?;
+    let required = permissions::required(entry, &contract)?;
+    let declared = items.permissions.as_ref();
+    permissions::check_header(
+        declared,
+        &required,
+        opts.contains_key("--require-permissions"),
+    )?;
+    *phase = "authorize";
+    permissions::check_host(opts.get("--allow").map(String::as_str), &required)?;
     if cmd == "inspect" {
         let script = entry.name == "$script";
         let needs: BTreeMap<_, _> = entry
@@ -116,6 +138,8 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
         let params: BTreeMap<_, _> = entry.params.iter().map(|(n, t)| (n, t.name())).collect();
         return Ok(Some(
             json!({"entry":entry.name,"kind":if script{"script"}else if entry.task{"task"}else{"function"},
+            "sourceHash":permissions::fingerprint(&src),
+            "permissions":{"declared":declared,"required":required,"unused":declared.map(|keys| keys.difference(&required).collect::<Vec<_>>())},
             "inputs":params,"returns":result.name(),"defaults":entry.defaults,"needs":needs,"uses":contract.uses,
             "throws":contract.errors,"kernels":contract.kernels,"interpreted":contract.interpreted}),
         ));
@@ -136,31 +160,10 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     *phase = "authorize";
     let get = |k: &str| opts.get(k).map(String::as_str);
     let require = |k: &str| get(k).with_context(|| format!("missing grant {k}"));
-    let methods = get("--allow")
-        .map(|s| s.split(',').collect::<Vec<_>>())
-        .unwrap_or_else(|| {
-            catalog::METHODS
-                .iter()
-                .filter(|m| m.owner == "ReadDir")
-                .map(|m| m.name)
-                .collect()
-        });
-    ensure!(
-        methods
-            .iter()
-            .all(|m| catalog::find("ReadDir", m).is_some()),
-        "unknown method in --allow"
-    );
     let mut grants = runtime::Grants::default();
     for (name, uses) in &contract.uses {
         match entry.needs[name].as_str() {
             "ReadDir" => {
-                for method in uses {
-                    ensure!(
-                        methods.contains(&method.as_str()),
-                        "denied method '{method}'"
-                    );
-                }
                 grants.root = Some(Dir::open_ambient_dir(
                     require("--root")?,
                     ambient_authority(),

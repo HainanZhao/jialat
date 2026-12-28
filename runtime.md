@@ -31,10 +31,31 @@ $j = ".\target\release\jialat.exe"
 - `inspect FILE` checks all declarations without opening a workspace or initializing Cranelift. It reports the entry point, inputs, inferred result and errors, named handles, method requirements and numeric functions called.
 - `jialat file.jlt` executes a top-level script, a named task or a standalone function. Use `--args JSON` for named parameters. The explicit form `jialat run FILE` accepts the same options, any filename and `-` for stdin.
 - `eval EXPR` evaluates one task expression with the conventional handles listed by `jialat tools`. Fallible calls propagate implicitly in eval. Top-level scripts also propagate failures. In named tasks use `try`.
-- `--root DIR` grants read-only workspace methods under that directory. Use `--allow search` or a comma-separated subset to narrow it. The source file itself is a separate CLI input. The runtime authorizes all reachable methods, including those in untaken branches, before executing any task statement.
+- `--root DIR` grants read-only workspace methods under that directory. Use `--allow repo.search` or a comma-separated list to limit operations across all handles. The source file itself is a separate CLI input. The runtime authorizes all reachable methods, including those in untaken branches, before executing any task statement.
 - `--write-root DIR` binds a separate output directory. It permits new JSON files. Add `--allow-create` for text creation and copying. A write fails if the name already exists. An I/O interruption can leave a partial file. Earlier effects persist if another statement fails.
 - A single `-` can supply either the source or arguments via stdin. Input uses UTF-8. Source is limited to 256 KiB and stdin arguments to 16 MiB.
 - Successful execution emits one JSON value on stdout. Errors return exit code 1 and JSON on stderr with `phase` and `error`. Read and search failures include available context. A search count can also report binary exclusions on stderr.
+
+## Permissions
+
+A file may start with a permission header. It is an upper bound on the operations reachable from the entry point, including helper calls, error paths and untaken branches. It grants no access by itself.
+
+```jialat
+permissions { repo.files, out.writeJson }
+
+let large = repo.files(minBytes: 10485760)
+return out.writeJson("large.json", large)
+```
+
+1. **Review** with `jialat inspect report.jlt --require-permissions --allow repo.files,out.writeJson`. This checks the policy without opening either directory. The result includes the required methods, declared permissions, unused permissions and a SHA-256 fingerprint of the exact source bytes. Read and approve those bytes before storing the fingerprint.
+2. **Run** with `jialat report.jlt --require-permissions --reviewed "$APPROVED_HASH" --allow repo.files,out.writeJson --root ./build --write-root ./reports`. Both directories must already exist. The runner checks the source hash and executes from the same buffer. It rejects changes even if they leave the permission list intact.
+3. **Keep the host in control.** Set the approved hash, executable, arguments, directories and policy outside the agent’s writable workspace. A hash covers source only. It does not pin input files, arguments, external executables or the runtime. Never automatically approve a new hash from a modified file.
+
+Use the canonical names from [the toolkit](#agent-toolkit), even when a task renames a handle. For instance, `logs: ReadDir` uses `repo.read`. The shorthand `repo.json<T>` requires `repo.read`. In-memory text, JSON and arithmetic need no permissions. Use `permissions {}` and `--allow none` for computation alone.
+
+- Without a header the checker infers requirements. With a header, undeclared calls always fail. `--require-permissions` also rejects missing headers and unused declarations.
+- `--allow` limits all resource methods, including tools, Git, writes, scheduling and SSH. The older spelling `--allow files` means `--allow repo.files`. The list rejects wildcards, duplicate and unknown operations. Without this flag the resource grants determine the available methods.
+- A method name never supplies a resource. For example, `--allow out.create` still requires both `--write-root` and `--allow-create`. Search can reveal matching content, paths may be sensitive and external tools can act with the host’s privileges. Use a separate OS boundary for untrusted workloads.
 
 ## Implemented language
 
@@ -127,7 +148,7 @@ Use a trusted worktree and Git executable. The Git grant covers the whole reposi
 "$J" examples/diagnostics.jlt --tool "$(command -v cargo)" --tool-args '["check","--locked"]' --tool-cwd . --timeout-ms 120000
 ```
 
-The host selects one executable and a fixed JSON array of string arguments. `tool.run()` cannot change them. It runs without an implicit shell, inherits the host environment and OS permissions, and may be called more than once. A program can access files outside the workspace grant. Only authorize trusted programs and arguments. The working directory defaults to the caller's current directory. The default timeout is 30 seconds, configurable from 1 to 600,000 ms. Only the direct child is terminated on timeout.
+The host selects one executable and a fixed JSON array of string arguments. `tool.run()` cannot change them. It runs without an implicit shell, inherits the host environment and OS permissions, and may be called more than once. A program can access files outside the workspace grant. Only authorize trusted programs and arguments. The working directory defaults to the caller's current directory. The default timeout is 30 seconds, configurable from 1 to 600,000 ms. On Unix a timeout terminates the child’s process group. Descendants that leave the group can survive. Windows timeout cleanup covers the direct child.
 
 The result contains `exitCode`, `timedOut`, `complete`, `stdout` and `stderr`. A nonzero exit is a result. A timeout reports -1 and incomplete output. The runner retains at most 128 KiB per stream, decodes invalid UTF-8 with replacement and marks overflow incomplete. Filter large results before returning them. The diagnostics example looks for the literal word fragment `error` and preserves the process status.
 
@@ -164,7 +185,7 @@ J=./target/release/jialat
 - `Cron.plan(schedule)` renders a preview for the host's `--cron-program`. Supply a simple absolute Unix executable path without arguments. Schedules use five fields separated by single spaces. Each field accepts a number, `*` or `*/n`. No client runs during planning. The installed and changed flags are false for a plan.
 - `Cron.install(schedule)` also requires Unix, an executable job, `--crontab ABSOLUTE_CLIENT` and `--install-cron '0 3 * * *'` matching the requested schedule exactly. It reads the existing user table via `-l`, skips exact duplicates and checks the table a second time before replacing it with the appended entry via stdin. A failed read stops installation, including on clients reporting a missing initial table as an error. This update is **not atomic** against simultaneous writers. Use a single writer and verify the table after an interrupted call. The installed flag means the client accepted the entry or the exact line already existed. It does not establish that the daemon ran the job.
 - `SSH.info()` requires `--ssh-client ABSOLUTE_CLIENT --ssh-host ALIAS` and JIALAT available on the remote PATH. It requests `jialat info` and validates the returned SystemInfo. Other SSH methods run fixed JIALAT telemetry expressions through a POSIX-compatible remote shell and check the response type. The host owns SSH config, client, alias, credentials and known hosts. The adapter requests batch mode and strict host key checking, disables agent and other forwarding, and caps stdout at 4 KiB. It exposes no arbitrary remote command interface.
-- External clients have a 15-second limit per invocation. Timeout cleanup targets the direct process only. Cron and SSH use trusted external programs. Their integration tests run against local fixtures.
+- Cron and SSH clients have a 15-second limit per invocation. Their timeout cleanup targets the direct process only. Cron and SSH use trusted external programs. Their integration tests run against local fixtures.
 
 ## Search behavior
 

@@ -1,1 +1,3 @@
+permissions { repo.files }
+
 return repo.files(minBytes: 10485760)

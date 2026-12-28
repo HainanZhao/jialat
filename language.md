@@ -4,6 +4,10 @@ The [runtime guide](runtime.md) lists the features implemented in version 0.2. T
 
 The unit of optimization is a completed task, including tool descriptions, code, diagnostics and retries. Prefer familiar words when token counts tie. Spend tokens on the contracts that let an agent call code correctly without reading its implementation. Infer details inside those contracts.
 
+## Permission header
+
+An optional `permissions { repo.files, out.writeJson }` at the start of the file limits all calls from the entry point. Use `permissions {}` for pure computation. Handle types identify resources and the header limits their operations. The [host policy](runtime.md#permissions) independently decides what the program may access.
+
 ## Three ways to start
 
 A saved script can declare types, use top-level statements and finish with `return`. The runner infers its result and needed handles. For a single expression use `jialat eval`. The runner displays the last expression using a [type-aware view](results.md). A script has no ambient OS access. In an interactive host session, explicit grants bind handles once. Each submission runs as an implicit task with top-level error propagation. The host displays only the final expression. A failed submission does not commit new local bindings. External effects may already have occurred.

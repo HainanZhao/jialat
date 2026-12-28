@@ -1335,7 +1335,7 @@ fn cleanup_report_can_list_without_reading_or_writing() {
             "--root",
             ws.path(),
             "--allow",
-            "files",
+            "repo.files,out.create",
             "--write-root",
             ws.path(),
             "--allow-create",
@@ -1345,7 +1345,7 @@ fn cleanup_report_can_list_without_reading_or_writing() {
     );
     assert_eq!(
         error,
-        json!({"phase":"authorize","error":"denied method 'read'"})
+        json!({"phase":"authorize","error":"denied permission 'repo.read'"})
     );
     assert!(!ws.0.join("attempted").exists());
     assert_eq!(
@@ -1353,4 +1353,173 @@ fn cleanup_report_can_list_without_reading_or_writing() {
         "original"
     );
     assert_eq!(file.metadata().unwrap().len(), 10485760);
+}
+
+#[test]
+fn permissions_constrain_helpers_and_cannot_grant_host_access() {
+    let src = r#"permissions { repo.files }
+    function count(input: ReadDir) throws IOError {
+        return try input.files().count()
+    }
+    task check() needs data: ReadDir {
+        return try count(data)
+    }"#;
+    let inspect = [
+        "inspect",
+        "-",
+        "--require-permissions",
+        "--allow",
+        "repo.files",
+    ];
+    let report = invoke(&inspect, src, true);
+    assert_eq!(
+        report["permissions"],
+        json!({"required":["repo.files"],"declared":["repo.files"],"unused":[]})
+    );
+    assert_eq!(invoke(&["run", "-"], src, false)["phase"], "authorize");
+    let extra = src.replace("repo.files", "repo.files, repo.read");
+    assert_eq!(
+        invoke(&inspect[..2], &extra, true)["permissions"]["unused"],
+        json!(["repo.read"])
+    );
+    for bad in [
+        extra,
+        src.replace("permissions { repo.files }", ""),
+        src.replace("repo.files", "repo.read"),
+        src.replace("repo.files", "repo.erase"),
+    ] {
+        assert_eq!(invoke(&inspect, &bad, false)["phase"], "check");
+    }
+    let hidden = src.replace(
+        "return try input.files()",
+        "if false { let f = try input.read(\"x\") }\nreturn try input.files()",
+    );
+    assert_eq!(
+        invoke(&inspect, &hidden, false)["error"],
+        "undeclared permission 'repo.read'"
+    );
+    assert_eq!(
+        invoke(
+            &inspect,
+            &hidden.replace("repo.files", "repo.files,repo.read"),
+            false
+        )["phase"],
+        "authorize"
+    );
+    for bad in [
+        "permissions { repo.files, repo.files }\nreturn 1",
+        "permissions { * }\nreturn 1",
+        "permissions {}\npermissions {}\nreturn 1",
+    ] {
+        assert_eq!(invoke(&inspect, bad, false)["phase"], "parse");
+    }
+    assert_eq!(
+        invoke(
+            &["run", "-", "--require-permissions", "--allow", "none"],
+            "permissions {}\nreturn 3",
+            true
+        ),
+        3
+    );
+}
+
+#[test]
+fn grants_use_resource_kinds_and_reject_unknown_or_cross_handle_access() {
+    let src = "task read() needs os: SSH {return try os.info()}";
+    let info = invoke(&["inspect", "-"], src, true);
+    assert_eq!(info["permissions"]["required"], json!(["remote.info"]));
+    assert_eq!(
+        invoke(&["inspect", "-", "--allow", "os.info"], src, false)["phase"],
+        "authorize"
+    );
+    for expr in [
+        "os.info()",
+        "out.create(\"x\",\"text\")",
+        "tool.run()",
+        "git.branch()",
+        "remote.disk()",
+        "cron.install(\"* * * * *\")",
+    ] {
+        let error = invoke(&["eval", expr, "--allow", "files", "--os"], "", false);
+        assert!(
+            error["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("denied permission"),
+            "{error}"
+        );
+    }
+    for bad in [
+        "",
+        "repo.*",
+        "repo.files,files",
+        "unknown",
+        "repo.read,",
+        "none,repo.read",
+    ] {
+        assert_eq!(
+            invoke(&["eval", "1", "--allow", bad], "", false)["phase"],
+            "authorize"
+        );
+    }
+    assert_eq!(
+        invoke(
+            &["inspect", "-"],
+            "permissions { repo.read }\nreturn repo.json(\"input.json\")",
+            true
+        )["permissions"]["required"],
+        json!(["repo.read"])
+    );
+}
+
+#[test]
+fn review_pin_binds_the_exact_source_even_with_unchanged_permissions() {
+    let ws = Workspace::new();
+    let src = "permissions { out.create }\nreturn out.create(\"approved.txt\", \"ok\")\n";
+    ws.write("task.jlt", src);
+    let path = ws.0.join("task.jlt");
+    let file = path.to_str().unwrap();
+    let review = run(&["inspect", file, "--require-permissions"]);
+    let hash = review["sourceHash"].as_str().unwrap();
+    assert!(hash.starts_with("sha256:") && hash.len() == 71);
+    let args = [
+        file,
+        "--reviewed",
+        hash,
+        "--write-root",
+        ws.path(),
+        "--allow-create",
+        "--allow",
+        "out.create",
+    ];
+    ws.write("task.jlt", src.replace("approved", "changed"));
+    assert_eq!(invoke(&args, "", false)["phase"], "source");
+    assert!(!ws.0.join("changed.txt").exists());
+    ws.write("task.jlt", src);
+    assert_eq!(run(&args), "approved.txt");
+    assert_eq!(fs::read_to_string(ws.0.join("approved.txt")).unwrap(), "ok");
+}
+
+#[cfg(unix)]
+#[test]
+fn tool_timeout_stops_the_group_after_the_leader_exits() {
+    let ws = Workspace::new();
+    let slow = fixture(
+        &ws,
+        r#"(/bin/sleep 0.45; echo leaked > late-write) &
+exit 0"#,
+    );
+    let result = run(&[
+        "eval",
+        "tool.run()",
+        "--tool",
+        &slow,
+        "--tool-cwd",
+        ws.path(),
+        "--timeout-ms",
+        "100",
+    ]);
+    assert_eq!(result["timedOut"], true);
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    assert!(!ws.0.join("late-write").exists());
 }

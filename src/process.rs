@@ -30,6 +30,8 @@ pub struct Output {
     pub complete: bool,
 }
 pub fn capture(cmd: &mut Command, timeout_ms: u64, limit: usize) -> Result<Output> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(cmd, 0);
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -40,17 +42,21 @@ pub fn capture(cmd: &mut Command, timeout_ms: u64, limit: usize) -> Result<Outpu
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms);
     let code = loop {
-        let status = child.try_wait()?;
-        if let Some(exit) = status {
-            if out.is_finished() && err.is_finished() {
+        // Keep the group leader unreaped while descendants hold the pipes.
+        // That keeps its process group ID from being recycled during cleanup.
+        if out.is_finished() && err.is_finished() {
+            if let Some(exit) = child.try_wait()? {
                 break exit.code().unwrap_or(-1);
             }
         }
         if start.elapsed() >= timeout {
-            if status.is_none() {
-                let _ = child.kill();
-                let _ = child.wait();
+            #[cfg(unix)]
+            {
+                use rustix::process::{kill_process_group, Pid, Signal};
+                let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
             }
+            let _ = child.kill();
+            child.wait()?;
             return Ok(Output {
                 code: -1,
                 timeout: true,
