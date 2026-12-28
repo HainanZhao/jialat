@@ -2,13 +2,38 @@
 
 **Just-In-Time Agent Language and Toolkit**
 
-JIALAT is a scripting language for AI agents. It combines a native workspace toolkit, typed data and JIT-compiled numerical loops in one executable.
+JIALAT is a scripting language for AI agents. Inspect a script before it runs and grant only the tools it needs. One executable includes a workspace toolkit, typed data and JIT-compiled numerical loops.
 
 ## What problem are we solving?
 
-A build fails. The agent needs the files and lines to fix. Getting there can involve finding the right shell, checking which tools are installed, parsing a log and sending the same error message back to the model dozens of times.
+Your disk is full. You ask an agent, “What can I safely delete from the last build?”
 
-In our [diagnostics example](bench/output/diagnose.jlt), 20 errors took **883 output tokens** as JSON objects. JIALAT returned the same 20 errors in **264 tokens** with `--compact`. Every file, line, column, error code, severity and message survived.
+It comes back with an `rm -rf` command. You pause. What if the variable holding the build directory is empty? A command meant to clear one folder could start deleting files under the filesystem root, wherever your account has write access.
+
+**The agent only needed to list files.** With JIALAT, you can give it exactly that permission. Here’s the entire [cleanup report](examples/cleanup.jlt) for files at least 10 MiB in size.
+
+```jialat
+return repo.files(minBytes: 10485760)
+```
+
+```sh
+jialat inspect examples/cleanup.jlt
+jialat examples/cleanup.jlt --root ./build --allow files
+```
+
+`inspect` reports `"uses":{"repo":["files"]}` without running the script. The second command lets the script list paths and sizes inside `./build`. It can’t read file contents through `repo.read`, delete files or launch a shell. **You get a list to review. Nothing gets deleted.**
+
+If the agent later adds `repo.read`, even inside a helper or a branch that never runs, the same command stops before the first statement.
+
+```json
+{"error":"denied method 'read'","phase":"authorize"}
+```
+
+The host must control the [grants](runtime.md#agent-toolkit). An agent with unrestricted shell access can still run commands outside JIALAT. External programs you approve inherit your OS permissions. Use OS isolation for untrusted code.
+
+### What goes back to the model?
+
+When a build fails, an agent needs file names, line numbers and error messages. In our [diagnostics example](bench/output/diagnose.jlt), 20 errors took **883 output tokens** as JSON objects. JIALAT returned all six fields of every error in **264 tokens** with `--compact`.
 
 ## Why build it this way?
 

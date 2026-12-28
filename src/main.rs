@@ -105,7 +105,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     let mut items = syntax::parse(&src, inline)?;
     *phase = "check";
     check::builtins(&mut items.records)?;
-    let (entry, result, contract) = check::check(&items, inline)?;
+    let (entry, result, contract) = check::check(&items)?;
     if cmd == "inspect" {
         let script = entry.name == "$script";
         let needs: BTreeMap<_, _> = entry
@@ -117,7 +117,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
         return Ok(Some(
             json!({"entry":entry.name,"kind":if script{"script"}else if entry.task{"task"}else{"function"},
             "inputs":params,"returns":result.name(),"defaults":entry.defaults,"needs":needs,"uses":contract.uses,
-            "throws":contract.errors,"kernels":contract.kernels}),
+            "throws":contract.errors,"kernels":contract.kernels,"interpreted":contract.interpreted}),
         ));
     }
     *phase = "arguments";

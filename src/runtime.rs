@@ -200,7 +200,26 @@ fn binary(op: &str, a: Value, b: Value) -> Result<Value> {
     })
 }
 
+#[derive(Debug)]
+struct Recoverable {
+    code: &'static str,
+    message: String,
+}
+impl std::fmt::Display for Recoverable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl std::error::Error for Recoverable {}
+fn recoverable(code: &'static str, error: anyhow::Error) -> anyhow::Error {
+    Recoverable {
+        code,
+        message: format!("{error:#}"),
+    }
+    .into()
+}
 enum Flow {
+    Return(Data),
     Next,
     Break,
     Continue,
@@ -209,13 +228,14 @@ struct Host<'a> {
     program: &'a Program,
     contract: &'a check::Contract,
     entry: &'a Item,
+    depth: usize,
     grants: Grants,
     env: HashMap<String, Data>,
     jit: Option<Engine>,
     preview: bool,
     remaining: usize,
 }
-impl Host<'_> {
+impl<'a> Host<'a> {
     fn tick(&mut self) -> Result<()> {
         self.remaining = self
             .remaining
@@ -237,6 +257,82 @@ impl Host<'_> {
             self.jit = Some(Engine::new()?);
         }
         Ok(Data::Float(self.jit.as_mut().unwrap().call(f, &inputs)?))
+    }
+    fn invoke(&mut self, name: &str, args: &crate::syntax::Arguments) -> Result<Data> {
+        self.tick()?;
+        ensure!(self.depth < 32, "function nesting exceeds 32");
+        if let Some((_, fields)) = self.program.records.constructor(name) {
+            let mut obj = json!({"kind":name});
+            for ((_, arg), index) in args.iter().zip(crate::syntax::positions(args, fields)?) {
+                obj[&fields[index].0] = self.eval(arg)?.value();
+            }
+            return Ok(obj.into());
+        }
+        let f = self
+            .program
+            .items
+            .iter()
+            .find(|item| item.name == name)
+            .context("unknown function")?;
+        let mut values = vec![None; f.params.len()];
+        for ((_, arg), index) in args.iter().zip(crate::syntax::positions(args, &f.params)?) {
+            if !f.needs.contains_key(&f.params[index].0) {
+                values[index] = Some(self.eval(arg)?);
+            }
+        }
+        let mut inputs = vec![];
+        for ((param, ty), value) in f.params.iter().zip(values) {
+            if f.needs.contains_key(param) {
+                continue;
+            }
+            let v = match value {
+                Some(v) => v,
+                None => typed(
+                    self.program,
+                    ty,
+                    f.defaults
+                        .get(param)
+                        .context("missing function argument")?
+                        .clone(),
+                    param,
+                )?,
+            };
+            inputs.push(if *ty == Ty::Float {
+                Data::Float(v.float())
+            } else {
+                v
+            });
+        }
+        if self.contract.kernels.contains(name) {
+            return self.call(f, inputs);
+        }
+        let saved = std::mem::take(&mut self.env);
+        let caller = std::mem::replace(&mut self.entry, f);
+        self.depth += 1;
+        let result = self.interpret(f, inputs);
+        self.depth -= 1;
+        self.entry = caller;
+        self.env = saved;
+        result.with_context(|| format!("in {name}"))
+    }
+    fn interpret(&mut self, f: &Item, inputs: Vec<Data>) -> Result<Data> {
+        for ((name, _), value) in f
+            .params
+            .iter()
+            .filter(|(name, _)| !f.needs.contains_key(name))
+            .zip(inputs)
+        {
+            self.env.insert(name.clone(), value);
+        }
+        for (line, s) in &f.body {
+            if let Flow::Return(value) =
+                self.statement(s).with_context(|| format!("line {line}"))?
+            {
+                return Ok(value);
+            }
+        }
+        self.eval(&f.result)
+            .with_context(|| format!("line {}", f.line))
     }
     fn method(&self, name: &str, op: &str, args: Vec<Data>) -> Result<Data> {
         if name == "text" {
@@ -383,6 +479,57 @@ impl Host<'_> {
             Int(i) => json!(i).into(),
             Bool(b) => json!(b).into(),
             Str(s) => json!(s).into(),
+            Null => Value::Null.into(),
+            Interpolate(parts) => {
+                let mut text = String::new();
+                for x in parts {
+                    match self.eval(x)?.value() {
+                        Value::String(s) => text.push_str(&s),
+                        v => text.push_str(&v.to_string()),
+                    }
+                    ensure!(
+                        text.len() <= 16 * 1024 * 1024,
+                        "interpolated string exceeds 16 MiB"
+                    );
+                }
+                Value::String(text).into()
+            }
+            Match(subject, arms) => {
+                let mut obj = self.eval(subject)?.value();
+                let tag = obj["kind"].as_str().context("expected variant")?;
+                let arm = arms
+                    .iter()
+                    .find(|arm| arm.tag == tag)
+                    .context("missing case")?;
+                let (_, fields) = self
+                    .program
+                    .records
+                    .constructor(tag)
+                    .context("unknown variant")?;
+                for (name, (key, _)) in arm.names.iter().zip(fields) {
+                    self.env.insert(name.clone(), obj[key].take().into());
+                }
+                let value = self.eval(&arm.value);
+                for name in &arm.names {
+                    self.env.remove(name);
+                }
+                value?
+            }
+            Catch(call, binding, fallback) => match self.eval(call) {
+                Ok(value) => value,
+                Err(err) => {
+                    let Some(error) = err.downcast_ref::<Recoverable>() else {
+                        return Err(err);
+                    };
+                    self.env.insert(
+                        binding.clone(),
+                        json!({"code":error.code,"message":error.message}).into(),
+                    );
+                    let result = self.eval(fallback);
+                    self.env.remove(binding);
+                    result?
+                }
+            },
             Neg(x) => {
                 let v = self.eval(x)?.value();
                 if let Some(n) = v.as_i64() {
@@ -394,39 +541,58 @@ impl Host<'_> {
             Not(x) => json!(!self.eval(x)?.truth()).into(),
             Binary(op, l, r) => {
                 let a = self.eval(l)?;
+                if op == "??" {
+                    return if matches!(&a,Data::Val(v) if v.is_null()) {
+                        self.eval(r)
+                    } else {
+                        Ok(a)
+                    };
+                }
                 if (op == "and" && !a.truth()) || (op == "or" && a.truth()) {
                     return Ok(a);
                 }
                 binary(op, a.value(), self.eval(r)?.value())?.into()
             }
-            Call(name, args) => {
-                let inputs = args.iter().map(|x| self.eval(x)).collect::<Result<_>>()?;
-                let f = self.program.items.iter().find(|x| &x.name == name).unwrap();
-                self.call(f, inputs)?
-            }
+            Call(name, args) => self.invoke(name, args)?,
             Try(x) => self.eval(x)?,
             Method(n, m, args) => {
                 let inputs = args.iter().map(|x| self.eval(x)).collect::<Result<_>>()?;
-                self.method(n, m, inputs)?
+                self.method(n, m, inputs).map_err(|error| {
+                    recoverable(
+                        match (n.as_str(), m.as_str()) {
+                            ("json", "at") => "DecodeError",
+                            ("json", _) => "EncodeError",
+                            _ => "IOError",
+                        },
+                        error,
+                    )
+                })?
             }
             Decode(ty, x) => {
                 let input = self.eval(x)?;
-                if let Ty::List(inner) = ty {
-                    if let Ty::Record(name) = inner.as_ref() {
-                        if let Some(rows) = Rows::decode(&self.program.records[name], input.text())
-                        {
-                            return Ok(Data::Table(Rc::new(rows?)));
+                (|| -> Result<Data> {
+                    if let Ty::List(inner) = ty {
+                        if let Ty::Record(name) = inner.as_ref() {
+                            if let Some(rows) = self
+                                .program
+                                .records
+                                .get(name)
+                                .and_then(|fields| Rows::decode(fields, input.text()))
+                            {
+                                return Ok(Data::Table(Rc::new(rows?)));
+                            }
                         }
                     }
-                }
-                if *ty == Ty::Array {
-                    Data::Array(Rc::new(
-                        serde_json::from_str(input.text())
-                            .context("expected JSON array of float64")?,
-                    ))
-                } else {
-                    typed(self.program, ty, serde_json::from_str(input.text())?, "$")?
-                }
+                    Ok(if *ty == Ty::Array {
+                        Data::Array(Rc::new(
+                            serde_json::from_str(input.text())
+                                .context("expected JSON array of float64")?,
+                        ))
+                    } else {
+                        typed(self.program, ty, serde_json::from_str(input.text())?, "$")?
+                    })
+                })()
+                .map_err(|e| recoverable("DecodeError", e))?
             }
             Reduce(kind, id, x) => {
                 if let Some(kernel) = self.contract.reductions.get(id) {
@@ -470,7 +636,7 @@ impl Host<'_> {
                 };
                 json!(count).into()
             }
-            Field(x, k) => {
+            Field(x, k) | OptionalField(x, k) => {
                 let object = self.eval(x)?;
                 if let Data::Row(rows, i) = object {
                     return Ok(rows.cell(i, rows.column(k)).clone().into());
@@ -478,10 +644,20 @@ impl Host<'_> {
                 let Data::Val(mut obj) = object else {
                     unreachable!()
                 };
+                if obj.is_null() {
+                    return Ok(Value::Null.into());
+                }
                 if let Some(v) = Rc::get_mut(&mut obj) {
                     v[k].take().into()
                 } else {
                     obj[k].clone().into()
+                }
+            }
+            Get(x, i) => {
+                let input = self.eval(x)?;
+                match usize::try_from(self.eval(i)?.int()) {
+                    Ok(index) if index < input.len() => input.at(index)?,
+                    _ => Value::Null.into(),
                 }
             }
             Index(x, i) => self
@@ -552,6 +728,14 @@ impl Host<'_> {
                 let v = self.eval(x)?;
                 self.env.insert(n.clone(), v);
             }
+            Throw(code, message) => {
+                return Err(Recoverable {
+                    code,
+                    message: self.eval(message)?.text().to_owned(),
+                }
+                .into())
+            }
+            Return(x) => return Ok(Flow::Return(self.eval(x)?)),
             Effect(x) => {
                 self.eval(x)?;
             }
@@ -562,8 +746,10 @@ impl Host<'_> {
             While(test, body) => {
                 while self.eval(test)?.truth() {
                     self.tick()?;
-                    if matches!(self.block(body)?, Flow::Break) {
-                        break;
+                    match self.block(body)? {
+                        Flow::Break => break,
+                        result @ Flow::Return(_) => return Ok(result),
+                        _ => (),
                     }
                 }
             }
@@ -572,8 +758,10 @@ impl Host<'_> {
                 for i in 0..values.len() {
                     self.tick()?;
                     self.env.insert(it.clone(), values.at(i)?);
-                    if matches!(self.block(body)?, Flow::Break) {
-                        break;
+                    match self.block(body)? {
+                        Flow::Break => break,
+                        result @ Flow::Return(_) => return Ok(result),
+                        _ => (),
                     }
                 }
                 self.env.remove(it);
@@ -597,22 +785,15 @@ pub fn run(
         contract,
         program,
         entry,
+        depth: 0,
         grants,
         env: HashMap::new(),
         jit: None,
         preview: result == Ty::Hits,
         remaining: 1_000_000,
     };
-    if !entry.task {
+    if contract.kernels.contains(&entry.name) {
         return host.call(entry, inputs)?.output(compact);
     }
-    for ((n, _), value) in entry.params.iter().zip(inputs) {
-        host.env.insert(n.clone(), value);
-    }
-    for (line, s) in &entry.body {
-        host.statement(s).with_context(|| format!("line {line}"))?;
-    }
-    host.eval(&entry.result)
-        .with_context(|| format!("line {}", entry.line))?
-        .output(compact)
+    host.interpret(entry, inputs)?.output(compact)
 }

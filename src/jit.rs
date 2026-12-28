@@ -90,7 +90,9 @@ impl<'a, 'b> Lower<'a, 'b> {
                     self.b.switch_to_block(end);
                     self.b.seal_block(end);
                 }
-                Statement::While(..)
+                Statement::Throw(..)
+                | Statement::Return(..)
+                | Statement::While(..)
                 | Statement::Break
                 | Statement::Continue
                 | Statement::Effect(_) => unreachable!(),
@@ -124,6 +126,34 @@ impl<'a, 'b> Lower<'a, 'b> {
     }
 }
 
+// The native backend only accepts scalar float arithmetic and loops over
+// float buffers. Everything else uses the checked task interpreter.
+pub fn eligible(item: &Item) -> bool {
+    fn scalar(expr: &Expr) -> bool {
+        match expr {
+            Expr::Var(_) | Expr::Int(_) | Expr::Num(_) => true,
+            Expr::Neg(x) => scalar(x),
+            Expr::Binary(_, a, b) => scalar(a) && scalar(b),
+            _ => false,
+        }
+    }
+    fn block(body: &[Stmt], nested: bool) -> bool {
+        body.iter().all(|(_, s)| match s {
+            Statement::Let(_, None | Some(Ty::Float), x) | Statement::Set(_, x) => scalar(x),
+            Statement::Loop(_, _, body) => !nested && block(body, true),
+            Statement::If(cond, a, b) => scalar(cond) && block(a, nested) && block(b, nested),
+            _ => false,
+        })
+    }
+    !item.task
+        && item.returns == Some(Ty::Float)
+        && item
+            .params
+            .iter()
+            .all(|(_, ty)| matches!(ty, Ty::Float | Ty::Array))
+        && scalar(&item.result)
+        && block(&item.body, false)
+}
 pub struct Engine {
     module: JITModule,
     cache: HashMap<String, Kernel>,
@@ -299,6 +329,8 @@ pub fn reduction(
     };
     Some(Item {
         task: false,
+        returns: Some(Ty::Float),
+        throws: Default::default(),
         name: format!("$reduce_{kind:?}_{id}"),
         params,
         needs: Default::default(),

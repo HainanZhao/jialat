@@ -33,7 +33,10 @@ Build a complete path from typed data through local computation to an explicitly
 
 ## 0.3 · Reusable typed code
 
-Depends on 0.2. Add nonnumeric helpers with checked calls, named arguments, private result inference, early returns and acyclic imports. Infer transitive effects across helpers. Add tagged alternatives, exhaustive match, string interpolation, nullable types, narrowing, optional access, coalescing and typed throws, catch and throw. Add module exports and stable task schemas. Reject ambiguous imports, missing match cases and unhandled failures. Run input.jlt and the documented error-recovery examples.
+- [x] Checked helpers, named arguments, private result inference, early returns and transitive handle checks.
+- [x] Tagged alternatives, exhaustive match, interpolation, nullable types, parameter narrowing, optional access and coalescing.
+- [x] Built-in error categories with propagation, catch and explicit throw in guards. Exercise input.jlt and the error-recovery example.
+- [ ] Add acyclic imports, exports, stable task schemas and user-defined error categories. Reject ambiguous imports.
 
 ## 0.4 · Data and numeric coverage
 

@@ -1,5 +1,5 @@
 // A small source grammar. Tool calls and numeric code share an expression tree.
-use anyhow::{anyhow, ensure, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -17,6 +17,8 @@ pub enum Ty {
     Output(BTreeMap<String, Ty>),
     List(Box<Ty>),
     Json,
+    Null,
+    Optional(Box<Ty>),
 }
 impl Ty {
     pub fn name(&self) -> String {
@@ -29,6 +31,8 @@ impl Ty {
             Self::Document => "Document",
             Self::Hits => "Hit[]",
             Self::Json => "Json",
+            Self::Null => "null",
+            Self::Optional(t) => return format!("{}?", t.name()),
             Self::Record(n) => return n.clone(),
             Self::Output(fields) => {
                 return format!(
@@ -39,6 +43,9 @@ impl Ty {
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
+            }
+            Self::List(t) if matches!(**t, Self::Optional(_)) => {
+                return format!("({})[]", t.name())
             }
             Self::List(t) => return format!("{}[]", t.name()),
         }
@@ -60,7 +67,65 @@ impl Ty {
     }
 }
 pub type Fields = BTreeMap<String, (Ty, Option<Value>)>;
-pub type Records = BTreeMap<String, Fields>;
+pub type Cases = BTreeMap<String, Vec<(String, Ty)>>;
+#[derive(Default)]
+pub struct Records {
+    fields: BTreeMap<String, Fields>,
+    pub variants: BTreeMap<String, Cases>,
+}
+impl std::ops::Deref for Records {
+    type Target = BTreeMap<String, Fields>;
+    fn deref(&self) -> &Self::Target {
+        &self.fields
+    }
+}
+impl std::ops::DerefMut for Records {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.fields
+    }
+}
+impl Records {
+    pub fn constructor(&self, name: &str) -> Option<(&str, &[(String, Ty)])> {
+        self.variants.iter().find_map(|(ty, cases)| {
+            cases
+                .get(name)
+                .map(|fields| (ty.as_str(), fields.as_slice()))
+        })
+    }
+}
+#[derive(Debug, Clone)]
+pub struct Arm {
+    pub tag: String,
+    pub names: Vec<String>,
+    pub value: Expr,
+}
+pub type Arguments = Vec<(Option<String>, Expr)>;
+
+// Preserve left-to-right evaluation even when argument labels reorder parameters.
+pub fn positions(args: &Arguments, params: &[(String, Ty)]) -> Result<Vec<usize>> {
+    let mut seen = std::collections::BTreeSet::new();
+    args.iter()
+        .enumerate()
+        .map(|(i, (key, _))| {
+            let index = if let Some(k) = key {
+                params
+                    .iter()
+                    .position(|(name, _)| name == k)
+                    .with_context(|| format!("unknown argument '{k}'"))?
+            } else {
+                i
+            };
+            ensure!(index < params.len(), "too many arguments");
+            ensure!(
+                seen.insert(index),
+                "duplicate argument '{}'",
+                params[index].0
+            );
+            Ok(index)
+        })
+        .collect()
+}
+
 pub struct Program {
     pub records: Records,
     pub items: Vec<Item>,
@@ -81,7 +146,13 @@ pub enum Expr {
     Binary(String, Box<Expr>, Box<Expr>),
     Not(Box<Expr>),
     Neg(Box<Expr>),
-    Call(String, Vec<Expr>),
+    Call(String, Arguments),
+    Null,
+    Get(Box<Expr>, Box<Expr>),
+    OptionalField(Box<Expr>, String),
+    Match(Box<Expr>, Vec<Arm>),
+    Interpolate(Vec<Expr>),
+    Catch(Box<Expr>, String, Box<Expr>),
     Method(String, String, Vec<Expr>),
     Decode(Ty, Box<Expr>),
     Field(Box<Expr>, String),
@@ -103,12 +174,16 @@ pub enum Statement {
     Break,
     Continue,
     Effect(Expr),
+    Return(Expr),
+    Throw(&'static str, Expr),
 }
 pub type Stmt = (usize, Statement);
 #[derive(Debug)]
 pub struct Item {
     pub name: String,
     pub task: bool,
+    pub returns: Option<Ty>,
+    pub throws: std::collections::BTreeSet<String>,
     pub params: Vec<(String, Ty)>,
     pub defaults: BTreeMap<String, Value>,
     pub needs: BTreeMap<String, String>,
@@ -162,10 +237,15 @@ fn lex(src: &str) -> Result<Vec<Token<'_>>> {
                 }
             } else {
                 ensure!(
-                    b"(){{}}[],.:+-*/=<>!".contains(&c),
+                    b"(){{}}[],.:+-*/=<>!?|".contains(&c),
                     "line {line}: unexpected character"
                 );
-                if b"+-*/=<>!".contains(&c) && bytes.get(i) == Some(&b'=') {
+                if (b"+-*/=<>!".contains(&c) && bytes.get(i) == Some(&b'='))
+                    || matches!(
+                        (c, bytes.get(i)),
+                        (b'=', Some(b'>')) | (b'?', Some(b'?' | b'.'))
+                    )
+                {
                     i += 1
                 }
             }
@@ -223,6 +303,11 @@ impl<'a> Parser<'a> {
                         | "break"
                         | "continue"
                         | "type"
+                        | "match"
+                        | "null"
+                        | "catch"
+                        | "throws"
+                        | "throw"
                 ),
             "expected identifier, found '{s}'"
         );
@@ -230,20 +315,35 @@ impl<'a> Parser<'a> {
         Ok(s.to_owned())
     }
     fn ty(&mut self) -> Result<Ty> {
-        let ty = match self.ident()?.as_str() {
-            "string" => Ty::String,
-            "int" => Ty::Int,
-            "float64" => Ty::Float,
-            "bool" => Ty::Bool,
-            "Json" => Ty::Json,
-            name => Ty::Record(name.to_owned()),
-        };
-        if self.eat("[") {
-            self.want("]")?;
-            Ok(ty.list())
+        self.depth += 1;
+        ensure!(self.depth <= 48, "type nested too deeply");
+        let mut ty = if self.eat("(") {
+            let inner = self.ty()?;
+            self.want(")")?;
+            inner
         } else {
-            Ok(ty)
+            match self.ident()?.as_str() {
+                "string" => Ty::String,
+                "int" => Ty::Int,
+                "float64" => Ty::Float,
+                "bool" => Ty::Bool,
+                "Json" => Ty::Json,
+                name => Ty::Record(name.to_owned()),
+            }
+        };
+        for _ in 0..16 {
+            if self.eat("[") {
+                self.want("]")?;
+                ty = ty.list();
+            } else if self.eat("?") {
+                ensure!(!matches!(ty, Ty::Optional(_)), "already nullable");
+                ty = Ty::Optional(Box::new(ty));
+            } else {
+                break;
+            }
         }
+        self.depth -= 1;
+        Ok(ty)
     }
     fn default_value(&mut self) -> Result<Option<Value>> {
         if !self.eat("=") {
@@ -252,13 +352,13 @@ impl<'a> Parser<'a> {
         let sign = if self.eat("-") { "-" } else { "" };
         let v: Value = serde_json::from_str(&format!("{sign}{}", self.peek()))?;
         ensure!(
-            v.is_string() || v.is_boolean() || v.is_number(),
+            v.is_null() || v.is_string() || v.is_boolean() || v.is_number(),
             "expected a scalar literal"
         );
         self.i += 1;
         Ok(Some(v))
     }
-    fn record(&mut self) -> Result<(String, Fields)> {
+    fn record(&mut self, records: &mut Records) -> Result<()> {
         let name = self.ident()?;
         ensure!(
             !matches!(name.as_str(), "Json" | "Document" | "Hit"),
@@ -269,7 +369,44 @@ impl<'a> Parser<'a> {
             "record names start with uppercase"
         );
         self.want("=")?;
-        self.want("{")?;
+        ensure!(
+            !records.contains_key(&name) && !records.variants.contains_key(&name),
+            "duplicate type {name}"
+        );
+        if !self.eat("{") {
+            let mut cases = Cases::new();
+            loop {
+                let tag = self.ident()?;
+                ensure!(
+                    tag.starts_with(char::is_uppercase) && records.constructor(&tag).is_none(),
+                    "invalid or ambiguous tag {tag}"
+                );
+                self.want("(")?;
+                let mut payload = Vec::new();
+                while !self.eat(")") {
+                    let field = self.ident()?;
+                    ensure!(
+                        field != "kind" && !payload.iter().any(|(k, _)| k == &field),
+                        "invalid variant field {field}"
+                    );
+                    self.want(":")?;
+                    payload.push((field, self.ty()?));
+                    if !self.eat(",") {
+                        self.want(")")?;
+                        break;
+                    }
+                }
+                ensure!(
+                    cases.insert(tag.clone(), payload).is_none(),
+                    "duplicate variant {tag}"
+                );
+                if !self.eat("|") {
+                    break;
+                }
+            }
+            records.variants.insert(name, cases);
+            return Ok(());
+        }
         let mut fields = Fields::new();
         while !self.eat("}") {
             let key = self.ident()?;
@@ -285,7 +422,8 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        Ok((name, fields))
+        records.insert(name, fields);
+        Ok(())
     }
     fn field_values(&mut self) -> Result<Vec<(String, Expr)>> {
         let mut fields = vec![];
@@ -326,6 +464,8 @@ impl<'a> Parser<'a> {
         Ok(Item {
             name: "$script".into(),
             task: true,
+            returns: None,
+            throws: Default::default(),
             params: vec![],
             defaults: BTreeMap::new(),
             needs: crate::catalog::bindings(),
@@ -348,7 +488,6 @@ impl<'a> Parser<'a> {
             self.want(":")?;
             params.push((key.clone(), self.ty()?));
             if let Some(default) = self.default_value()? {
-                ensure!(task, "only tasks support default arguments");
                 defaults.insert(key, default);
             }
             if !self.eat(",") {
@@ -373,9 +512,38 @@ impl<'a> Parser<'a> {
                 }
             }
         }
+        let returns = if !task && self.eat(":") {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        let mut throws = std::collections::BTreeSet::new();
         if !task {
-            self.want(":")?;
-            self.want("float64")?;
+            for (alias, ty) in &params {
+                if let Ty::Record(kind) = ty {
+                    if crate::catalog::HANDLES.iter().any(|(_, h)| h == kind) {
+                        ensure!(
+                            !matches!(alias.as_str(), "json" | "text")
+                                && !defaults.contains_key(alias)
+                                && needs.insert(alias.clone(), kind.clone()).is_none(),
+                            "invalid handle {alias}"
+                        );
+                    }
+                }
+            }
+            if self.eat("throws") {
+                loop {
+                    let kind = self.ident()?;
+                    ensure!(
+                        matches!(kind.as_str(), "IOError" | "DecodeError" | "EncodeError")
+                            && throws.insert(kind.clone()),
+                        "invalid error {kind}"
+                    );
+                    if !self.eat("|") {
+                        break;
+                    }
+                }
+            }
         }
         self.want("{")?;
         let body = self.statements()?;
@@ -384,6 +552,8 @@ impl<'a> Parser<'a> {
         Ok(Item {
             name,
             task,
+            returns,
+            throws,
             params,
             defaults,
             needs,
@@ -396,7 +566,11 @@ impl<'a> Parser<'a> {
         self.want("{")?;
         self.depth += 1;
         ensure!(self.depth <= 48, "nesting too deep");
-        let body = self.statements()?;
+        let mut body = self.statements()?;
+        if self.peek() == "return" {
+            let (line, value) = self.result()?;
+            body.push((line, Statement::Return(value)));
+        }
         self.depth -= 1;
         self.want("}")?;
         Ok(body)
@@ -429,6 +603,17 @@ impl<'a> Parser<'a> {
                 Statement::If(condition, yes, no)
             } else if self.eat("while") {
                 Statement::While(self.expr(0)?, self.block()?)
+            } else if self.eat("throw") {
+                let kind = match self.ident()?.as_str() {
+                    "IOError" => "IOError",
+                    "EncodeError" => "EncodeError",
+                    "DecodeError" => "DecodeError",
+                    other => anyhow::bail!("unknown error {other}"),
+                };
+                self.want("(")?;
+                let message = self.expr(0)?;
+                self.want(")")?;
+                Statement::Throw(kind, message)
             } else if self.eat("break") {
                 Statement::Break
             } else if self.eat("continue") {
@@ -471,7 +656,15 @@ impl<'a> Parser<'a> {
         loop {
             ensure!(self.i - start < 192, "expression too long");
             let op = self.peek();
+            if op == "catch" && min == 0 {
+                self.i += 1;
+                let binding = self.ident()?;
+                self.want("=>")?;
+                lhs = Expr::Catch(Box::new(lhs), binding, Box::new(self.expr(0)?));
+                continue;
+            }
             let prec = match op {
+                "??" => 0,
                 "==" | "!=" | "<" | ">" | "<=" | ">=" => 3,
                 "or" => 1,
                 "and" => 2,
@@ -549,11 +742,101 @@ impl<'a> Parser<'a> {
         self.want("]")?;
         Ok(Expr::List(values))
     }
+    fn call_args(&mut self) -> Result<Arguments> {
+        self.want("(")?;
+        let mut args = Vec::new();
+        let mut named = false;
+        while !self.eat(")") {
+            let key = if self.tokens.get(self.i + 1).is_some_and(|t| t.text == ":") {
+                named = true;
+                let key = self.ident()?;
+                self.want(":")?;
+                Some(key)
+            } else {
+                ensure!(!named, "positional argument after named argument");
+                None
+            };
+            args.push((key, self.expr(0)?));
+            if !self.eat(",") {
+                self.want(")")?;
+                break;
+            }
+        }
+        Ok(args)
+    }
+    fn string(&self, text: String) -> Result<Expr> {
+        if !text.contains(['{', '}']) {
+            return Ok(Expr::Str(text));
+        }
+        let mut parts = vec![];
+        let mut rest = text.as_str();
+        let mut literal = String::new();
+        while let Some(at) = rest.find(['{', '}']) {
+            literal.push_str(&rest[..at]);
+            rest = &rest[at..];
+            if rest.starts_with("{{") || rest.starts_with("}}") {
+                literal.push(rest.as_bytes()[0] as char);
+                rest = &rest[2..];
+                continue;
+            }
+            ensure!(
+                rest.starts_with('{'),
+                "double the closing brace for a literal"
+            );
+            let end = rest.find('}').context("unterminated interpolation")?;
+            if !literal.is_empty() {
+                parts.push(Expr::Str(std::mem::take(&mut literal)));
+            }
+            let mut p = Parser {
+                tokens: lex(&rest[1..end])?,
+                i: 0,
+                depth: self.depth,
+            };
+            let expr = p.expr(0)?;
+            ensure!(p.peek().is_empty(), "invalid interpolation");
+            parts.push(expr);
+            rest = &rest[end + 1..];
+        }
+        literal.push_str(rest);
+        if parts.is_empty() {
+            return Ok(Expr::Str(literal));
+        }
+        if !literal.is_empty() {
+            parts.push(Expr::Str(literal));
+        }
+        Ok(Expr::Interpolate(parts))
+    }
     fn atom(&mut self) -> Result<Expr> {
         use Expr::*;
         let propagate = self.eat("try");
         let s = self.peek();
-        let mut e = if self.eat("(") {
+        let mut e = if self.eat("null") {
+            Null
+        } else if self.eat("match") {
+            let subject = self.expr(0)?;
+            self.want("{")?;
+            let mut arms = Vec::new();
+            while !self.eat("}") {
+                let tag = self.ident()?;
+                self.want("(")?;
+                let mut names = Vec::new();
+                while !self.eat(")") {
+                    names.push(self.ident()?);
+                    if !self.eat(",") {
+                        self.want(")")?;
+                        break;
+                    }
+                }
+                self.want("=>")?;
+                arms.push(Arm {
+                    tag,
+                    names,
+                    value: self.expr(0)?,
+                });
+                self.eat(",");
+            }
+            Match(Box::new(subject), arms)
+        } else if self.eat("(") {
             let v = self.expr(0)?;
             self.want(")")?;
             v
@@ -573,7 +856,7 @@ impl<'a> Parser<'a> {
             Bool(false)
         } else if s.starts_with('"') {
             self.i += 1;
-            Str(serde_json::from_str(s)?)
+            self.string(serde_json::from_str(s)?)?
         } else if s.starts_with(|c: char| c.is_ascii_digit()) {
             self.i += 1;
             if s.contains('.') {
@@ -586,7 +869,7 @@ impl<'a> Parser<'a> {
         } else {
             let name = self.ident()?;
             if self.peek() == "(" {
-                Call(name, self.args("", "")?)
+                Call(name, self.call_args()?)
             } else if name.starts_with(char::is_uppercase) && self.eat("{") {
                 let fields = self.field_values()?;
                 Record(name, fields)
@@ -595,7 +878,7 @@ impl<'a> Parser<'a> {
                     .tokens
                     .get(self.i + 2)
                     .is_some_and(|t| matches!(t.text, "(" | "<"))
-                && !matches!(self.tokens[self.i + 1].text, "count" | "sum")
+                && !matches!(self.tokens[self.i + 1].text, "count" | "sum" | "get")
                 && (self.tokens[self.i + 2].text == "("
                     || matches!(self.tokens[self.i + 1].text, "decode" | "json"))
             {
@@ -633,17 +916,23 @@ impl<'a> Parser<'a> {
             e = Try(Box::new(e))
         }
         let mut chain = 0;
-        while matches!(self.peek(), "." | "[") {
+        while matches!(self.peek(), "." | "?." | "[") {
             chain += 1;
             ensure!(chain <= 24, "method chain too long");
-            e = if self.eat("[") {
+            e = if self.eat("?.") {
+                OptionalField(Box::new(e), self.ident()?)
+            } else if self.eat("[") {
                 let index = self.expr(0)?;
                 self.want("]")?;
                 Index(Box::new(e), Box::new(index))
             } else {
                 self.want(".")?;
                 let field = self.ident()?;
-                if matches!(field.as_str(), "count" | "sum") && self.eat("(") {
+                if field == "get" && self.eat("(") {
+                    let index = self.expr(0)?;
+                    self.want(")")?;
+                    Get(Box::new(e), Box::new(index))
+                } else if matches!(field.as_str(), "count" | "sum") && self.eat("(") {
                     self.want(")")?;
                     let kind = if field == "sum" {
                         Reduction::Sum
@@ -666,14 +955,16 @@ pub fn parse(src: &str, inline: bool) -> Result<Program> {
         depth: 0,
     };
     let result = (|| -> Result<Program> {
-        let mut records = Records::new();
+        let mut records = Records::default();
         let mut items = vec![];
         if inline {
             let result = p.expr(0)?;
             ensure!(p.peek().is_empty(), "unexpected '{}'", p.peek());
             items.push(Item {
-                name: "eval".into(),
+                name: "$eval".into(),
                 task: true,
+                returns: None,
+                throws: Default::default(),
                 params: vec![],
                 defaults: BTreeMap::new(),
                 needs: crate::catalog::bindings(),
@@ -684,12 +975,9 @@ pub fn parse(src: &str, inline: bool) -> Result<Program> {
         } else {
             while !p.peek().is_empty() {
                 if p.eat("type") {
-                    let (name, fields) = p.record()?;
-                    ensure!(
-                        records.insert(name.clone(), fields).is_none(),
-                        "duplicate record '{name}'"
-                    );
-                } else if items.is_empty() && !matches!(p.peek(), "task" | "function") {
+                    p.record(&mut records)?;
+                } else if !matches!(p.peek(), "task" | "function") && items.iter().all(|i| !i.task)
+                {
                     items.push(p.script()?);
                 } else {
                     items.push(p.item()?)

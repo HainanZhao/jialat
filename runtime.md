@@ -40,19 +40,38 @@ $j = ".\target\release\jialat.exe"
 
 | Context | Supported |
 | --- | --- |
-| Files | Top-level script, one task with zero or more numeric functions, or a single numeric function. Line comments use `//`. One statement per line and a final return |
-| Task body | Scalar argument defaults, `needs` with one handle per kind, `let`, typed reassignment, `if` and `else`, `while`, `for x in binding`, `break`, `continue`, `try` and a final return |
-| Task values | Strings, checked signed 64-bit integers, float64, booleans with short-circuit `and` and `or`, named records with scalar defaults, arrays, checked indexing, filtered comprehensions and field access |
+| Files | A top-level script or one task with helper functions, or a single standalone function. Line comments use `//`. One statement per line and a final return |
+| Task body | Scalar argument defaults, `needs` with one handle per kind, `let`, typed reassignment, `if` and `else`, `while`, `for x in binding`, `break`, `continue`, `try` and early returns in blocks before a final return |
+| Task values | Strings, checked signed 64-bit integers, float64, booleans with short-circuit `and` and `or`, named records with scalar defaults, tagged variants, nullable values, nested arrays, checked indexing, filtered comprehensions and field access |
 | Toolkit | Workspace discovery, search, excerpts, JSON, text, new files, Git inspection, process results, local and remote telemetry and cron |
 | Numeric body | Float64 scalars and arrays, numeric locals, arithmetic, comparisons, assignments, `if` and `else`, non-nested `for x in array`, final float64 return |
 
-Local declarations cannot shadow visible names. Parameters and loop variables are read-only. Task loops and comprehensions share a limit of 1,000,000 iterations per run. Integer division truncates toward zero. Task arithmetic requires matching operand types. Use `100.0` to compare with a float. Integer overflow, out-of-bounds indices and nonfinite task results fail execution.
+Local declarations cannot shadow visible names. Parameters and loop variables are read-only. Task loops, comprehensions and function calls share a budget of 1,000,000 steps per run. Integer division truncates toward zero. Task arithmetic requires matching operand types. Use `100.0` to compare with a float. Integer overflow, out-of-bounds indices and nonfinite task results fail execution.
 
 A typed file read such as `try repo.json<float64[]>("data.json")` expands to a read and a typed decode. It requires the `read` grant. Use `try json.decode<Row[]>(text)` with text in memory. Record decoding rejects unknown or missing required fields and applies defaults. Use `.count()` on arrays and search results. Only a count or a bounded preview is available for search results.
 
 Cranelift compiles numeric functions on first use. The checker also recognizes float64 comprehensions immediately consumed by `.sum()` or `.count()`. A projection using a float variable, constant, negation, addition, subtraction or multiplication can feed a sum. A count can project the loop variable. Either can use a simple comparison of float variables or constants as a filter. These cases compile to a single loop. Other comprehensions materialize before reduction, preserving errors and effects. A sum takes float64[] and returns 0.0 for empty input. The JIT cache lasts one invocation. Changing captured scalars are passed with each call.
 
-Numeric functions cannot call other functions or tools. Guarded edits, general helper functions, error recovery and MCP remain on the [roadmap](ROADMAP.md). The task interpreter handles orchestration.
+## Functions and errors
+
+Helpers can declare a return type or infer it from a final return and matching early returns. Use positional arguments followed by named arguments. Arguments run in source order, even when labels reorder parameters. Recursive calls are rejected. The call depth limit is 32. Numeric functions with a supported float64 body use the JIT. Other functions run in the interpreter. Inspect lists both groups under `kernels` and `interpreted`.
+
+```jialat
+function load(input: ReadDir): string throws IOError {
+  let file = try input.read("notes.txt")
+  return file.text
+}
+function preview(input: ReadDir): string {
+  return load(input) catch error => "Unavailable {error.code}"
+}
+return preview(repo)
+```
+
+A helper can borrow a declared handle. The checker follows the handle back to the caller and authorizes all reachable methods before execution. A caught read error still requires permission to read. Use `throw DecodeError("reason")` inside a guard. The recoverable categories are `IOError`, `DecodeError` and `EncodeError`. A `catch` expression can read the error code and message. Arithmetic and indexing traps still terminate the invocation.
+
+[The input example](examples/input.jlt) defines tagged cases. Construct them with `Found("Ada")` or `Missing(7)`. Each `match` must cover every tag exactly once. JSON represents a variant with a `kind` field and the payload fields. Double braces produce literal braces in strings. A single pair interpolates a scalar expression.
+
+`User?` accepts a user or `null`. Use `users.get(i)?.name ?? "unknown"` for a lazy fallback. `get` returns null outside the array while `users[i]` traps. A parameter check such as `if name != null` narrows the parameter inside the branch. Local variables that permit reassignment keep their declared type.
 
 ## Saved scripts
 
@@ -114,7 +133,7 @@ The result contains `exitCode`, `timedOut`, `complete`, `stdout` and `stderr`. A
 
 ### Compact output
 
-`--compact` changes only stdout for `run` or `eval`. A flat array of like-shaped records can become a JSON object with `columns` and `rows`. When adjacent rows share fields, `groups` holds ordered objects with `fields` and `rows`. Reconstruct each row by combining its group's fields with the values paired with the columns. The renderer keeps standard JSON if packing would increase the byte size. Token savings depend on the data and tokenizer.
+`--compact` changes only stdout for script execution or `eval`. A flat array of like-shaped records can become a JSON object with `columns` and `rows`. When adjacent rows share fields, `groups` holds ordered objects with `fields` and `rows`. Reconstruct each row by combining its group's fields with the values paired with the columns. The renderer keeps standard JSON if packing would increase the byte size. Token savings depend on the data and tokenizer.
 
 Up to 1,024 rows are considered before preview truncation. Search keeps the count, binary exclusion count and truncation flag outside the packed hits. A preview always describes its own truncation. `writeJson` still writes all the original records.
 

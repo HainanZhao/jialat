@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub struct Contract {
+    pub interpreted: BTreeSet<String>,
     pub reductions: BTreeMap<usize, Item>,
     pub uses: BTreeMap<String, BTreeSet<String>>,
     pub errors: BTreeSet<&'static str>,
@@ -60,6 +61,7 @@ pub fn builtins(records: &mut Records) -> Result<()> {
                 ("complete", Bool),
             ],
         ),
+        ("Error", vec![("code", String), ("message", String)]),
         ("FileInfo", vec![("path", String), ("bytes", Int)]),
         (
             "Disk",
@@ -91,7 +93,7 @@ pub fn builtins(records: &mut Records) -> Result<()> {
             .map(|(key, ty)| (key.into(), (ty, None)))
             .collect();
         ensure!(
-            records.insert(name.into(), schema).is_none(),
+            !records.variants.contains_key(name) && records.insert(name.into(), schema).is_none(),
             "reserved type {name}"
         );
     }
@@ -101,6 +103,12 @@ pub fn builtins(records: &mut Records) -> Result<()> {
 pub fn validate(records: &Records, ty: &Ty, v: &mut Value, path: &str) -> Result<()> {
     let ok = match ty {
         Ty::Json => true,
+        Ty::Optional(inner) => {
+            if v.is_null() {
+                return Ok(());
+            }
+            return validate(records, inner, v, path);
+        }
         Ty::Int => v.is_i64(),
         Ty::String => v.is_string(),
         Ty::Float => {
@@ -123,6 +131,29 @@ pub fn validate(records: &Records, ty: &Ty, v: &mut Value, path: &str) -> Result
             true
         }
         Ty::Record(n) => {
+            if let Some(cases) = records.variants.get(n) {
+                let obj = v
+                    .as_object_mut()
+                    .with_context(|| format!("{path}: expected {n}"))?;
+                let tag = obj
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .with_context(|| format!("{path}.kind: missing variant tag"))?;
+                let fields = cases
+                    .get(tag)
+                    .with_context(|| format!("{path}.kind: unknown {n} variant"))?;
+                ensure!(
+                    obj.len() == fields.len() + 1,
+                    "{path}: unexpected variant payload"
+                );
+                for (field, t) in fields {
+                    let value = obj
+                        .get_mut(field)
+                        .with_context(|| format!("{path}.{field}: missing field"))?;
+                    validate(records, t, value, &format!("{path}.{field}"))?;
+                }
+                return Ok(());
+            }
             let fields = records
                 .get(n)
                 .with_context(|| format!("unknown type {n}"))?;
@@ -151,15 +182,47 @@ pub fn validate(records: &Records, ty: &Ty, v: &mut Value, path: &str) -> Result
 
 fn known(records: &Records, t: &Ty) -> Result<()> {
     if let Ty::Record(n) = t {
-        ensure!(records.contains_key(n), "unknown record '{n}'")
+        ensure!(
+            records.contains_key(n) || records.variants.contains_key(n),
+            "unknown record '{n}'"
+        )
     }
-    if let Ty::List(t) = t {
+    if let Ty::List(t) | Ty::Optional(t) = t {
         known(records, t)?
     }
     Ok(())
 }
 
-struct Checker<'a> {
+#[derive(Clone)]
+struct Summary {
+    result: Ty,
+    uses: BTreeMap<String, BTreeSet<String>>,
+    errors: BTreeSet<&'static str>,
+    kernels: BTreeSet<String>,
+    interpreted: BTreeSet<String>,
+}
+#[derive(Default)]
+struct Analysis {
+    done: BTreeMap<String, Summary>,
+    active: BTreeSet<String>,
+    reductions: BTreeMap<usize, Item>,
+}
+fn accepts(expected: &Ty, actual: &Ty) -> bool {
+    expected == actual
+        || matches!(expected,Ty::Optional(inner) if actual==&Ty::Null || inner.as_ref()==actual)
+}
+fn optional(ty: Ty) -> Ty {
+    if matches!(ty, Ty::Optional(_)) {
+        ty
+    } else {
+        Ty::Optional(Box::new(ty))
+    }
+}
+struct Checker<'a, 'b> {
+    analysis: &'b mut Analysis,
+    kernel: bool,
+    early: Vec<Ty>,
+    in_text: bool,
     item: &'a Item,
     program: &'a Program,
     names: BTreeMap<String, Ty>,
@@ -167,7 +230,7 @@ struct Checker<'a> {
     info: Contract,
     inline: bool,
 }
-impl Checker<'_> {
+impl Checker<'_, '_> {
     fn bind(&mut self, name: &str, ty: Ty) -> Result<()> {
         ensure!(
             name != "json" && !self.item.needs.contains_key(name) && !self.names.contains_key(name),
@@ -178,6 +241,11 @@ impl Checker<'_> {
     }
     fn expect(&mut self, expr: &Expr, ty: &Ty) -> Result<()> {
         if let Expr::List(rows) = expr {
+            let ty = if let Ty::Optional(inner) = ty {
+                inner.as_ref()
+            } else {
+                ty
+            };
             if rows.is_empty() {
                 ty.element()?;
                 return Ok(());
@@ -185,7 +253,7 @@ impl Checker<'_> {
         }
         let actual = self.expr(expr, false)?;
         ensure!(
-            &actual == ty,
+            accepts(ty, &actual),
             "expected {}, got {}",
             ty.name(),
             actual.name()
@@ -249,26 +317,79 @@ impl Checker<'_> {
         ensure!(out != Ty::Hits, "use count() on search results");
         self.names.remove(name);
         if let Some((kind, id)) = reduce {
-            if ty == Ty::Float {
+            if ty == Ty::Float && !self.in_text {
                 if let Some(kernel) =
                     crate::jit::reduction(id, kind, body, name, guard.as_deref(), &self.names)
                 {
                     self.info.kernels.insert(kernel.name.clone());
-                    self.info.reductions.insert(id, kernel);
+                    self.analysis.reductions.insert(id, kernel);
                 }
             }
         }
         Ok(out.list())
     }
+    fn call(&mut self, n: &str, args: &crate::syntax::Arguments) -> Result<Ty> {
+        if let Some((ty, fields)) = self.program.records.constructor(n) {
+            ensure!(
+                fields.len() == args.len(),
+                "wrong number of arguments for {n}"
+            );
+            for ((_, arg), i) in args.iter().zip(crate::syntax::positions(args, fields)?) {
+                self.expect(arg, &fields[i].1)?;
+            }
+            return Ok(Ty::Record(ty.into()));
+        }
+        let f = self
+            .program
+            .items
+            .iter()
+            .find(|item| !item.task && item.name == n)
+            .with_context(|| format!("unknown function '{n}'"))?;
+        let summary = analyze(self.program, f, self.analysis)?;
+        let indices = crate::syntax::positions(args, &f.params)?;
+        for (i, (name, _)) in f.params.iter().enumerate() {
+            ensure!(
+                indices.contains(&i) || f.defaults.contains_key(name),
+                "missing argument '{name}'"
+            );
+        }
+        for ((_, arg), i) in args.iter().zip(indices) {
+            let (param, ty) = &f.params[i];
+            if let Some(handle) = f.needs.get(param) {
+                let Expr::Var(alias) = arg else {
+                    bail!("expected {handle} handle")
+                };
+                ensure!(
+                    self.item.needs.get(alias) == Some(handle),
+                    "expected {handle} handle"
+                );
+                if let Some(ops) = summary.uses.get(param) {
+                    self.info
+                        .uses
+                        .entry(alias.clone())
+                        .or_default()
+                        .extend(ops.iter().cloned());
+                }
+            } else if !(ty == &Ty::Float && matches!(arg, Expr::Int(_))) {
+                self.expect(arg, ty)?;
+            }
+        }
+        self.info.kernels.extend(summary.kernels);
+        self.info.interpreted.extend(summary.interpreted);
+        self.info.errors.extend(summary.errors);
+        Ok(summary.result)
+    }
     fn expr(&mut self, e: &Expr, propagate: bool) -> Result<Ty> {
         use Expr::*;
-        let fallible = matches!(e, Decode(..)) || matches!(e,Method(n,..) if n!="text");
+        let fallible = matches!(e, Decode(..))
+            || matches!(e,Method(n,..) if n!="text")
+            || matches!(e, Call(n,_) if self.program.items.iter().any(|f| f.name==*n && !f.throws.is_empty()));
         ensure!(
             !fallible || propagate || self.inline,
             "fallible operation requires try"
         );
         ensure!(!propagate || fallible, "try expects a fallible call");
-        if !self.item.task {
+        if self.kernel {
             ensure!(
                 matches!(e, Var(_) | Num(_) | Int(_) | Neg(_) | Binary(..)),
                 "unsupported kernel expression"
@@ -281,9 +402,73 @@ impl Checker<'_> {
                 .with_context(|| format!("unknown binding '{n}'"))?
                 .clone(),
             Str(_) => Ty::String,
+            Null => Ty::Null,
+            Interpolate(parts) => {
+                let previous = self.in_text;
+                self.in_text = true;
+                for part in parts {
+                    ensure!(
+                        matches!(
+                            self.expr(part, false)?,
+                            Ty::String | Ty::Bool | Ty::Int | Ty::Float
+                        ),
+                        "interpolation expects a scalar"
+                    );
+                }
+                self.in_text = previous;
+                Ty::String
+            }
+            Catch(call, binding, fallback) => {
+                let saved = std::mem::take(&mut self.info.errors);
+                let result = self.expr(call, true)?;
+                self.info.errors = saved;
+                self.bind(binding, Ty::Record("Error".into()))?;
+                self.expect(fallback, &result)?;
+                self.names.remove(binding);
+                result
+            }
+            Match(subject, arms) => {
+                let Ty::Record(ty) = self.expr(subject, false)? else {
+                    bail!("match requires a variant")
+                };
+                let cases = self
+                    .program
+                    .records
+                    .variants
+                    .get(&ty)
+                    .context("match requires a variant")?;
+                let mut seen = BTreeSet::new();
+                let mut result = None;
+                for arm in arms {
+                    ensure!(seen.insert(&arm.tag), "duplicate case {}", arm.tag);
+                    let fields = cases
+                        .get(&arm.tag)
+                        .with_context(|| format!("unknown case {}", arm.tag))?;
+                    ensure!(
+                        fields.len() == arm.names.len(),
+                        "wrong number of bindings for {}",
+                        arm.tag
+                    );
+                    for (binding, (_, t)) in arm.names.iter().zip(fields) {
+                        self.bind(binding, t.clone())?
+                    }
+                    if let Some(t) = &result {
+                        self.expect(&arm.value, t)?
+                    } else {
+                        result = Some(self.expr(&arm.value, false)?)
+                    }
+                    for binding in &arm.names {
+                        self.names.remove(binding);
+                    }
+                }
+                for tag in cases.keys() {
+                    ensure!(seen.contains(tag), "missing case {tag}");
+                }
+                result.context("empty match")?
+            }
             Num(_) => Ty::Float,
             Int(_) => {
-                if self.item.task {
+                if !self.kernel {
                     Ty::Int
                 } else {
                     Ty::Float
@@ -304,8 +489,23 @@ impl Checker<'_> {
             }
             Binary(op, l, r) => {
                 let a = self.expr(l, false)?;
+                if op == "??" {
+                    let Ty::Optional(inner) = a else {
+                        bail!("expected nullable left operand")
+                    };
+                    self.expect(r, &inner)?;
+                    return Ok(*inner);
+                }
                 let b = self.expr(r, false)?;
-                if !self.item.task {
+                if matches!(op.as_str(), "==" | "!=")
+                    && matches!(
+                        (&a, &b),
+                        (Ty::Null, Ty::Optional(_)) | (Ty::Optional(_), Ty::Null)
+                    )
+                {
+                    return Ok(Ty::Bool);
+                }
+                if self.kernel {
                     ensure!(
                         a == Ty::Float && b == Ty::Float,
                         "expected float64 operands"
@@ -335,37 +535,34 @@ impl Checker<'_> {
                     }
                 }
             }
-            Call(n, args) => {
-                let f = self
-                    .program
-                    .items
-                    .iter()
-                    .find(|f| &f.name == n && !f.task)
-                    .with_context(|| format!("unknown numeric function '{n}'"))?;
-                ensure!(
-                    args.len() == f.params.len(),
-                    "wrong argument count for '{n}'"
-                );
-                for (arg, (_, ty)) in args.iter().zip(&f.params) {
-                    if *ty == Ty::Float && matches!(arg, Int(_)) {
-                        continue;
-                    }
-                    self.expect(arg, ty)?
-                }
-                self.info.kernels.insert(n.clone());
-                Ty::Float
-            }
+            Call(n, args) => self.call(n, args)?,
             Method(n, m, args) => self.method(n, m, args)?,
-            Field(x, key) => {
-                let ty = self.expr(x, false)?;
-                match ty {
+            Field(x, key) | OptionalField(x, key) => {
+                let mut ty = self.expr(x, false)?;
+                let nullable = matches!(e, OptionalField(..));
+                if nullable {
+                    let Ty::Optional(inner) = ty else {
+                        bail!("optional access requires nullable value")
+                    };
+                    ty = *inner;
+                }
+                let field = match ty {
                     Ty::Document if matches!(key.as_str(), "text" | "path") => Ty::String,
-                    Ty::Record(n) => self.program.records[&n]
-                        .get(key)
+                    Ty::Record(n) => self
+                        .program
+                        .records
+                        .get(&n)
+                        .and_then(|fields| fields.get(key))
                         .with_context(|| format!("unknown field {n}.{key}"))?
                         .0
                         .clone(),
+                    Ty::Output(fields) => fields.get(key).context("unknown result field")?.clone(),
                     _ => bail!("{} has no field '{key}'", ty.name()),
+                };
+                if nullable {
+                    optional(field)
+                } else {
+                    field
                 }
             }
             Decode(ty, x) => {
@@ -401,6 +598,11 @@ impl Checker<'_> {
                     self.expect(value, &ty)?;
                 }
                 ty.list()
+            }
+            Get(x, i) => {
+                let ty = self.expr(x, false)?.element()?;
+                self.expect(i, &Ty::Int)?;
+                optional(ty)
             }
             Index(x, i) => {
                 let ty = self.expr(x, false)?.element()?;
@@ -465,7 +667,7 @@ impl Checker<'_> {
                     self.expr(x, false)?
                 };
                 ensure!(
-                    self.item.task || ty == Ty::Float,
+                    !self.kernel || ty == Ty::Float,
                     "kernel locals must be float64"
                 );
                 self.bind(n, ty)?;
@@ -476,10 +678,7 @@ impl Checker<'_> {
                 self.expect(x, &self.names[n].clone())?;
             }
             Loop(it, source, body) => {
-                ensure!(
-                    self.item.task || !in_loop,
-                    "nested kernel loops unsupported"
-                );
+                ensure!(!self.kernel || !in_loop, "nested kernel loops unsupported");
                 let t = self
                     .names
                     .get(source)
@@ -491,15 +690,41 @@ impl Checker<'_> {
             }
             If(cond, yes, no) => {
                 self.expect(cond, &Ty::Bool)?;
-                self.block(yes, in_loop)?;
-                self.block(no, in_loop)?;
+                let mut narrow = None;
+                if let Expr::Binary(op, a, b) = cond {
+                    if let (Expr::Var(name), Expr::Null) = (a.as_ref(), b.as_ref()) {
+                        if !self.mutable.contains(name) && matches!(op.as_str(), "==" | "!=") {
+                            if let Some(Ty::Optional(inner)) = self.names.get(name) {
+                                narrow = Some((name.clone(), *inner.clone(), op == "!="));
+                            }
+                        }
+                    }
+                }
+                for (branch, positive) in [(yes, true), (no, false)] {
+                    let saved = self.names.clone();
+                    if let Some((name, ty, sign)) = &narrow {
+                        if *sign == positive {
+                            self.names.insert(name.clone(), ty.clone());
+                        }
+                    }
+                    self.block(branch, in_loop)?;
+                    self.names = saved;
+                }
             }
             While(cond, body) => {
-                ensure!(self.item.task, "while is task-only");
+                ensure!(!self.kernel, "while is task-only");
                 self.expect(cond, &Ty::Bool)?;
                 self.block(body, true)?;
             }
-            Break | Continue => ensure!(in_loop && self.item.task, "expected a task loop"),
+            Break | Continue => ensure!(in_loop && !self.kernel, "expected a task loop"),
+            Throw(code, message) => {
+                self.expect(message, &Ty::String)?;
+                self.info.errors.insert(code);
+            }
+            Return(expr) => {
+                let ty = self.expr(expr, false)?;
+                self.early.push(ty);
+            }
             Effect(expr) => {
                 let call = if let Expr::Try(x) = expr {
                     x.as_ref()
@@ -517,9 +742,89 @@ impl Checker<'_> {
     }
 }
 
-pub fn check(program: &Program, inline: bool) -> Result<(&Item, Ty, Contract)> {
+fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Summary> {
+    if let Some(summary) = analysis.done.get(&item.name) {
+        return Ok(summary.clone());
+    }
+    ensure!(analysis.active.len() < 32, "function nesting exceeds 32");
+    ensure!(
+        analysis.active.insert(item.name.clone()),
+        "recursive call to '{}'",
+        item.name
+    );
+    let mut c = Checker {
+        item,
+        program,
+        analysis,
+        kernel: crate::jit::eligible(item),
+        early: vec![],
+        in_text: false,
+        names: BTreeMap::new(),
+        mutable: BTreeSet::new(),
+        info: Contract::default(),
+        inline: item.name == "$script" || (item.task && item.name == "$eval"),
+    };
+    let mut seen = BTreeSet::new();
+    for (name, ty) in &item.params {
+        ensure!(seen.insert(name), "duplicate parameter {name}");
+        if !item.task && item.needs.contains_key(name) {
+            continue;
+        }
+        known(&program.records, ty)?;
+        if let Some(v) = item.defaults.get(name) {
+            validate(&program.records, ty, &mut v.clone(), name)?;
+        }
+        c.bind(name, ty.clone())?;
+    }
+    for (line, s) in &item.body {
+        c.statement(s, false)
+            .with_context(|| format!("line {line}"))?;
+    }
+    let actual = c
+        .expr(&item.result, false)
+        .with_context(|| format!("line {}", item.line))?;
+    let ty = item.returns.clone().unwrap_or_else(|| actual.clone());
+    ensure!(
+        accepts(&ty, &actual) && c.early.iter().all(|other| accepts(&ty, other)),
+        "{} must return {} on every path",
+        item.name,
+        ty.name()
+    );
+    if !item.task {
+        for error in &c.info.errors {
+            ensure!(
+                item.throws.contains(*error),
+                "{} must declare throws {error}",
+                item.name
+            );
+        }
+        if c.kernel {
+            c.info.kernels.insert(item.name.clone());
+        } else {
+            c.info.interpreted.insert(item.name.clone());
+        }
+    }
+    let summary = Summary {
+        result: ty,
+        uses: c.info.uses,
+        errors: c.info.errors,
+        kernels: c.info.kernels,
+        interpreted: c.info.interpreted,
+    };
+    analysis.active.remove(&item.name);
+    analysis.done.insert(item.name.clone(), summary.clone());
+    Ok(summary)
+}
+
+pub fn check(program: &Program) -> Result<(&Item, Ty, Contract)> {
     let mut names = BTreeSet::new();
     let mut selected = None;
+    for &(_, kind) in crate::catalog::HANDLES {
+        ensure!(
+            !program.records.contains_key(kind) && !program.records.variants.contains_key(kind),
+            "reserved handle type {kind}"
+        );
+    }
     for fields in program.records.values() {
         for (ty, default) in fields.values() {
             known(&program.records, ty)?;
@@ -528,9 +833,15 @@ pub fn check(program: &Program, inline: bool) -> Result<(&Item, Ty, Contract)> {
             }
         }
     }
+    for cases in program.records.variants.values() {
+        for (_, ty) in cases.values().flatten() {
+            known(&program.records, ty)?;
+        }
+    }
+    let mut analysis = Analysis::default();
     for item in &program.items {
         ensure!(
-            names.insert(&item.name),
+            names.insert(&item.name) && program.records.constructor(&item.name).is_none(),
             "duplicate declaration '{}'",
             item.name
         );
@@ -540,40 +851,29 @@ pub fn check(program: &Program, inline: bool) -> Result<(&Item, Ty, Contract)> {
                 "unsupported handle type {kind}"
             );
         }
-        let mut c = Checker {
-            item,
-            program,
-            names: BTreeMap::new(),
-            mutable: BTreeSet::new(),
-            info: Contract::default(),
-            inline: inline || item.name == "$script",
-        };
-        for (name, ty) in &item.params {
-            ensure!(
-                item.task || matches!(ty, Ty::Float | Ty::Array),
-                "kernel parameter must be float64 or float64[]"
-            );
-            known(&program.records, ty)?;
-            if let Some(v) = item.defaults.get(name) {
-                validate(&program.records, ty, &mut v.clone(), name)?;
-            }
-            c.bind(name, ty.clone())?;
-        }
-        for (line, s) in &item.body {
-            c.statement(s, false)
-                .with_context(|| format!("line {line}"))?;
-        }
-        let ty = c
-            .expr(&item.result, false)
-            .with_context(|| format!("line {}", item.line))?;
-        if !item.task {
-            ensure!(ty == Ty::Float, "numeric function must return float64");
-            c.info.kernels.insert(item.name.clone());
-        }
         if item.task || program.items.len() == 1 {
             ensure!(selected.is_none(), "expected one entry task");
-            selected = Some((item, ty, c.info));
+            ensure!(
+                item.task || item.needs.is_empty(),
+                "handle parameters require a calling task"
+            );
+            selected = Some(item);
         }
     }
-    selected.context("declare one task or a single numeric function")
+    for item in &program.items {
+        analyze(program, item, &mut analysis)?;
+    }
+    let entry = selected.context("declare one task or a single function")?;
+    let summary = analysis.done.remove(&entry.name).unwrap();
+    Ok((
+        entry,
+        summary.result,
+        Contract {
+            uses: summary.uses,
+            errors: summary.errors,
+            kernels: summary.kernels,
+            interpreted: summary.interpreted,
+            reductions: analysis.reductions,
+        },
+    ))
 }

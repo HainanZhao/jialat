@@ -1155,3 +1155,202 @@ esac"#,
     );
     assert_eq!(invoke(&args, "", false)["phase"], "execute");
 }
+
+#[test]
+fn helpers_check_all_paths_and_keep_their_own_locals() {
+    let src = r#"function classify(x: int, delta: int = 1) {
+        let total = x + delta
+        if total == 0 { return "zero" }
+        return "value {{ {total} }}"
+    }
+    function twice(x: float64): float64 {return x * 2}
+    let total = 97
+    return { a: classify(-1), b: classify(delta: 2, x: 3), total, c: twice(3) }"#;
+    let info = invoke(&["inspect", "-"], src, true);
+    assert_eq!(info["kernels"], json!(["twice"]));
+    assert_eq!(info["interpreted"], json!(["classify"]));
+    assert_eq!(
+        invoke(&["run", "-"], src, true),
+        json!({"a":"zero","b":"value { 5 }","total":97,"c":6.0})
+    );
+    for bad in [
+        src.replace("delta: 2, x: 3", "2, x: 3"),
+        src.replace("delta: 2", "other: 2"),
+        src.replace("\"zero\"", "1"),
+        src.replace("classify(-1)", "classify(true)"),
+        "function a() {return b()}\nfunction b() {return a()}\nreturn a()".into(),
+    ] {
+        assert_eq!(invoke(&["inspect", "-"], &bad, false)["phase"], "check");
+    }
+}
+
+#[test]
+fn helper_grants_are_transitive_and_recovery_does_not_catch_traps() {
+    let ws = Workspace::new();
+    let src = r#"function load(input: ReadDir): string throws IOError {
+        let file = try input.read("notes.txt")
+        return file.text
+    }
+    function preview(input: ReadDir): string {
+        return load(input) catch error => "Unavailable {error.code}"
+    }
+    task view() needs data: ReadDir {return preview(data)}"#;
+    let info = invoke(&["inspect", "-"], src, true);
+    assert_eq!(info["uses"], json!({"data":["read"]}));
+    assert_eq!(info["throws"], json!([]));
+    let args = ["run", "-", "--root", ws.path()];
+    assert_eq!(invoke(&args[..2], src, false)["phase"], "authorize");
+    assert_eq!(
+        invoke(
+            &["run", "-", "--root", ws.path(), "--allow", "files"],
+            src,
+            false
+        )["phase"],
+        "authorize"
+    );
+    assert_eq!(invoke(&args, src, true), "Unavailable IOError");
+    ws.write("notes.txt", "ready");
+    assert_eq!(invoke(&args, src, true), "ready");
+    for bad in [
+        src.replace(" throws IOError", ""),
+        src.replace("try input", "input"),
+        src.replace("preview(data)", "load(data)"),
+    ] {
+        assert_eq!(invoke(&["inspect", "-"], &bad, false)["phase"], "check");
+    }
+    let src = r#"function require(x: int): int throws DecodeError {
+        if x < 0 { throw DecodeError("negative") }
+        return 1 / x
+    }
+    return require(-1) catch err => 5"#;
+    assert_eq!(invoke(&["run", "-"], src, true), 5);
+    assert_eq!(
+        invoke(
+            &["run", "-"],
+            &src.replace("require(-1)", "require(0)"),
+            false
+        )["phase"],
+        "execute"
+    );
+}
+
+#[test]
+fn variants_have_checked_wire_format_and_exhaustive_matching() {
+    let ws = Workspace::new();
+    ws.write("request.json", r#"{"id":7,"name":"Ada"}"#);
+    assert_eq!(
+        run(&["examples/input.jlt", "--root", ws.path()]),
+        json!({"id":7,"name":"Ada","limit":10})
+    );
+    let src=include_str!("../examples/input.jlt").split("task readRequest").next().unwrap().to_owned()
+        + "task view(reply: Reply) {return [describe(reply), describe(Missing(9)), describe(Found(name: \"A\"))]}";
+    let args = [
+        "run",
+        "-",
+        "--args",
+        r#"{"reply":{"kind":"Found","name":"Ada"}}"#,
+    ];
+    assert_eq!(invoke(&args, &src, true), json!(["Ada", "Missing 9", "A"]));
+    for bad in [
+        src.replace("Missing(id) => \"Missing {id}\"", ""),
+        src.replace("Missing(id) =>", "Found(id) =>"),
+        src.replace("Missing(9)", "Missing(true)"),
+    ] {
+        assert_eq!(invoke(&["inspect", "-"], &bad, false)["phase"], "check");
+    }
+    for data in [
+        r#"{"reply":{"kind":"Other"}}"#,
+        r#"{"reply":{"kind":"Missing","id":"no"}}"#,
+        r#"{"reply":{"kind":"Found","name":"Ada","extra":1}}"#,
+    ] {
+        assert_eq!(
+            invoke(&["run", "-", "--args", data], &src, false)["phase"],
+            "arguments"
+        );
+    }
+}
+
+#[test]
+fn nested_arrays_nullable_defaults_and_short_circuiting() {
+    let src = r#"type User = { name: string? = null }
+    function title(name: string?): string {
+        if name != null {return text.trim(name)}
+        return "Untitled"
+    }
+    task read(users: User[], matrix: int[][], index: int = 9) {
+        let name = users.get(index)?.name
+        return { names: [title(u.name) for u in users], title: name ?? "empty", value: matrix[0].get(0) ?? (1 / 0) }
+    }"#;
+    let data = r#"{"users":[{},{"name":" A "}],"matrix":[[4]]}"#;
+    assert_eq!(
+        invoke(&["run", "-", "--args", data], src, true),
+        json!({"names":["Untitled","A"],"title":"empty","value":4})
+    );
+    assert_eq!(
+        invoke(&["inspect", "-"], &src.replace("?.name", ".name"), false)["phase"],
+        "check"
+    );
+    assert_eq!(
+        invoke(
+            &["inspect", "-"],
+            &src.replace("?? \"empty\"", "?? 9"),
+            false
+        )["phase"],
+        "check"
+    );
+    assert_eq!(run(&["eval", "[1,2].get(-1) ?? 7"]), 7);
+}
+
+#[test]
+fn cleanup_report_can_list_without_reading_or_writing() {
+    let ws = Workspace::new();
+    let file = ws.0.join("bundle.js");
+    fs::File::create(&file)
+        .unwrap()
+        .set_len(10 * 1024 * 1024)
+        .unwrap();
+    ws.write("small.js", "original");
+    let info = run(&["inspect", "examples/cleanup.jlt"]);
+    assert_eq!(info["uses"], json!({"repo":["files"]}));
+    assert_eq!(
+        run(&[
+            "examples/cleanup.jlt",
+            "--root",
+            ws.path(),
+            "--allow",
+            "files"
+        ]),
+        json!([{"path":"bundle.js","bytes":10485760}])
+    );
+    let edited = r#"function extra(input: ReadDir): string throws IOError {
+        return try input.read("small.js").text
+    }
+    out.create("attempted", "unexpected")
+    if false { let data = extra(repo) }
+    return repo.files(minBytes: 10485760)"#;
+    let error = invoke(
+        &[
+            "run",
+            "-",
+            "--root",
+            ws.path(),
+            "--allow",
+            "files",
+            "--write-root",
+            ws.path(),
+            "--allow-create",
+        ],
+        edited,
+        false,
+    );
+    assert_eq!(
+        error,
+        json!({"phase":"authorize","error":"denied method 'read'"})
+    );
+    assert!(!ws.0.join("attempted").exists());
+    assert_eq!(
+        fs::read_to_string(ws.0.join("small.js")).unwrap(),
+        "original"
+    );
+    assert_eq!(file.metadata().unwrap().len(), 10485760);
+}
