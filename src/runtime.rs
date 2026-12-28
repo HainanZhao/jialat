@@ -14,6 +14,7 @@ use std::{collections::HashMap, path::Path, rc::Rc};
 
 #[derive(Default)]
 pub struct Grants {
+    pub answer_only: bool,
     pub git: crate::git::Git,
     pub tool: crate::process::Tool,
     pub project: Option<crate::project::Project>,
@@ -423,6 +424,9 @@ impl<'a> Host<'a> {
                     args[2].truth(),
                     self.preview,
                 )?;
+                if g.answer_only && (hits.protected != 0 || hits.binary != 0) {
+                    return Err(privacy::Blocked.into());
+                }
                 if hits.protected != 0 && !self.preview {
                     eprintln!("{}", json!({"sensitiveSkipped":hits.protected}));
                 }

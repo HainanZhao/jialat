@@ -68,6 +68,12 @@ The CLI applies its privacy policy automatically. A method grant cannot disable 
 
 These are conservative filters. They can flag harmless labels or long numbers, and miss unusual encodings, fragments, unlabeled passwords or names. External programs can independently access data or use the network. Keep secrets outside the workspace, restrict tool grants and use an isolated account or container for untrusted workloads.
 
+## Boolean answers
+
+\`jialat ask examples/oversized.jlt --root ./build --allow repo.files\` returns whether a visible file is over the example’s size budget. The command requires an exact permission header and an explicit host allowlist. Only workspace reads and pure operations are available. The checker rejects other return types before opening the workspace. On failure stdout stays empty, the exit code is 1 and stderr contains a fixed error. A search with binary or sensitive exclusions fails instead of returning a potentially misleading negative. File enumeration still considers only visible files.
+
+This limits the response size and type. Repeated yes-or-no questions can still reveal data. Pin the reviewed script with \`--reviewed\`, control the arguments and limit the number of calls. Avoid granting a general shell alongside a restricted question.
+
 ## Implemented language
 
 | Context | Supported |

@@ -1791,3 +1791,37 @@ fn literal_counts_keep_line_boundaries_and_retract_late_sensitive_hits() {
     ws.write("data", format!("{}\npassword=synthetic\n", data));
     assert_eq!(count(), 0);
 }
+
+#[test]
+fn ask_limits_effects_results_and_diagnostics() {
+    let ws = Workspace::new();
+    let args = [
+        "ask",
+        "examples/oversized.jlt",
+        "--root",
+        ws.path(),
+        "--allow",
+        "repo.files",
+    ];
+    assert_eq!(run(&args), false);
+    fs::File::create(ws.0.join("unlabeled-file"))
+        .unwrap()
+        .set_len(10485761)
+        .unwrap();
+    assert_eq!(run(&args), true);
+    let fixed = json!({"phase":"ask","error":"no answer"});
+    assert_eq!(invoke(&args[..4], "", false), fixed);
+    ws.write(".env", "marker");
+    for src in [
+        "return true",
+        "permissions {}\nreturn \"arbitrary text\"",
+        "permissions { repo.read }\nreturn repo.read(\"hidden\").text == \"x\"",
+        "permissions { repo.search }\nreturn repo.search(\"marker\").count() > 0",
+        "permissions { out.create }\nreturn out.create(\"side-effect\",\"text\") == \"side-effect\"",
+        "permissions { tool.run }\nreturn tool.run().exitCode == 0",
+        "permissions {}\nif true { throw IOError(\"arbitrary text\") }\nreturn false"
+    ] {
+        assert_eq!(invoke(&["ask","-","--root",ws.path(),"--allow","repo.read,repo.search,out.create,tool.run"],src,false),fixed);
+    }
+    assert!(!ws.0.join("side-effect").exists());
+}

@@ -27,6 +27,7 @@ use std::{
 const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
   jialat tools [HANDLE[.METHOD]]
   jialat info
+  jialat ask FILE --allow LIST [--root DIR] [--reviewed sha256:HEX] [--args JSON]
   jialat inspect FILE [--require-permissions] [--allow LIST]
   jialat FILE.jlt [--args JSON] [--root DIR] [--allow repo.files,repo.search]
   jialat run FILE [same options]
@@ -66,7 +67,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             ensure!(args.next().is_none(), "info accepts no arguments");
             return Ok(Some(system::info()?));
         }
-        cmd @ ("run" | "eval" | "inspect") => (cmd, args.next().context("missing source")?),
+        cmd @ ("run" | "eval" | "inspect" | "ask") => (cmd, args.next().context("missing source")?),
         path if path.ends_with(".jlt") && !path.starts_with('-') => ("run", first),
         _ => bail!("unknown command '{first}'"),
     };
@@ -75,6 +76,10 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
         ensure!(
             cmd != "inspect" || matches!(key.as_str(), "--require-permissions" | "--allow"),
             "invalid inspect option {key}"
+        );
+        ensure!(
+            cmd != "ask" || matches!(key.as_str(), "--args" | "--reviewed" | "--allow" | "--root"),
+            "invalid ask option"
         );
         let value = match key.as_str() {
             "--require-permissions" | "--os" | "--compact" | "--allow-create" => String::new(),
@@ -130,10 +135,17 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     permissions::check_header(
         declared,
         &required,
-        opts.contains_key("--require-permissions"),
+        cmd == "ask" || opts.contains_key("--require-permissions"),
     )?;
     *phase = "authorize";
     permissions::check_host(opts.get("--allow").map(String::as_str), &required)?;
+    if cmd == "ask" {
+        ensure!(result == syntax::Ty::Bool, "ask requires a boolean result");
+        ensure!(
+            opts.contains_key("--allow") && required.iter().all(|name| name.starts_with("repo.")),
+            "ask only accepts explicitly approved workspace reads"
+        );
+    }
     if cmd == "inspect" {
         let script = entry.name == "$script";
         let needs: BTreeMap<_, _> = entry
@@ -169,7 +181,10 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     *phase = "authorize";
     let get = |k: &str| opts.get(k).map(String::as_str);
     let require = |k: &str| get(k).with_context(|| format!("missing grant {k}"));
-    let mut grants = runtime::Grants::default();
+    let mut grants = runtime::Grants {
+        answer_only: cmd == "ask",
+        ..Default::default()
+    };
     for (name, uses) in &contract.uses {
         match entry.needs[name].as_str() {
             "ReadDir" => {
@@ -265,10 +280,12 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
 }
 
 fn main() -> ExitCode {
+    let answer_only = std::env::args_os().nth(1).is_some_and(|cmd| cmd == "ask");
     let mut phase = "cli";
     let outcome = execute(&mut phase).and_then(|result| {
         if let Some(value) = result {
             phase = "output";
+            ensure!(!answer_only || value.is_boolean(), "expected boolean");
             privacy::value(&value)?;
             let line = serde_json::to_string(&value)?;
             ensure!(line.len() <= 4096, "output exceeds 4096 bytes");
@@ -277,6 +294,10 @@ fn main() -> ExitCode {
         Ok(())
     });
     if let Err(error) = outcome {
+        if answer_only {
+            eprintln!("{}", json!({"phase":"ask","error":"no answer"}));
+            return ExitCode::FAILURE;
+        }
         let message = format!("{error:#}");
         if error.is::<privacy::Blocked>() || privacy::text(&message).is_err() {
             eprintln!(

@@ -53,6 +53,16 @@ You ask an agent to find a failed login. One matching line in a log also contain
 
 [Privacy checks](runtime.md#privacy) also cover captured tool output, JSON reports and diagnostics. Pattern matching can miss unfamiliar secrets and flag harmless text. Keep sensitive directories outside the granted workspace whenever possible.
 
+### When one bit is enough
+
+“Does this build contain a file over budget?” An agent can answer that without seeing a single filename.
+
+\`\`\`sh
+jialat ask examples/oversized.jlt --root ./build --allow repo.files
+\`\`\`
+
+\`ask\` checks the script’s return type before it runs. A successful call returns only \`true\` or \`false\`. The command refuses writes and external programs, and errors carry no workspace text. Pin the [reviewed question](runtime.md#boolean-answers) when the agent should only be able to ask that specific question.
+
 ### What goes back to the model?
 
 When a build fails, an agent needs file names, line numbers and error messages. In our [diagnostics example](bench/output/diagnose.jlt), 20 errors took **883 output tokens** as JSON objects. JIALAT returned all six fields of every error in **264 tokens** with `--compact`.
