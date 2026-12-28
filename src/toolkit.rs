@@ -1,3 +1,4 @@
+use crate::privacy;
 use anyhow::{anyhow, ensure, Context, Result};
 use cap_std::fs::Dir;
 use globset::{GlobBuilder, GlobMatcher};
@@ -29,6 +30,7 @@ fn load(dir: &Dir, name: &str, limit: u64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 fn checked_parts(path: &str) -> Result<Vec<&str>> {
+    privacy::path(path)?;
     let parts: Vec<_> = path.split('/').collect();
     ensure!(
         parts.iter().all(|p| !matches!(*p, "" | "." | "..")
@@ -53,11 +55,9 @@ fn directory(root: &Dir, parts: &[&str]) -> Result<Dir> {
 pub fn read(root: &Dir, path: &str) -> Result<String> {
     let parts = checked_parts(path)?;
     let (file, parent) = parts.split_last().unwrap();
-    Ok(String::from_utf8(load(
-        &directory(root, parent)?,
-        file,
-        MAX_FILE,
-    )?)?)
+    let text = String::from_utf8(load(&directory(root, parent)?, file, MAX_FILE)?)?;
+    privacy::text(&text)?;
+    Ok(text)
 }
 
 #[derive(Default)]
@@ -65,6 +65,7 @@ pub struct Search {
     pub total: u64,
     pub rows: Vec<Value>,
     pub binary: u64,
+    pub protected: u64,
 }
 pub fn search(
     root: &Dir,
@@ -127,6 +128,10 @@ impl Scan<'_> {
             if metadata_name(&name) || ty.is_symlink() || !(ty.is_dir() || ty.is_file()) {
                 continue;
             }
+            if privacy::protected(&name) || privacy::sensitive(&name) {
+                self.out.protected += 1;
+                continue;
+            }
             entries.push((name, ty.is_dir()));
         }
         let before = self.ignores.len();
@@ -138,6 +143,7 @@ impl Scan<'_> {
                 let mut builder = GitignoreBuilder::new(Path::new(prefix));
                 let text = String::from_utf8(load(dir, rules, 1024 * 1024)?)
                     .with_context(|| format!("{prefix}{rules}"))?;
+                privacy::text(&text)?;
                 for line in text.lines() {
                     builder.add_line(None, line)?;
                 }
@@ -206,6 +212,11 @@ impl Scan<'_> {
             let text = std::str::from_utf8(&buf)
                 .with_context(|| format!("invalid UTF-8 on line {number}"))?;
             let line = text.trim_end_matches(['\n', '\r']);
+            if privacy::text(line).is_err() {
+                self.out.rows.truncate(first_row);
+                self.out.protected += 1;
+                return Ok(());
+            }
             if !self.preview || self.out.rows.len() == MAX_ROWS {
                 matches += self.regex.as_ref().map_or_else(
                     || line.matches(self.query).count(),
@@ -276,6 +287,7 @@ pub fn write_json(root: &Dir, name: &str, value: &Value) -> Result<()> {
         name.ends_with(".json") && name.len() > 5 && !name.contains(['/', '\\', ':', '\0']),
         "expected a single .json filename"
     );
+    privacy::value(value)?;
     create(root, name, &serde_json::to_vec(value)?)
 }
 pub fn create(root: &Dir, name: &str, bytes: &[u8]) -> Result<()> {
@@ -285,6 +297,7 @@ pub fn create(root: &Dir, name: &str, bytes: &[u8]) -> Result<()> {
         "expected one filename"
     );
 
+    privacy::text(std::str::from_utf8(bytes)?)?;
     let mut opt = cap_std::fs::OpenOptions::new();
     opt.write(true).create_new(true);
     root.open_with(name, &opt)?.write_all(bytes)?;
@@ -333,6 +346,9 @@ pub fn list(root: &Dir, path: &str) -> Result<Value> {
             .into_string()
             .map_err(|_| anyhow!("non-UTF8 filename"))?;
         if metadata_name(&name) || kind.is_symlink() || !(kind.is_dir() || kind.is_file()) {
+            continue;
+        }
+        if privacy::protected(&name) || privacy::sensitive(&name) {
             continue;
         }
         let full = if path == "." {
@@ -427,7 +443,11 @@ pub fn excerpt(root: &Dir, path: &str, first: i64, last: Option<i64>) -> Result<
     let mut lines = VecDeque::new();
     let mut number = 0i64;
     let mut bytes = 0usize;
-    while last.is_none_or(|end| number < end) {
+    // Read through the end before releasing any range. A credential label
+    // or private key marker may be outside the lines requested by the script.
+    ensure!(meta.len() <= MAX_FILE, "excerpt exceeds 128 MiB");
+    let mut scanned = 0u64;
+    loop {
         let mut line = String::new();
         let size = reader
             .by_ref()
@@ -436,8 +456,14 @@ pub fn excerpt(root: &Dir, path: &str, first: i64, last: Option<i64>) -> Result<
         if size == 0 {
             break;
         }
+        ensure!(size <= 8 * 1024 * 1024, "line exceeds 8 MiB");
+        scanned += size as u64;
+        ensure!(scanned <= MAX_FILE, "excerpt exceeds 128 MiB");
+        privacy::text(&line)?;
+        if last.is_some_and(|end| number >= end) {
+            continue;
+        }
         number += 1;
-        ensure!(size <= 8 * 1024 * 1024, "line {number} exceeds 8 MiB");
         if last.is_some() && number < first {
             continue;
         }

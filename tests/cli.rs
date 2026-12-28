@@ -1095,6 +1095,20 @@ fn git_fixture_covers_staged_untracked_and_renamed() {
     );
     assert_eq!(eval("git.diff(staged: true).paths"), json!(["new name.rs"]));
     assert_eq!(eval("git.diff().paths"), json!(["lib.rs"]));
+    ws.write(".env", "arbitrary synthetic test data");
+    git(&["add", ".env"]);
+    blocked(
+        &[
+            "eval",
+            "git.diff(staged: true)",
+            "--git-client",
+            client.to_str().unwrap(),
+            "--git-root",
+            ws.path(),
+        ],
+        "",
+    );
+    assert!(!eval("git.status()").to_string().contains(".env"));
 }
 
 #[test]
@@ -1522,4 +1536,121 @@ exit 0"#,
     assert_eq!(result["timedOut"], true);
     std::thread::sleep(std::time::Duration::from_millis(550));
     assert!(!ws.0.join("late-write").exists());
+}
+
+fn blocked(args: &[&str], src: &str) {
+    let error = invoke(args, src, false);
+    assert_eq!(
+        error,
+        json!({"phase":"privacy","error":"sensitive data blocked"})
+    );
+}
+
+#[test]
+fn private_paths_are_never_read_listed_or_counted() {
+    let ws = Workspace::new();
+    let paths = [
+        ".env",
+        ".env.local",
+        "server/.ENV.production",
+        ".ssh/id_ed25519",
+        "token.pem",
+        "user.key",
+        ".aws/credentials",
+        "credentials.json",
+        ".npmrc",
+        "id_rsa",
+    ];
+    for path in paths {
+        ws.write(path, "opaque synthetic marker");
+        for expr in [
+            format!("repo.read({}).text", json!(path)),
+            format!("repo.stat({})", json!(path)),
+            format!("repo.tail({},1)", json!(path)),
+        ] {
+            blocked(&["eval", &expr, "--root", ws.path()], "");
+        }
+    }
+    ws.write("public.txt", "safe marker");
+    let eval = |expr| run(&["eval", expr, "--root", ws.path()]);
+    assert_eq!(eval("repo.files().count()"), 1);
+    assert_eq!(eval("repo.list().count()"), 2);
+    assert_eq!(eval(r#"repo.search("marker").count()"#), 1);
+    let hits = eval(r#"repo.search("marker")"#);
+    assert_eq!(hits["total"], 1);
+    assert_eq!(hits["sensitiveSkipped"], paths.len());
+    assert!(!hits.to_string().contains("synthetic"));
+}
+
+#[test]
+fn detected_credentials_and_personal_data_are_blocked_before_projection() {
+    let ws = Workspace::new();
+    for content in [
+        "marker\nDB_PASSWORD=synthetic\ntrailing",
+        "marker\n-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic\n-----END OPENSSH PRIVATE KEY-----",
+        "marker\nAuthorization: Bearer synthetic",
+        "marker\nhttps://user:synthetic@example.invalid/db",
+        "marker\ncontact person@example.invalid",
+        "marker\n123-45-6789",
+        "marker\n+1 202 555 0198",
+        "marker\n4111 1111 1111 1111",
+        "marker\nsk-proj-abcdefghijklmnopqrstuvw",
+        r#"{"marker":1,"nested":{"apiKey":"synthetic"}}"#,
+        r#"{"marker":1,"\u0070assword":"synthetic"}"#,
+    ] {
+        ws.write("notes.txt", content);
+        for expr in [
+            r#"repo.read("notes.txt").text"#,
+            r#"repo.lines("notes.txt",1,1)"#,
+            r#"repo.tail("notes.txt",1)"#,
+            r#"text.length(repo.read("notes.txt").text)"#,
+            r#"repo.json("notes.txt")"#,
+        ] {
+            blocked(&["eval", expr, "--root", ws.path()], "");
+        }
+        let result = run(&["eval", r#"repo.search("marker")"#, "--root", ws.path()]);
+        assert_eq!(result["total"], 0);
+        assert_eq!(result["hits"], json!([]));
+        assert_eq!(result["sensitiveSkipped"], 1);
+    }
+    blocked(
+        &["run", "-", "--root", ws.path()],
+        r#"return repo.read("notes.txt") catch err => repo.read("notes.txt")"#,
+    );
+}
+
+#[test]
+fn privacy_guards_apply_to_arguments_compact_output_errors_and_saved_reports() {
+    let ws = Workspace::new();
+    blocked(
+        &["run", "-", "--args", r#"{"password":"synthetic"}"#],
+        "task leak(password: string) {return password}",
+    );
+    blocked(
+        &["run", "-", "--compact"],
+        r#"return "person" + "@example.invalid""#,
+    );
+    blocked(
+        &["run", "-"],
+        r#"task t() {if true {throw IOError("person" + "@example.invalid")}
+        return 0}"#,
+    );
+    blocked(
+        &["run", "-", "--write-root", ws.path()],
+        r#"return out.writeJson("report.json", "person" + "@example.invalid")"#,
+    );
+    assert!(!ws.0.join("report.json").exists());
+    blocked(
+        &["run", "-", "--write-root", ws.path(), "--allow-create"],
+        r#"return out.create("notes.txt", "pass" + "word=synthetic")"#,
+    );
+    assert!(!ws.0.join("notes.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn tool_streams_are_checked_before_script_access() {
+    let ws = Workspace::new();
+    let tool = fixture(&ws, "echo DB_PASSWORD=synthetic >&2");
+    blocked(&["eval", "tool.run().exitCode", "--tool", &tool], "");
 }

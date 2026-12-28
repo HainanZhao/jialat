@@ -5,6 +5,7 @@ mod filter;
 mod git;
 mod jit;
 mod permissions;
+mod privacy;
 mod process;
 mod rows;
 mod runtime;
@@ -102,6 +103,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     } else if inline {
         src = source
     } else {
+        privacy::path(&source)?;
         std::fs::File::open(&source)
             .with_context(|| format!("open {source}"))?
             .take(262145)
@@ -114,6 +116,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             "source differs from reviewed script"
         );
     }
+    privacy::text(&src)?;
     *phase = "parse";
     let mut items = syntax::parse(&src, inline)?;
     *phase = "check";
@@ -156,6 +159,9 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
         );
         inputs = Some(text);
     }
+    if let Some(args) = inputs.as_deref() {
+        privacy::text(args)?;
+    }
     let data = runtime::arguments(&items, entry, inputs.as_deref().unwrap_or("{}"))?;
     *phase = "authorize";
     let get = |k: &str| opts.get(k).map(String::as_str);
@@ -164,6 +170,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     for (name, uses) in &contract.uses {
         match entry.needs[name].as_str() {
             "ReadDir" => {
+                privacy::path(require("--root")?)?;
                 grants.root = Some(Dir::open_ambient_dir(
                     require("--root")?,
                     ambient_authority(),
@@ -198,6 +205,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                     require("--allow-create")?;
                 }
 
+                privacy::path(require("--write-root")?)?;
                 grants.output = Some(Dir::open_ambient_dir(
                     require("--write-root")?,
                     ambient_authority(),
@@ -249,6 +257,7 @@ fn main() -> ExitCode {
     let outcome = execute(&mut phase).and_then(|result| {
         if let Some(value) = result {
             phase = "output";
+            privacy::value(&value)?;
             let line = serde_json::to_string(&value)?;
             ensure!(line.len() <= 4096, "output exceeds 4096 bytes");
             writeln!(std::io::stdout().lock(), "{line}")?;
@@ -256,7 +265,15 @@ fn main() -> ExitCode {
         Ok(())
     });
     if let Err(error) = outcome {
-        eprintln!("{}", json!({"phase":phase,"error":format!("{error:#}")}));
+        let message = format!("{error:#}");
+        if error.is::<privacy::Blocked>() || privacy::text(&message).is_err() {
+            eprintln!(
+                "{}",
+                json!({"phase":"privacy","error":privacy::Blocked.to_string()})
+            );
+        } else {
+            eprintln!("{}", json!({"phase":phase,"error":message}));
+        }
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

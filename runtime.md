@@ -57,6 +57,17 @@ Use the canonical names from [the toolkit](#agent-toolkit), even when a task ren
 - `--allow` limits all resource methods, including tools, Git, writes, scheduling and SSH. The older spelling `--allow files` means `--allow repo.files`. The list rejects wildcards, duplicate and unknown operations. Without this flag the resource grants determine the available methods.
 - A method name never supplies a resource. For example, `--allow out.create` still requires both `--write-root` and `--allow-create`. Search can reveal matching content, paths may be sensitive and external tools can act with the host’s privileges. Use a separate OS boundary for untrusted workloads.
 
+## Privacy
+
+The CLI applies its privacy policy automatically. A method grant cannot disable it.
+
+- Direct access to protected paths fails. Directory walks skip protected names, including common environment files, credential directories, SSH identities and private key formats. This applies before ignore rules.
+- Text checks look for credential labels, private key headers, common token formats, email addresses and some phone, identity and payment card formats. An excerpt scans the entire file before returning a range so a key header outside the requested lines still blocks the body. Excerpts accept files up to 128 MiB.
+- Search drops every match from a file with a detection. `sensitiveSkipped` counts excluded entries, including protected directories counted as one entry each. Search previews include that count when nonzero. Count-only searches report it on stderr. A zero result covers only the files scanned.
+- The CLI checks source, arguments, captured tool responses, results before table packing, diagnostics and data being saved. Detected sensitive data stops execution with a generic privacy error. A script cannot catch a privacy denial or turn it into a fallback. Earlier completed effects remain in place.
+
+These are conservative filters. They can flag harmless labels or long numbers, and miss unusual encodings, fragments, unlabeled passwords or names. External programs can independently access data or use the network. Keep secrets outside the workspace, restrict tool grants and use an isolated account or container for untrusted workloads.
+
 ## Implemented language
 
 | Context | Supported |
@@ -189,7 +200,7 @@ J=./target/release/jialat
 
 ## Search behavior
 
-Search defaults to case-sensitive, non-overlapping literals within individual lines. Use `regex: true` for Rust regex patterns that consume at least one character. The glob matches the full relative path. `**/*.log` includes files at the root and below. The implementation includes hidden files, reads local `.gitignore` and `.ignore` rules, and skips VCS metadata, links and special files. It excludes files containing NUL and reports the number excluded. Invalid UTF-8 and scan failures return an error. Use forward slashes. Explicit reads reject absolute paths, parent components, links and VCS metadata paths. Ignore files are search filters, never authorization rules.
+Search defaults to case-sensitive, non-overlapping literals within individual lines. Use `regex: true` for Rust regex patterns that consume at least one character. The glob matches the full relative path. `**/*.log` includes files at the root and below. The implementation includes hidden files except protected paths, reads local `.gitignore` and `.ignore` rules, and skips VCS metadata, links and special files. It excludes files containing NUL and reports the number excluded. Invalid UTF-8 and scan failures return an error. Use forward slashes. Explicit reads reject absolute paths, parent components, links and VCS metadata paths. Ignore files are search filters, never authorization rules.
 
 A search preview includes the total, up to 20 hits with one-based line and Unicode character column, and a truncation flag. Snippets have a 180-character window. Counts scan every matching file without allocating snippets. Search streams lines up to 8 MiB. Explicit reads are capped at 128 MiB, ignore files at 1 MiB, traversal depth at 128. The serialized answer is capped at 4,096 bytes. Oversized scalar and document results fail. This CLI has no retained result store.
 

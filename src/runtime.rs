@@ -1,3 +1,4 @@
+use crate::privacy;
 use crate::rows::Rows;
 use crate::syntax::Reduction;
 use crate::{
@@ -90,19 +91,24 @@ impl Data {
     fn output(self, compact: bool) -> Result<Value> {
         if let Self::Hits(s) = self {
             let mut rows = s.rows.clone();
+            let report = |hits: Value, count: usize| {
+                let mut result = json!({"total":s.total,"truncated":s.total>count as u64,"hits":hits,"binarySkipped":s.binary});
+                if s.protected > 0 {
+                    result["sensitiveSkipped"] = json!(s.protected);
+                }
+                result
+            };
             if compact {
                 if let Some(hits) = crate::view::compact(&rows, 3800) {
-                    return Ok(
-                        json!({"total":s.total,"truncated":s.total>rows.len() as u64,"hits":hits,"binarySkipped":s.binary}),
-                    );
+                    return Ok(report(hits, rows.len()));
                 }
             }
             trim(&mut rows)?;
-            return Ok(
-                json!({"total":s.total,"truncated":s.total>rows.len() as u64,"hits":rows,"binarySkipped":s.binary}),
-            );
+            let len = rows.len();
+            return Ok(report(Value::Array(rows), len));
         }
         let mut value = self.value();
+        privacy::value(&value)?;
         if let Value::Array(rows) = &mut value {
             let total = rows.len();
             if compact && total <= 1024 {
@@ -212,6 +218,9 @@ impl std::fmt::Display for Recoverable {
 }
 impl std::error::Error for Recoverable {}
 fn recoverable(code: &'static str, error: anyhow::Error) -> anyhow::Error {
+    if error.is::<privacy::Blocked>() || privacy::sensitive(&format!("{error:#}")) {
+        return privacy::Blocked.into();
+    }
     Recoverable {
         code,
         message: format!("{error:#}"),
@@ -413,6 +422,9 @@ impl<'a> Host<'a> {
                     args[2].truth(),
                     self.preview,
                 )?;
+                if hits.protected != 0 && !self.preview {
+                    eprintln!("{}", json!({"sensitiveSkipped":hits.protected}));
+                }
                 if hits.binary != 0 && !self.preview {
                     eprintln!("{}", json!({"binarySkipped":hits.binary}));
                 }
@@ -449,12 +461,9 @@ impl<'a> Host<'a> {
             ("OS", "uptime") => system::uptime()?,
             ("SSH", _) => {
                 let ty = &crate::catalog::find("SSH", op).unwrap().result;
-                return typed(
-                    self.program,
-                    ty,
-                    adapters::remote(&g.ssh, &g.alias, op)?,
-                    "SSH response",
-                );
+                let reply = adapters::remote(&g.ssh, &g.alias, op)?;
+                privacy::value(&reply)?;
+                return typed(self.program, ty, reply, "SSH response");
             }
             ("Cron", _) => {
                 ensure!(
@@ -469,6 +478,9 @@ impl<'a> Host<'a> {
             }
             _ => unreachable!(),
         };
+        if !matches!(self.entry.needs[name].as_str(), "ReadDir" | "WriteDir") {
+            privacy::value(&result)?;
+        }
         Ok(result.into())
     }
     fn eval(&mut self, e: &Expr) -> Result<Data> {
@@ -570,6 +582,9 @@ impl<'a> Host<'a> {
             }
             Decode(ty, x) => {
                 let input = self.eval(x)?;
+                if !matches!(x.as_ref(),Field(v,_) if matches!(v.as_ref(),Try(_))) {
+                    privacy::text(input.text())?;
+                }
                 (|| -> Result<Data> {
                     if let Ty::List(inner) = ty {
                         if let Ty::Record(name) = inner.as_ref() {

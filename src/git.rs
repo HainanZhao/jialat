@@ -128,7 +128,7 @@ impl Git {
                     .map(str::to_owned),
             );
         }
-        paths.retain(|p| matcher.is_match(p));
+        paths.retain(|p| matcher.is_match(p) && crate::privacy::path(p).is_ok());
         paths.sort();
         paths.dedup();
         Ok(json!(paths))
@@ -151,12 +151,20 @@ impl Git {
             args.push("--cached");
         }
         let mut names = args.clone();
-        names.extend(["--name-only", "-z", "--", path]);
-        let paths = self.run(&names)?;
+        names.extend(["--name-status", "-z", "--", path]);
+        let raw = self.run(&names)?;
+        let mut fields = raw.split_terminator('\0');
+        let mut paths = Vec::new();
+        while let Some(status) = fields.next() {
+            if status.starts_with(['R', 'C']) {
+                crate::privacy::path(fields.next().context("missing Git origin path")?)?;
+            }
+            let name = fields.next().context("missing Git path")?;
+            crate::privacy::path(name)?;
+            paths.push(name);
+        }
         args.extend(["--", path]);
-        Ok(
-            json!({"paths":paths.split_terminator('\0').collect::<Vec<_>>(),"text":self.run(&args)?}),
-        )
+        Ok(json!({"paths":paths,"text":self.run(&args)?}))
     }
 }
 fn parse(raw: &str) -> Result<Value> {
@@ -173,6 +181,9 @@ fn parse(raw: &str) -> Result<Value> {
         } else {
             ""
         };
+        if crate::privacy::path(&row[3..]).is_err() || crate::privacy::path(original).is_err() {
+            continue;
+        }
         rows.push(
             json!({"path":&row[3..],"original":original,"index":status[..1].trim(),
             "worktree":status[1..].trim(),"untracked":status=="??"}),

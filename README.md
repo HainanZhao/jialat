@@ -41,6 +41,18 @@ The script can list paths and sizes in `./build`. It can’t open a file with `r
 
 The host must control the launch command. An agent with independent shell access can still run commands outside JIALAT. Approved external programs inherit the host’s OS permissions. Use OS isolation for untrusted code.
 
+### Can a search leak a password?
+
+You ask an agent to find a failed login. One matching line in a log also contains a customer’s email address and a bearer token. Returning that line would copy both into the model’s context.
+
+**JIALAT skips the whole file when it detects sensitive content.** It drops earlier matches from that file too. The search preview reports `sensitiveSkipped` without quoting the line or naming the file. Common credential paths such as `.env`, `.ssh/` and private key files are excluded by default. A direct read of a protected file fails.
+
+```json
+{"error":"sensitive data blocked","phase":"privacy"}
+```
+
+[Privacy checks](runtime.md#privacy) also cover captured tool output, JSON reports and diagnostics. Pattern matching can miss unfamiliar secrets and flag harmless text. Keep sensitive directories outside the granted workspace whenever possible.
+
 ### What goes back to the model?
 
 When a build fails, an agent needs file names, line numbers and error messages. In our [diagnostics example](bench/output/diagnose.jlt), 20 errors took **883 output tokens** as JSON objects. JIALAT returned all six fields of every error in **264 tokens** with `--compact`.
