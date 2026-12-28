@@ -120,6 +120,7 @@ Use `jialat tools` for all runtime signatures. Filter with `jialat tools git`, `
 | `repo` | ReadDir | exists, stat, list, files, projects, instructions, read, lines, tail, search, json | `--root DIR`, optionally `--allow` |
 | `out` | WriteDir | writeJson, create, copy | `--write-root DIR`, plus `--allow-create` for create and copy |
 | `git` | Git | branch, status, changed, diff, log | `--git-client ABSOLUTE_PATH --git-root DIR` |
+| `project` | Project | test | `--test-program ABSOLUTE_PATH --project-root DIR`, optionally `--test-files GLOB` |
 | `tool` | Tool | run | `--tool ABSOLUTE_PATH` |
 | `os` | OS | info, disk, memory, uptime, cpuTemperature | `--os` |
 | `remote` | SSH | info, disk, memory, uptime, cpuTemperature | `--ssh-client ABSOLUTE_PATH --ssh-host ALIAS` |
@@ -152,6 +153,21 @@ J=./target/release/jialat
 ```
 
 Use a trusted worktree and Git executable. The Git grant covers the whole repository independently of the read directory. Status preserves index and worktree codes, rename origins and untracked state. Missing codes and origins use an empty string. A detached branch name is empty. Changed paths compare the worktree with HEAD and exclude deletions. Add `untracked: true` to include new files. Diff uses literal paths, returns paths and patch text, and defaults to unstaged changes. Log returns up to 100 commit IDs and subjects. Git operations have a 15-second timeout and 4 MiB capture limit. Repository configuration and installed filters are part of the trust boundary.
+
+### Test changed files
+
+[The changed-test task](examples/changed.jlt) reads changed paths from Git and passes them to a host-approved test program. For a project using a Node test runner with TypeScript support, run from the project root.
+
+```sh
+jialat examples/changed.jlt --require-permissions --allow git.changed,project.test \
+  --git-client "$(command -v git)" --git-root . \
+  --test-program "$(command -v node)" --test-args '["--test","--test-reporter=tap"]' \
+  --project-root . --test-files '**/*.test.ts'
+```
+
+The host chooses a trusted executable, fixed arguments, directory and maximum duration. Adding `--test-files` restricts the runner to existing regular files matching the glob. Each path is a separate argument prefixed with `./`. Choose a runner that accepts literal paths. Missing files, links, traversal and unsupported patterns fail before launch. An empty array returns `skipped` and starts no process. Omitting the targets under a restricted grant fails. Omit the flag for a fixed suite with `project.test()`.
+
+The result includes a status, nullable pass and fail counts and optional process metadata. Logs stay local. The adapter recognizes JSON with integer `passed` and `failed` counts or TAP summaries with `# pass` and `# fail`. A timeout takes priority. A nonzero exit or positive failure count means `failed`. A zero exit with no evidence of passing tests means `unknown`. A project grant allows code execution with the host’s privileges. Only grant it for trusted code.
 
 ### Run a host-selected program
 

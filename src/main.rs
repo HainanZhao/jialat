@@ -7,6 +7,7 @@ mod jit;
 mod permissions;
 mod privacy;
 mod process;
+mod project;
 mod rows;
 mod runtime;
 mod syntax;
@@ -38,6 +39,7 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --write-root DIR grants new JSON files. Add --allow-create for other new text files.
 --git-client PATH --git-root DIR grants Git inspection.
 --tool PATH [--tool-args JSON_ARRAY] [--tool-cwd DIR] [--timeout-ms N] grants a fixed program.
+--test-program PATH --project-root DIR [--test-args JSON_ARRAY] [--test-files GLOB] grants tests.
 --compact renders repeated records as a table.
 --os enables local telemetry [--os-root DIR] [--temperature-file PATH].
 --cron-program PATH enables planning [--install-cron SCHEDULE --crontab PATH].
@@ -76,9 +78,10 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
         );
         let value = match key.as_str() {
             "--require-permissions" | "--os" | "--compact" | "--allow-create" => String::new(),
-            "--reviewed" | "--git-client" | "--git-root" | "--tool" | "--tool-args"
-            | "--tool-cwd" | "--timeout-ms" | "--install-cron" | "--args" | "--allow"
-            | "--root" | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
+            "--test-program" | "--test-args" | "--project-root" | "--test-files" | "--reviewed"
+            | "--git-client" | "--git-root" | "--tool" | "--tool-args" | "--tool-cwd"
+            | "--timeout-ms" | "--install-cron" | "--args" | "--allow" | "--root"
+            | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
             | "--crontab" | "--ssh-client" | "--ssh-host" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
@@ -184,6 +187,15 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                     std::path::Path::new(&grants.git.root).join(".git").exists(),
                     "expected Git root"
                 );
+            }
+            "Project" => {
+                grants.project = Some(project::Project::new(
+                    require("--test-program")?,
+                    get("--test-args").unwrap_or("[]"),
+                    require("--project-root")?,
+                    get("--test-files"),
+                    get("--timeout-ms").unwrap_or("120000").parse()?,
+                )?);
             }
             "Tool" => {
                 grants.tool.executable = require("--tool")?.into();

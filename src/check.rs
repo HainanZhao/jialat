@@ -61,6 +61,19 @@ pub fn builtins(records: &mut Records) -> Result<()> {
                 ("complete", Bool),
             ],
         ),
+        (
+            "TestRun",
+            vec![("exitCode", Int), ("timedOut", Bool), ("complete", Bool)],
+        ),
+        (
+            "Tests",
+            vec![
+                ("status", String),
+                ("passed", optional(Int)),
+                ("failed", optional(Int)),
+                ("run", optional(Record("TestRun".into()))),
+            ],
+        ),
         ("Error", vec![("code", String), ("message", String)]),
         ("FileInfo", vec![("path", String), ("bytes", Int)]),
         (

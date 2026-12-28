@@ -7,7 +7,7 @@ The target is the [language proposal](language.md) and [toolkit catalog](toolkit
 - [x] Standalone CLI, source parser, check before execution, method grants and bounded output.
 - [x] Cranelift float64 kernels over contiguous buffers and native literal search.
 - [x] Run compute, find and latency examples with an empty PATH.
-- [ ] Execute native acceptance tests on Windows and Linux. Cross-compilation and dependency inspection are complete.
+- [x] Run native acceptance tests on Linux, Windows and macOS in the [CI workflow](.github/workflows/check.yml).
 
 ## 0.2 · Task language and reports — implemented
 
@@ -44,7 +44,10 @@ Extend type checking to nested collections, bytes, maps, generics, callbacks and
 
 ## 0.5 · Portable toolkit
 
-The 0.2 toolkit includes workspace discovery, instructions, ranged text, JSON key lookup, regex, read-only Git operations, fixed program execution and grouped JSON output. Add project adapters with argument policies, cancellation, child tree cleanup and output retention. Empty target arrays must skip work. Run changed.jlt on paths with spaces, Unicode and leading dashes. External tools remain explicit dependencies.
+- [x] Workspace discovery, instructions, ranged text, JSON key lookup, regex, read-only Git operations, fixed program execution and grouped JSON output.
+- [x] Enforce method restrictions and source review pins. Block protected credential paths and detected sensitive data before projection or output.
+- [x] Run changed.jlt with a restricted project runner. Skip empty targets and handle spaces, Unicode and leading dashes. Stop timed-out tool process groups on Unix.
+- [ ] Add cancellation, Windows process trees, project formatting and retained output. Keep external programs explicit.
 
 ## 0.6 · Editing and recovery
 

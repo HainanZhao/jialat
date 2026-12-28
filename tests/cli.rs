@@ -1095,6 +1095,36 @@ fn git_fixture_covers_staged_untracked_and_renamed() {
     );
     assert_eq!(eval("git.diff(staged: true).paths"), json!(["new name.rs"]));
     assert_eq!(eval("git.diff().paths"), json!(["lib.rs"]));
+    let runner = fixture(
+        &ws,
+        r#"echo "$1" > ran
+echo '{"passed":1,"failed":0}'"#,
+    );
+    let args = [
+        "examples/changed.jlt",
+        "--require-permissions",
+        "--allow",
+        "git.changed,project.test",
+        "--git-client",
+        client.to_str().unwrap(),
+        "--git-root",
+        ws.path(),
+        "--test-program",
+        &runner,
+        "--project-root",
+        ws.path(),
+        "--test-files",
+        "**/*.test.ts",
+    ];
+    assert_eq!(run(&args)["status"], "skipped");
+    assert!(!ws.0.join("ran").exists());
+    ws.write("new.test.ts", "data");
+    git(&["add", "new.test.ts"]);
+    assert_eq!(run(&args)["status"], "passed");
+    assert_eq!(
+        fs::read_to_string(ws.0.join("ran")).unwrap(),
+        "./new.test.ts\n"
+    );
     ws.write(".env", "arbitrary synthetic test data");
     git(&["add", ".env"]);
     blocked(
@@ -1653,4 +1683,93 @@ fn tool_streams_are_checked_before_script_access() {
     let ws = Workspace::new();
     let tool = fixture(&ws, "echo DB_PASSWORD=synthetic >&2");
     blocked(&["eval", "tool.run().exitCode", "--tool", &tool], "");
+}
+
+#[cfg(unix)]
+#[test]
+fn project_policy_skips_empty_targets_and_keeps_raw_logs_local() {
+    let ws = Workspace::new();
+    let program = fixture(
+        &ws,
+        r#"printf '%s\n' "$@" > launched
+echo 'DB_PASSWORD=synthetic'
+echo '# pass 2'
+echo '# fail 0'"#,
+    );
+    let run_project = |expr: &str, ok| {
+        invoke(
+            &[
+                "eval",
+                expr,
+                "--test-program",
+                &program,
+                "--test-args",
+                r#"["fixed"]"#,
+                "--project-root",
+                ws.path(),
+                "--test-files",
+                "**/*.test.ts",
+            ],
+            "",
+            ok,
+        )
+    };
+    let skipped = run_project("project.test(targets: [])", true);
+    assert_eq!(
+        skipped,
+        json!({"status":"skipped","passed":0,"failed":0,"run":null})
+    );
+    for bad in [
+        "project.test()",
+        r#"project.test(targets:["../outside.test.ts"])"#,
+        r#"project.test(targets:["missing.test.ts"])"#,
+        r#"project.test(targets:["a.js"])"#,
+        r#"project.test(targets:["*.test.ts"])"#,
+    ] {
+        assert_eq!(run_project(bad, false)["phase"], "execute");
+    }
+    assert!(!ws.0.join("launched").exists());
+    ws.write("-leading π.test.ts", "test");
+    let result = run_project(r#"project.test(targets:["-leading π.test.ts"])"#, true);
+    assert_eq!(
+        result,
+        json!({"status":"passed","passed":2,"failed":0,"run":{"exitCode":0,"timedOut":false,"complete":true}})
+    );
+    assert_eq!(
+        fs::read_to_string(ws.0.join("launched")).unwrap(),
+        "fixed\n./-leading π.test.ts\n"
+    );
+    assert_eq!(
+        invoke(&["eval", "project.test()"], "", false)["phase"],
+        "authorize"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn project_requires_positive_evidence_and_timeout_overrides_counts() {
+    let ws = Workspace::new();
+    for (script, status) in [
+        ("echo done", "unknown"),
+        (r#"echo '{"passed":1,"failed":0}'"#, "passed"),
+        (r#"echo '{"passed":1,"failed":1}'"#, "failed"),
+        (r#"echo '{"passed":1,"failed":0}'; exit 3"#, "failed"),
+        (
+            "echo '# pass 1'; echo '# fail 0'; exec /bin/sleep 2",
+            "timeout",
+        ),
+    ] {
+        let program = fixture(&ws, script);
+        let result = run(&[
+            "eval",
+            "project.test(timeoutMs: 5000)",
+            "--test-program",
+            &program,
+            "--project-root",
+            ws.path(),
+            "--timeout-ms",
+            if status == "timeout" { "100" } else { "5000" },
+        ]);
+        assert_eq!(result["status"], status);
+    }
 }

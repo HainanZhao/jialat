@@ -9,6 +9,7 @@ pub const HANDLES: &[(&str, &str)] = &[
     ("out", "WriteDir"),
     ("git", "Git"),
     ("tool", "Tool"),
+    ("project", "Project"),
     ("os", "OS"),
     ("remote", "SSH"),
     ("cron", "Cron"),
@@ -133,6 +134,19 @@ pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
         rec("Commit").list(),
     );
     add("Tool", "run", vec![], rec("Run"));
+    add(
+        "Project",
+        "test",
+        vec![
+            (
+                "targets",
+                Optional(Box::new(String.list())),
+                Some(Expr::Null),
+            ),
+            ("timeoutMs", Int, Some(Expr::Int(120000))),
+        ],
+        rec("Tests"),
+    );
     for name in ["contains", "startsWith", "endsWith"] {
         add("text", name, vec![string("value"), string("needle")], Bool)
     }
@@ -194,6 +208,7 @@ pub fn discover(filter: Option<&str>) -> Result<Value> {
             .iter()
             .map(|(key, ty, default)| {
                 let suffix = match default {
+                    Some(Expr::Null) => " = null".into(),
                     Some(Expr::Str(s)) => format!(" = {s:?}"),
                     Some(Expr::Int(n)) => format!(" = {n}"),
                     Some(Expr::Bool(b)) => format!(" = {b}"),

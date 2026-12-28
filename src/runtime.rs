@@ -16,6 +16,7 @@ use std::{collections::HashMap, path::Path, rc::Rc};
 pub struct Grants {
     pub git: crate::git::Git,
     pub tool: crate::process::Tool,
+    pub project: Option<crate::project::Project>,
     pub root: Option<Dir>,
     pub output: Option<Dir>,
     pub disk: String,
@@ -445,6 +446,11 @@ impl<'a> Host<'a> {
             ("Git", "diff") => g.git.diff(args[0].text(), args[1].truth())?,
             ("Git", "log") => g.git.log(args[0].int())?,
             ("Tool", "run") => g.tool.run()?,
+            ("Project", "test") => g
+                .project
+                .as_ref()
+                .context("missing project")?
+                .test(args[0].val(), args[1].int())?,
             ("WriteDir", "writeJson") => {
                 let path = args[0].text().to_owned();
                 toolkit::write_json(
