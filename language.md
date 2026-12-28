@@ -145,17 +145,23 @@ Use `items.count()` on arrays and `values.sum()` on float64 arrays. Read typed J
 
 ## Agent contract
 
-The proposed `jialat inspect report.jlt --json` checks the program without executing it. It reports both the declared handles and the methods reachable through each one. The report example would yield the following compact description.
+Run `jialat inspect examples/report.jlt --require-permissions` to check the script without opening its input or output directory. The following excerpt shows the task signature, local handles and required operations. Use `jialat schema examples/report.jlt` for the full JSON Schemas, including the fields of `Entry`.
 
 ```json
 {
-  "task": "report",
-  "inputs": { "minBytes": { "type": "int", "default": 1000000 } },
+  "entry": "report",
+  "kind": "task",
+  "inputs": { "minBytes": "int" },
+  "defaults": { "minBytes": 1000000 },
   "returns": "Entry[]",
-  "types": { "Entry": { "path": "string", "bytes": "int" } },
-  "throws": ["IOError", "EncodeError"],
+  "throws": ["EncodeError", "IOError"],
   "needs": { "logs": "ReadDir", "reports": "WriteDir" },
-  "uses": { "logs": ["files"], "reports": ["writeJson"] }
+  "uses": { "logs": ["files"], "reports": ["writeJson"] },
+  "permissions": {
+    "declared": ["out.writeJson", "repo.files"],
+    "required": ["out.writeJson", "repo.files"],
+    "unused": []
+  }
 }
 ```
 

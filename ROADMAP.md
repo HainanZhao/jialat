@@ -41,7 +41,7 @@ Build a complete path from typed data through local computation to an explicitly
 
 ## 0.4 · Data and numeric coverage
 
-Extend type checking to nested collections, bytes, maps, generics, callbacks and fixed-width numbers. Lower checked integers and indexing to Cranelift with defined traps. Add function calls, loop cancellation and explicit fallback diagnostics. Compare results against a reference evaluator on boundary values, NaNs, overflows, empty arrays and mixed workloads. Benchmark cold and repeated execution before adding persistent caching or AOT builds.
+Nested arrays, bounds checks and nullable lookup are implemented. Extend type checking to bytes, maps, generics, callbacks and fixed-width numbers. Lower checked integers and indexing to Cranelift with defined traps. Add function calls, loop cancellation and explicit fallback diagnostics. Compare results against a reference evaluator on boundary values, NaNs, overflows, empty arrays and mixed workloads. Benchmark cold and repeated execution before adding persistent caching or AOT builds.
 
 ## 0.5 · Portable toolkit
 

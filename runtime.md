@@ -2,6 +2,8 @@
 
 This is the executable subset of the [language proposal](language.md). It runs trusted local programs. The checker and scoped filesystem access do not provide an OS sandbox for untrusted native code.
 
+The scripts in [examples](examples) have exact permission headers, except for two design examples. `issues.jlt` requires the planned extension host and `verify.jlt` requires guarded editing.
+
 ## Run a program
 
 A single executable contains the parser, checker, task interpreter, file search, JSON decoder and Cranelift JIT. There are no runtime package installs. Run `cargo build --release --locked` at the project root first. The following examples use the release build.
