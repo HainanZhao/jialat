@@ -1825,3 +1825,54 @@ fn ask_limits_effects_results_and_diagnostics() {
     }
     assert!(!ws.0.join("side-effect").exists());
 }
+
+#[test]
+fn schemas_include_only_reachable_types_and_separate_handles_from_inputs() {
+    let src = r#"permissions { repo.read }
+    type Choice = First(name: string) | Second(index: int)
+    type Request = { items: Choice[], threshold: int = 3, note: string? = null }
+    task consume(data: Request, path: string = "data") needs source: ReadDir {
+        let file = try source.read(path)
+        return data
+    }"#;
+    let schema = invoke(
+        &[
+            "schema",
+            "-",
+            "--require-permissions",
+            "--allow",
+            "repo.read",
+        ],
+        src,
+        true,
+    );
+    assert_eq!(
+        schema["sourceHash"],
+        invoke(&["inspect", "-"], src, true)["sourceHash"]
+    );
+    assert_eq!(schema["requiredPermissions"], json!(["repo.read"]));
+    let input = &schema["inputSchema"];
+    assert_eq!(input["required"], json!(["data"]));
+    assert_eq!(input["properties"]["path"]["default"], "data");
+    assert!(input["properties"].get("source").is_none());
+    assert_eq!(input["$defs"]["Request"]["required"], json!(["items"]));
+    assert_eq!(
+        input["$defs"]["Choice"]["oneOf"][0]["properties"]["kind"]["const"],
+        "First"
+    );
+    assert_eq!(input["$defs"].as_object().unwrap().len(), 2);
+    assert_eq!(
+        schema["outputSchema"]["$defs"]["Request"]["required"],
+        json!(["items", "note", "threshold"])
+    );
+    assert_eq!(
+        invoke(&["schema", "-", "--allow", "none"], src, false)["phase"],
+        "authorize"
+    );
+    let recursive = "type Node = { children: Node[] }\ntask tree(n: Node) { return n }";
+    assert_eq!(
+        invoke(&["schema", "-"], recursive, true)["inputSchema"]["$defs"]["Node"]["properties"]
+            ["children"]["items"]["$ref"],
+        "#/$defs/Node"
+    );
+}

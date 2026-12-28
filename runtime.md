@@ -28,6 +28,7 @@ $j = ".\target\release\jialat.exe"
 
 ## Command contract
 
+- `schema FILE` emits JSON Schema 2020-12 documents for the input object and the logical task result. It includes defaults, required fields, variant tags, nested arrays, the source hash and required permissions. Handles stay outside the input schema. The output schema describes values before compact rendering and array previews. Use `--require-permissions` and `--allow` for policy checks without execution.
 - `inspect FILE` checks all declarations without opening a workspace or initializing Cranelift. It reports the entry point, inputs, inferred result and errors, named handles, method requirements and numeric functions called.
 - `jialat file.jlt` executes a top-level script, a named task or a standalone function. Use `--args JSON` for named parameters. The explicit form `jialat run FILE` accepts the same options, any filename and `-` for stdin.
 - `eval EXPR` evaluates one task expression with the conventional handles listed by `jialat tools`. Fallible calls propagate implicitly in eval. Top-level scripts also propagate failures. In named tasks use `try`.

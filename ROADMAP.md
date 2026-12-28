@@ -36,7 +36,8 @@ Build a complete path from typed data through local computation to an explicitly
 - [x] Checked helpers, named arguments, private result inference, early returns and transitive handle checks.
 - [x] Tagged alternatives, exhaustive match, interpolation, nullable types, parameter narrowing, optional access and coalescing.
 - [x] Built-in error categories with propagation, catch and explicit throw in guards. Exercise input.jlt and the error-recovery example.
-- [ ] Add acyclic imports, exports, stable task schemas and user-defined error categories. Reject ambiguous imports.
+- [x] Generate machine-readable input and result schemas including nested records, defaults and tagged cases.
+- [ ] Add acyclic imports, exports and user-defined error categories. Reject ambiguous imports.
 
 ## 0.4 · Data and numeric coverage
 

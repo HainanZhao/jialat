@@ -10,6 +10,7 @@ mod process;
 mod project;
 mod rows;
 mod runtime;
+mod schema;
 mod syntax;
 mod system;
 mod toolkit;
@@ -27,6 +28,7 @@ use std::{
 const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
   jialat tools [HANDLE[.METHOD]]
   jialat info
+  jialat schema FILE [--require-permissions] [--allow LIST]
   jialat ask FILE --allow LIST [--root DIR] [--reviewed sha256:HEX] [--args JSON]
   jialat inspect FILE [--require-permissions] [--allow LIST]
   jialat FILE.jlt [--args JSON] [--root DIR] [--allow repo.files,repo.search]
@@ -67,15 +69,18 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             ensure!(args.next().is_none(), "info accepts no arguments");
             return Ok(Some(system::info()?));
         }
-        cmd @ ("run" | "eval" | "inspect" | "ask") => (cmd, args.next().context("missing source")?),
+        cmd @ ("run" | "eval" | "inspect" | "ask" | "schema") => {
+            (cmd, args.next().context("missing source")?)
+        }
         path if path.ends_with(".jlt") && !path.starts_with('-') => ("run", first),
         _ => bail!("unknown command '{first}'"),
     };
     let mut opts = BTreeMap::new();
     while let Some(key) = args.next() {
         ensure!(
-            cmd != "inspect" || matches!(key.as_str(), "--require-permissions" | "--allow"),
-            "invalid inspect option {key}"
+            !matches!(cmd, "inspect" | "schema")
+                || matches!(key.as_str(), "--require-permissions" | "--allow"),
+            "invalid {cmd} option {key}"
         );
         ensure!(
             cmd != "ask" || matches!(key.as_str(), "--args" | "--reviewed" | "--allow" | "--root"),
@@ -145,6 +150,12 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             opts.contains_key("--allow") && required.iter().all(|name| name.starts_with("repo.")),
             "ask only accepts explicitly approved workspace reads"
         );
+    }
+    if cmd == "schema" {
+        let mut schema = schema::task(entry, &result, &items.records);
+        schema["sourceHash"] = json!(permissions::fingerprint(&src));
+        schema["requiredPermissions"] = json!(required);
+        return Ok(Some(schema));
     }
     if cmd == "inspect" {
         let script = entry.name == "$script";
