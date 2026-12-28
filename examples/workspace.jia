@@ -1,0 +1,4 @@
+let projects = repo.projects()
+let rules = repo.instructions("src/main.rs")
+let todos = repo.search("TODO|FIXME", inFiles: "src/**/*.rs", regex: true)
+return { manifests: [p.path for p in projects], instructions: [r.path for r in rules], todos: todos.count() }

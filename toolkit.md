@@ -1,8 +1,10 @@
-# JIALAT standard toolkit · draft 0.1
+# JIALAT toolkit proposal
 
 The first target is a coding agent working in a directory on macOS, Linux or Windows. The host binds a small set of typed handles to that directory. There is no global current directory, implicit shell or requirement that the directory be a Git checkout.
 
-**Design status** — the [runtime guide](runtime.md) lists the implemented operations and permissions. The 0.2 runtime supports typed file reads via `repo.json<T>(path)`, file metadata without versions and exclusive JSON creation returning the filename. Richer signatures below describe planned capabilities. This catalog describes the larger proposed API. [The catalog tool](tools/api.py) can query the signatures today. It cannot execute them.
+**For the current runtime**, run `jialat tools` or `jialat tools repo`. The [runtime guide](runtime.md#agent-toolkit) lists working operations, CLI grants and output formats. See the runnable [workspace](examples/workspace.jia), [Git review](examples/review.jia) and [diagnostic](examples/diagnostics.jia) scripts.
+
+The rest of this document describes the proposed API, including future capabilities such as guarded edits, project adapters and persistent sessions. The [catalog tool](tools/api.py) queries these design signatures.
 
 ## A complete change
 
@@ -177,14 +179,21 @@ The host selects the filesystem, sensor provider, executable and SSH destination
 ```api
 OS.info(): SystemInfo throws IOError
 OS.disk(): Disk throws IOError
+OS.memory(): Memory throws IOError
+OS.uptime(): int throws IOError
 OS.cpuTemperature(): Temperature throws IOError
 Cron.plan(schedule: string): Schedule throws IOError
 Cron.install(schedule: string): Schedule throws IOError
 SSH.info(): SystemInfo throws IOError
+SSH.disk(): Disk throws IOError
+SSH.memory(): Memory throws IOError
+SSH.uptime(): int throws IOError
+SSH.cpuTemperature(): Temperature throws IOError
 ```
 
 ```types
 type SystemInfo = { platform: string, architecture: string, parallelism: int }
+type Memory = { totalBytes: int, availableBytes: int, usedBytes: int }
 type Disk = { totalBytes: int, freeBytes: int, availableBytes: int }
 type Temperature = { available: bool, celsius: float64[], source: string }
 type Schedule = { entry: string, installed: bool, changed: bool }

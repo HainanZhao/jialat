@@ -13,6 +13,8 @@ use std::{collections::HashMap, path::Path, rc::Rc};
 
 #[derive(Default)]
 pub struct Grants {
+    pub git: crate::git::Git,
+    pub tool: crate::process::Tool,
     pub root: Option<Dir>,
     pub output: Option<Dir>,
     pub disk: String,
@@ -85,9 +87,16 @@ impl Data {
             Self::Hits(_) => unreachable!(),
         }
     }
-    fn output(self) -> Result<Value> {
+    fn output(self, compact: bool) -> Result<Value> {
         if let Self::Hits(s) = self {
             let mut rows = s.rows.clone();
+            if compact {
+                if let Some(hits) = crate::view::compact(&rows, 3800) {
+                    return Ok(
+                        json!({"total":s.total,"truncated":s.total>rows.len() as u64,"hits":hits,"binarySkipped":s.binary}),
+                    );
+                }
+            }
             trim(&mut rows)?;
             return Ok(
                 json!({"total":s.total,"truncated":s.total>rows.len() as u64,"hits":rows,"binarySkipped":s.binary}),
@@ -96,8 +105,18 @@ impl Data {
         let mut value = self.value();
         if let Value::Array(rows) = &mut value {
             let total = rows.len();
+            if compact && total <= 1024 {
+                if let Some(table) = crate::view::compact(rows, 4096) {
+                    return Ok(table);
+                }
+            }
             if total > 1024 || serde_json::to_vec(rows)?.len() > 4096 {
                 rows.truncate(20);
+                if compact {
+                    if let Some(items) = crate::view::compact(rows, 3800) {
+                        return Ok(json!({"total":total,"truncated":true,"items":items}));
+                    }
+                }
                 trim(rows)?;
                 return Ok(json!({"total":total,"truncated":true,"items":rows}));
             }
@@ -220,12 +239,64 @@ impl Host<'_> {
         Ok(Data::Float(self.jit.as_mut().unwrap().call(f, &inputs)?))
     }
     fn method(&self, name: &str, op: &str, args: Vec<Data>) -> Result<Data> {
+        if name == "text" {
+            let value = || args[0].text();
+            let param = || args[1].text();
+            return Ok(match op {
+                "contains" => json!(value().contains(param())),
+                "startsWith" => json!(value().starts_with(param())),
+                "endsWith" => json!(value().ends_with(param())),
+                "lines" => json!(value().lines().collect::<Vec<_>>()),
+                "split" => json!(value().split(param()).collect::<Vec<_>>()),
+                "join" => json!(args[0]
+                    .val()
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join(param())),
+                "trim" => json!(value().trim()),
+                "length" => json!(value().chars().count()),
+                "replace" => json!(value().replace(param(), args[2].text())),
+                _ => unreachable!(),
+            }
+            .into());
+        }
         if name == "json" {
-            return Ok(args.into_iter().next().unwrap());
+            let mut args = args.into_iter();
+            let first = args.next().unwrap();
+            return match op {
+                "encode" => Ok(first),
+                "stringify" => Ok(Value::String(serde_json::to_string(&first.value())?).into()),
+                "at" => {
+                    let mut value = first.value();
+                    for key in args.next().unwrap().val().as_array().unwrap() {
+                        let key = key.as_str().unwrap();
+                        value = value
+                            .get_mut(key)
+                            .with_context(|| format!("missing JSON key '{key}'"))?
+                            .take();
+                    }
+                    Ok(value.into())
+                }
+                _ => unreachable!(),
+            };
         }
         let g = &self.grants;
         let root = || g.root.as_ref().unwrap();
         let result = match (self.entry.needs[name].as_str(), op) {
+            ("ReadDir", "stat") => toolkit::stat(root(), args[0].text())?,
+            ("ReadDir", "exists") => json!(toolkit::exists(root(), args[0].text())?),
+            ("ReadDir", "list") => toolkit::list(root(), args[0].text())?,
+            ("ReadDir", "projects") => toolkit::projects(root(), args[0].text())?,
+            ("ReadDir", "instructions") => toolkit::instructions(root(), args[0].text())?,
+            ("ReadDir", "lines" | "tail") => toolkit::excerpt(
+                root(),
+                args[0].text(),
+                args[1].int(),
+                args.get(2).map(Data::int),
+            )?,
             ("ReadDir", "read") => {
                 let path = args[0].text();
                 let text = toolkit::read(root(), path).with_context(|| format!("read '{path}'"))?;
@@ -243,6 +314,7 @@ impl Host<'_> {
                     root(),
                     args[0].text(),
                     args.get(1).map_or("**/*", Data::text),
+                    args[2].truth(),
                     self.preview,
                 )?;
                 if hits.binary != 0 && !self.preview {
@@ -250,6 +322,21 @@ impl Host<'_> {
                 }
                 return Ok(Data::Hits(Rc::new(hits)));
             }
+            ("WriteDir", "create" | "copy") => {
+                let (path, text) = if op == "copy" {
+                    (args[1].text(), args[0].val()["text"].as_str().unwrap())
+                } else {
+                    (args[0].text(), args[1].text())
+                };
+                toolkit::create(g.output.as_ref().unwrap(), path, text.as_bytes())?;
+                json!(path)
+            }
+            ("Git", "branch") => g.git.branch()?,
+            ("Git", "status") => g.git.status()?,
+            ("Git", "changed") => g.git.changed(args[0].text(), args[1].truth())?,
+            ("Git", "diff") => g.git.diff(args[0].text(), args[1].truth())?,
+            ("Git", "log") => g.git.log(args[0].int())?,
+            ("Tool", "run") => g.tool.run()?,
             ("WriteDir", "writeJson") => {
                 let path = args[0].text().to_owned();
                 toolkit::write_json(
@@ -262,13 +349,16 @@ impl Host<'_> {
             ("OS", "info") => system::info()?,
             ("OS", "disk") => system::disk(Path::new(&g.disk))?,
             ("OS", "cpuTemperature") => system::temperature(g.sensor.as_deref().map(Path::new))?,
-            ("SSH", "info") => {
+            ("OS", "memory") => system::memory()?,
+            ("OS", "uptime") => system::uptime()?,
+            ("SSH", _) => {
+                let ty = &crate::catalog::find("SSH", op).unwrap().result;
                 return typed(
                     self.program,
-                    &Ty::Record("SystemInfo".into()),
-                    adapters::remote_info(&g.ssh, &g.alias)?,
-                    "SSH.info",
-                )
+                    ty,
+                    adapters::remote(&g.ssh, &g.alias, op)?,
+                    "SSH response",
+                );
             }
             ("Cron", _) => {
                 ensure!(
@@ -501,6 +591,7 @@ pub fn run(
     inputs: Vec<Data>,
     grants: Grants,
     result: Ty,
+    compact: bool,
 ) -> Result<Value> {
     let mut host = Host {
         contract,
@@ -513,7 +604,7 @@ pub fn run(
         remaining: 1_000_000,
     };
     if !entry.task {
-        return host.call(entry, inputs)?.output();
+        return host.call(entry, inputs)?.output(compact);
     }
     for ((n, _), value) in entry.params.iter().zip(inputs) {
         host.env.insert(n.clone(), value);
@@ -523,5 +614,5 @@ pub fn run(
     }
     host.eval(&entry.result)
         .with_context(|| format!("line {}", entry.line))?
-        .output()
+        .output(compact)
 }

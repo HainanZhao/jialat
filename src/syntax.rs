@@ -235,6 +235,7 @@ impl<'a> Parser<'a> {
             "int" => Ty::Int,
             "float64" => Ty::Float,
             "bool" => Ty::Bool,
+            "Json" => Ty::Json,
             name => Ty::Record(name.to_owned()),
         };
         if self.eat("[") {
@@ -259,6 +260,10 @@ impl<'a> Parser<'a> {
     }
     fn record(&mut self) -> Result<(String, Fields)> {
         let name = self.ident()?;
+        ensure!(
+            !matches!(name.as_str(), "Json" | "Document" | "Hit"),
+            "reserved type {name}"
+        );
         ensure!(
             name.starts_with(char::is_uppercase),
             "record names start with uppercase"
@@ -323,12 +328,7 @@ impl<'a> Parser<'a> {
             task: true,
             params: vec![],
             defaults: BTreeMap::new(),
-            needs: [
-                ("repo".into(), "ReadDir".into()),
-                ("out".into(), "WriteDir".into()),
-                ("os".into(), "OS".into()),
-            ]
-            .into(),
+            needs: crate::catalog::bindings(),
             body,
             result,
             line,
@@ -363,7 +363,7 @@ impl<'a> Parser<'a> {
                 self.want(":")?;
                 let kind = self.ident()?;
                 ensure!(
-                    alias != "json"
+                    !matches!(alias.as_str(), "json" | "text")
                         && !needs.values().any(|v| v == &kind)
                         && needs.insert(alias, kind).is_none(),
                     "reserved or duplicate resource"
@@ -488,23 +488,40 @@ impl<'a> Parser<'a> {
         self.depth -= 1;
         Ok(lhs)
     }
-    fn args(&mut self, method: &str) -> Result<Vec<Expr>> {
+    fn args(&mut self, receiver: &str, method: &str) -> Result<Vec<Expr>> {
         self.want("(")?;
         let mut args = Vec::new();
+        let params = crate::catalog::METHODS
+            .iter()
+            .find(|m| m.name == method && (receiver == "text") == (m.owner == "text"))
+            .map(|m| m.args.as_slice())
+            .unwrap_or_default();
         while !self.eat(")") {
-            if args.len() == 1 && matches!(method, "search" | "files") {
-                self.want(if method == "search" {
-                    "inFiles"
-                } else {
-                    "minBytes"
-                })?;
+            let named = self.tokens.get(self.i + 1).is_some_and(|t| t.text == ":");
+            if named {
+                let key = self.ident()?;
                 self.want(":")?;
+                while let Some((label, _, default)) = params.get(args.len()) {
+                    if *label == key {
+                        break;
+                    }
+                    args.push(default.clone().ok_or_else(|| anyhow!("missing {label}"))?);
+                }
+                ensure!(
+                    args.len() < params.len(),
+                    "unknown or out-of-order argument {key}"
+                );
+            } else if !args.is_empty() && params.get(args.len()).is_some_and(|p| p.2.is_some()) {
+                anyhow::bail!("expected named argument {}", params[args.len()].0)
             }
             args.push(self.expr(0)?);
             if !self.eat(",") {
                 self.want(")")?;
                 break;
             }
+        }
+        while let Some((_, _, Some(default))) = params.get(args.len()) {
+            args.push(default.clone());
         }
         Ok(args)
     }
@@ -569,7 +586,7 @@ impl<'a> Parser<'a> {
         } else {
             let name = self.ident()?;
             if self.peek() == "(" {
-                Call(name, self.args("")?)
+                Call(name, self.args("", "")?)
             } else if name.starts_with(char::is_uppercase) && self.eat("{") {
                 let fields = self.field_values()?;
                 Record(name, fields)
@@ -585,9 +602,14 @@ impl<'a> Parser<'a> {
                 self.i += 1;
                 let method = self.ident()?;
                 if (name == "json" && method == "decode") || method == "json" {
-                    self.want("<")?;
-                    let ty = self.ty()?;
-                    self.want(">")?;
+                    let ty = if method == "json" && self.peek() == "(" {
+                        Ty::Json
+                    } else {
+                        self.want("<")?;
+                        let ty = self.ty()?;
+                        self.want(">")?;
+                        ty
+                    };
                     self.want("(")?;
                     let value = self.expr(0)?;
                     self.want(")")?;
@@ -600,7 +622,7 @@ impl<'a> Parser<'a> {
                     };
                     Decode(ty, Box::new(text))
                 } else {
-                    let args = self.args(&method)?;
+                    let args = self.args(&name, &method)?;
                     Method(name, method, args)
                 }
             } else {
@@ -654,11 +676,7 @@ pub fn parse(src: &str, inline: bool) -> Result<Program> {
                 task: true,
                 params: vec![],
                 defaults: BTreeMap::new(),
-                needs: [
-                    ("repo".into(), "ReadDir".into()),
-                    ("os".into(), "OS".into()),
-                ]
-                .into(),
+                needs: crate::catalog::bindings(),
                 body: vec![],
                 result,
                 line: 1,

@@ -1,12 +1,16 @@
 mod adapters;
+mod catalog;
 mod check;
 mod filter;
+mod git;
 mod jit;
+mod process;
 mod rows;
 mod runtime;
 mod syntax;
 mod system;
 mod toolkit;
+mod view;
 
 use anyhow::{bail, ensure, Context, Result};
 use cap_std::{ambient_authority, fs::Dir};
@@ -18,6 +22,7 @@ use std::{
 };
 
 const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
+  jialat tools [HANDLE[.METHOD]]
   jialat info
   jialat inspect FILE
   jialat run FILE [--args JSON] [--root DIR] [--allow read,search,files]
@@ -25,7 +30,10 @@ const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
 
 Pass - as FILE, EXPR or --args to read one input from stdin.
 --root grants read-only workspace access. --allow narrows that grant.
---write-root DIR grants creation of new JSON files.
+--write-root DIR grants new JSON files. Add --allow-create for other new text files.
+--git-client PATH --git-root DIR grants Git inspection.
+--tool PATH [--tool-args JSON_ARRAY] [--tool-cwd DIR] [--timeout-ms N] grants a fixed program.
+--compact renders repeated records as a table.
 --os enables local telemetry [--os-root DIR] [--temperature-file PATH].
 --cron-program PATH enables planning [--install-cron SCHEDULE --crontab PATH].
 --ssh-client PATH --ssh-host ALIAS grants remote system info.
@@ -42,6 +50,11 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             println!("jialat {}", env!("CARGO_PKG_VERSION"));
             return Ok(None);
         }
+        "tools" => {
+            let filter = args.next();
+            ensure!(args.next().is_none(), "tools accepts at most one query");
+            return Ok(Some(catalog::discover(filter.as_deref())?));
+        }
         "info" => {
             ensure!(args.next().is_none(), "info accepts no arguments");
             return Ok(Some(system::info()?));
@@ -54,10 +67,11 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     while let Some(key) = args.next() {
         ensure!(cmd != "inspect", "inspect only accepts a source");
         let value = match key.as_str() {
-            "--os" => String::new(),
-            "--install-cron" | "--args" | "--allow" | "--root" | "--write-root" | "--os-root"
-            | "--temperature-file" | "--cron-program" | "--crontab" | "--ssh-client"
-            | "--ssh-host" => args
+            "--os" | "--compact" | "--allow-create" => String::new(),
+            "--git-client" | "--git-root" | "--tool" | "--tool-args" | "--tool-cwd"
+            | "--timeout-ms" | "--install-cron" | "--args" | "--allow" | "--root"
+            | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
+            | "--crontab" | "--ssh-client" | "--ssh-host" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
                 .with_context(|| format!("missing value for {key}"))?,
@@ -122,13 +136,18 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     let get = |k: &str| opts.get(k).map(String::as_str);
     let require = |k: &str| get(k).with_context(|| format!("missing grant {k}"));
     let methods = get("--allow")
-        .unwrap_or("read,search,files")
-        .split(',')
-        .collect::<Vec<_>>();
+        .map(|s| s.split(',').collect::<Vec<_>>())
+        .unwrap_or_else(|| {
+            catalog::METHODS
+                .iter()
+                .filter(|m| m.owner == "ReadDir")
+                .map(|m| m.name)
+                .collect()
+        });
     ensure!(
         methods
             .iter()
-            .all(|m| matches!(*m, "read" | "search" | "files")),
+            .all(|m| catalog::find("ReadDir", m).is_some()),
         "unknown method in --allow"
     );
     let mut grants = runtime::Grants::default();
@@ -146,7 +165,35 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                     ambient_authority(),
                 )?);
             }
+            "Git" => {
+                grants.git.client = require("--git-client")?.into();
+                grants.git.root = require("--git-root")?.into();
+                adapters::executable(&grants.git.client)?;
+                ensure!(
+                    std::path::Path::new(&grants.git.root).join(".git").exists(),
+                    "expected Git root"
+                );
+            }
+            "Tool" => {
+                grants.tool.executable = require("--tool")?.into();
+                adapters::executable(&grants.tool.executable)?;
+                grants.tool.args = serde_json::from_str(get("--tool-args").unwrap_or("[]"))?;
+                grants.tool.cwd = get("--tool-cwd").unwrap_or(".").into();
+                ensure!(
+                    std::path::Path::new(&grants.tool.cwd).is_dir(),
+                    "missing tool working directory"
+                );
+                grants.tool.timeout_ms = get("--timeout-ms").unwrap_or("30000").parse()?;
+                ensure!(
+                    (1..=600000).contains(&grants.tool.timeout_ms),
+                    "invalid timeout"
+                );
+            }
             "WriteDir" => {
+                if uses.contains("create") || uses.contains("copy") {
+                    require("--allow-create")?;
+                }
+
                 grants.output = Some(Dir::open_ambient_dir(
                     require("--write-root")?,
                     ambient_authority(),
@@ -177,8 +224,19 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             _ => unreachable!(),
         }
     }
+    if !grants.git.client.is_empty() {
+        grants.git.validate()?;
+    }
     *phase = "execute";
-    let value = runtime::run(&items, &contract, entry, data, grants, result)?;
+    let value = runtime::run(
+        &items,
+        &contract,
+        entry,
+        data,
+        grants,
+        result,
+        opts.contains_key("--compact"),
+    )?;
     Ok(Some(value))
 }
 

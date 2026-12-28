@@ -69,6 +69,18 @@ pub fn temperature(file: Option<&Path>) -> Result<Value> {
         "source":if values.is_empty(){"unavailable"}else{source}}))
 }
 
+pub fn memory() -> Result<Value> {
+    let mut system = sysinfo::System::new()?;
+    system.refresh_memory();
+    anyhow::ensure!(system.total_memory() > 0, "memory telemetry unavailable");
+    Ok(json!({"totalBytes":i64::try_from(system.total_memory())?,
+        "availableBytes":i64::try_from(system.available_memory())?,
+        "usedBytes":i64::try_from(system.used_memory())?}))
+}
+pub fn uptime() -> Result<Value> {
+    Ok(json!(i64::try_from(sysinfo::System::uptime()?)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

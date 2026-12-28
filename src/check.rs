@@ -14,6 +14,52 @@ pub struct Contract {
 pub fn builtins(records: &mut Records) -> Result<()> {
     use Ty::*;
     for (name, fields) in [
+        (
+            "FileStat",
+            vec![("path", String), ("bytes", Int), ("directory", Bool)],
+        ),
+        (
+            "Excerpt",
+            vec![("path", String), ("first", Int), ("text", String)],
+        ),
+        (
+            "Manifest",
+            vec![
+                ("path", String),
+                ("adapter", String),
+                ("actions", String.list()),
+            ],
+        ),
+        (
+            "Memory",
+            vec![
+                ("totalBytes", Int),
+                ("availableBytes", Int),
+                ("usedBytes", Int),
+            ],
+        ),
+        (
+            "Change",
+            vec![
+                ("path", String),
+                ("index", String),
+                ("worktree", String),
+                ("untracked", Bool),
+                ("original", String),
+            ],
+        ),
+        ("Commit", vec![("id", String), ("subject", String)]),
+        ("Diff", vec![("paths", String.list()), ("text", String)]),
+        (
+            "Run",
+            vec![
+                ("exitCode", Int),
+                ("timedOut", Bool),
+                ("stdout", String),
+                ("stderr", String),
+                ("complete", Bool),
+            ],
+        ),
         ("FileInfo", vec![("path", String), ("bytes", Int)]),
         (
             "Disk",
@@ -54,6 +100,7 @@ pub fn builtins(records: &mut Records) -> Result<()> {
 
 pub fn validate(records: &Records, ty: &Ty, v: &mut Value, path: &str) -> Result<()> {
     let ok = match ty {
+        Ty::Json => true,
         Ty::Int => v.is_i64(),
         Ty::String => v.is_string(),
         Ty::Float => {
@@ -146,48 +193,40 @@ impl Checker<'_> {
         Ok(())
     }
     fn method(&mut self, name: &str, op: &str, args: &[Expr]) -> Result<Ty> {
-        use Ty::*;
-        if name == "json" && op == "encode" {
-            ensure!(
-                args.len() == 1 && self.expr(&args[0], false)? != Hits,
-                "encode requires one complete value"
-            );
-            self.info.errors.insert("EncodeError");
-            return Ok(Json);
-        }
-        let kind = self
-            .item
-            .needs
-            .get(name)
-            .with_context(|| format!("missing handle '{name}'"))?;
-        let (params, ret) = match (kind.as_str(), op, args.len()) {
-            ("ReadDir", "read", _) => (vec![String], Document),
-            ("ReadDir", "search", 1) => (vec![String], Hits),
-            ("ReadDir", "search", _) => (vec![String, String], Hits),
-            ("ReadDir", "files", 0) => (vec![], Record("FileInfo".into()).list()),
-            ("ReadDir", "files", 1) => (vec![String], Record("FileInfo".into()).list()),
-            ("ReadDir", "files", _) => (vec![String, Int], Record("FileInfo".into()).list()),
-            ("WriteDir", "writeJson", _) => (vec![String, Json], String),
-            ("OS", "info", _) | ("SSH", "info", _) => (vec![], Record("SystemInfo".into())),
-            ("OS", "disk", _) => (vec![], Record("Disk".into())),
-            ("OS", "cpuTemperature", _) => (vec![], Record("Temperature".into())),
-            ("Cron", "plan" | "install", _) => (vec![String], Record("Schedule".into())),
-            _ => bail!("unknown operation {kind}.{op}"),
+        let pure = matches!(name, "json" | "text");
+        let kind = if pure {
+            name
+        } else {
+            self.item
+                .needs
+                .get(name)
+                .with_context(|| format!("missing handle '{name}'"))?
+                .as_str()
         };
+        let spec = crate::catalog::find(kind, op)
+            .with_context(|| format!("unknown operation {kind}.{op}"))?;
+        let params = &spec.args;
         ensure!(
             params.len() == args.len(),
             "wrong argument count for {name}.{op}"
         );
-        for (arg, ty) in args.iter().zip(params) {
-            if ty == Ty::Json {
+        for (arg, (_, ty, _)) in args.iter().zip(params) {
+            if *ty == Ty::Json {
                 ensure!(
                     self.expr(arg, false)? != Ty::Hits,
-                    "writeJson requires a complete value"
+                    "expected a complete value"
                 );
-                self.info.errors.insert("EncodeError");
+                self.info.errors.insert(if op == "at" {
+                    "DecodeError"
+                } else {
+                    "EncodeError"
+                });
             } else {
-                self.expect(arg, &ty)?;
+                self.expect(arg, ty)?;
             }
+        }
+        if pure {
+            return Ok(spec.result.clone());
         }
         self.info
             .uses
@@ -195,7 +234,7 @@ impl Checker<'_> {
             .or_default()
             .insert(op.into());
         self.info.errors.insert("IOError");
-        Ok(ret)
+        Ok(spec.result.clone())
     }
     fn collection(&mut self, e: &Expr, reduce: Option<(Reduction, usize)>) -> Result<Ty> {
         let Expr::Collect(body, name, source, guard) = e else {
@@ -223,7 +262,7 @@ impl Checker<'_> {
     }
     fn expr(&mut self, e: &Expr, propagate: bool) -> Result<Ty> {
         use Expr::*;
-        let fallible = matches!(e, Method(..) | Decode(..));
+        let fallible = matches!(e, Decode(..)) || matches!(e,Method(n,..) if n!="text");
         ensure!(
             !fallible || propagate || self.inline,
             "fallible operation requires try"
@@ -468,7 +507,7 @@ impl Checker<'_> {
                     expr
                 };
                 ensure!(
-                    matches!(call,Expr::Method(_,m,_) if m=="writeJson"||m=="install"),
+                    matches!(call,Expr::Method(_,m,_) if matches!(m.as_str(),"writeJson"|"install"|"create"|"copy")),
                     "only writes or installs can discard a result"
                 );
                 self.expr(expr, false)?;
@@ -497,10 +536,7 @@ pub fn check(program: &Program, inline: bool) -> Result<(&Item, Ty, Contract)> {
         );
         for kind in item.needs.values() {
             ensure!(
-                matches!(
-                    kind.as_str(),
-                    "ReadDir" | "WriteDir" | "OS" | "Cron" | "SSH"
-                ),
+                crate::catalog::HANDLES.iter().any(|h| h.1 == kind),
                 "unsupported handle type {kind}"
             );
         }

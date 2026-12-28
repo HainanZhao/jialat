@@ -30,9 +30,9 @@ $j = ".\target\release\jialat.exe"
 
 - `inspect FILE` checks all declarations without opening a workspace or initializing Cranelift. It reports the entry point, inputs, inferred result and errors, named handles, method requirements and numeric functions called.
 - `run FILE --args JSON` executes a top-level script, one named task or one standalone numeric function. Named argument keys must match. Omit `--args` when there are no parameters.
-- `eval EXPR` evaluates one task expression with the conventional handles `repo` and `os`. Fallible calls propagate implicitly in eval. Top-level scripts also propagate failures. In named tasks use `try`.
-- `--root DIR` grants `read,search,files` under that directory. Use `--allow search` or a comma-separated subset to narrow it. The source file itself is a separate CLI input. The runtime authorizes all reachable methods, including those in untaken branches, before executing any task statement.
-- `--write-root DIR` binds a separate output directory. Writes create one new `.json` filename at a time. A write fails if the name already exists. An I/O interruption can leave a partial file. Earlier effects persist if another statement fails.
+- `eval EXPR` evaluates one task expression with the conventional handles listed by `jialat tools`. Fallible calls propagate implicitly in eval. Top-level scripts also propagate failures. In named tasks use `try`.
+- `--root DIR` grants read-only workspace methods under that directory. Use `--allow search` or a comma-separated subset to narrow it. The source file itself is a separate CLI input. The runtime authorizes all reachable methods, including those in untaken branches, before executing any task statement.
+- `--write-root DIR` binds a separate output directory. It permits new JSON files. Add `--allow-create` for text creation and copying. A write fails if the name already exists. An I/O interruption can leave a partial file. Earlier effects persist if another statement fails.
 - A single `-` can supply either the source or arguments via stdin. Input uses UTF-8. Source is limited to 256 KiB and stdin arguments to 16 MiB.
 - Successful execution emits one JSON value on stdout. Errors return exit code 1 and JSON on stderr with `phase` and `error`. Read and search failures include available context. A search count can also report binary exclusions on stderr.
 
@@ -43,7 +43,7 @@ $j = ".\target\release\jialat.exe"
 | Files | Top-level script, one task with zero or more numeric functions, or a single numeric function. Line comments use `//`. One statement per line and a final return |
 | Task body | Scalar argument defaults, `needs` with one handle per kind, `let`, typed reassignment, `if` and `else`, `while`, `for x in binding`, `break`, `continue`, `try` and a final return |
 | Task values | Strings, checked signed 64-bit integers, float64, booleans with short-circuit `and` and `or`, named records with scalar defaults, arrays, checked indexing, filtered comprehensions and field access |
-| Toolkit | File reads, listing, literal search, typed JSON decode, encoding and new JSON files. Local system telemetry, cron planning and installation, SSH system info |
+| Toolkit | Workspace discovery, search, excerpts, JSON, text, new files, Git inspection, process results, local and remote telemetry and cron |
 | Numeric body | Float64 scalars and arrays, numeric locals, arithmetic, comparisons, assignments, `if` and `else`, non-nested `for x in array`, final float64 return |
 
 Local declarations cannot shadow visible names. Parameters and loop variables are read-only. Task loops and comprehensions share a limit of 1,000,000 iterations per run. Integer division truncates toward zero. Task arithmetic requires matching operand types. Use `100.0` to compare with a float. Integer overflow, out-of-bounds indices and nonfinite task results fail execution.
@@ -52,13 +52,71 @@ A typed file read such as `try repo.json<float64[]>("data.json")` expands to a r
 
 Cranelift compiles numeric functions on first use. The checker also recognizes float64 comprehensions immediately consumed by `.sum()` or `.count()`. A projection using a float variable, constant, negation, addition, subtraction or multiplication can feed a sum. A count can project the loop variable. Either can use a simple comparison of float variables or constants as a filter. These cases compile to a single loop. Other comprehensions materialize before reduction, preserving errors and effects. A sum takes float64[] and returns 0.0 for empty input. The JIT cache lasts one invocation. Changing captured scalars are passed with each call.
 
-Numeric functions cannot call other functions or tools. Git, guarded edits, general helper functions, error recovery and MCP remain on the [roadmap](ROADMAP.md). The task interpreter handles orchestration.
+Numeric functions cannot call other functions or tools. Guarded edits, general helper functions, error recovery and MCP remain on the [roadmap](ROADMAP.md). The task interpreter handles orchestration.
 
 ## Saved scripts
 
-A script can start with record declarations and use top-level statements. End with `return`. A return value such as `return { hits, over }` infers the field names and types. `inspect` shows the result type and which of the conventional handles `repo`, `out` and `os` the script uses. Each requires an explicit CLI grant. For named inputs, a custom handle name or SSH and cron access, use a named task.
+A script can start with record declarations and use top-level statements. End with `return`. A return value such as `return { hits, over }` infers the field names and types. `inspect` shows the result type and which conventional handles the script uses. Each requires an explicit CLI grant. Use a named task for typed inputs or custom handle names.
 
 The [CI example](bench/tasks/workflows/triage.jia) reads a typed array, filters out quarantined or exhausted tests and creates a JSON file. Flat records share their field names in memory. Simple comparisons can filter rows before constructing projected values. Unsupported predicates use the normal evaluator.
+
+## Agent toolkit
+
+Use `jialat tools` for all runtime signatures. Filter with `jialat tools git`, `jialat tools repo.lines` or a handle type such as `ReadDir`. Scripts and eval use the aliases in the first column. Named tasks declare handles explicitly with `needs`. Optional arguments after the first argument use labels in signature order. No access is granted by discovery.
+
+| Alias | Type | Available operations | Host flags |
+| --- | --- | --- | --- |
+| `repo` | ReadDir | exists, stat, list, files, projects, instructions, read, lines, tail, search, json | `--root DIR`, optionally `--allow` |
+| `out` | WriteDir | writeJson, create, copy | `--write-root DIR`, plus `--allow-create` for create and copy |
+| `git` | Git | branch, status, changed, diff, log | `--git-client ABSOLUTE_PATH --git-root DIR` |
+| `tool` | Tool | run | `--tool ABSOLUTE_PATH` |
+| `os` | OS | info, disk, memory, uptime, cpuTemperature | `--os` |
+| `remote` | SSH | info, disk, memory, uptime, cpuTemperature | `--ssh-client ABSOLUTE_PATH --ssh-host ALIAS` |
+| `cron` | Cron | plan, install | See [scheduling grants](#system-toolkit) |
+| `text` | Built-in | lines, split, join, trim, length, replace, contains, startsWith, endsWith | None |
+| `json` | Built-in | decode, encode, at, stringify | None |
+
+### Discover and read
+
+```sh
+J=./target/release/jialat
+"$J" tools repo.search
+"$J" run examples/workspace.jia --root .
+"$J" eval 'repo.lines("src/main.rs", 1, 8)' --root .
+"$J" eval 'repo.search("TODO|FIXME", inFiles: "src/**/*.rs", regex: true)' --root . --compact
+"$J" eval 'json.at(repo.json("modules/issues.json"), ["name"])' --root .
+```
+
+- `repo.list()` lists immediate entries, including directories. `stat` and `list` return path, bytes and a directory flag. `exists` returns false for missing paths. A rejected path is an error. Explicit lookups reject VCS metadata and traversal through links. Listing omits metadata and links. Ignore rules filter recursive discovery.
+- `repo.projects()` finds common Rust, JavaScript, Python, Go, JVM, .NET, Deno and PHP manifests. It lists npm script names without running them. `repo.instructions(target)` returns existing AGENTS.md file metadata from root to the target's parent. Contents remain untrusted.
+- `repo.lines(path, first, last)` uses inclusive one-based ranges and clips at EOF. `repo.tail(path, count)` selects the last positive number of lines. Both preserve line endings and return `path`, `first` and `text`. Each line is limited to 8 MiB.
+- `repo.json(path)` returns dynamic JSON. `repo.json<T>(path)` decodes a checked value. Both use the `read` grant. `json.at(value, keys)` looks up literal object keys. Missing keys fail and explicit null survives. Text length counts Unicode scalar values. Text functions have no external effects.
+- `out.create(name, text)` and `out.copy(document, name)` create a single new file in the granted directory. Copy uses the text captured by `repo.read`. Existing files are never replaced.
+
+### Inspect a Git worktree
+
+```sh
+"$J" run examples/review.jia --git-client "$(command -v git)" --git-root .
+"$J" eval 'git.diff(staged: true).paths' --git-client "$(command -v git)" --git-root .
+```
+
+Use a trusted worktree and Git executable. The Git grant covers the whole repository independently of the read directory. Status preserves index and worktree codes, rename origins and untracked state. Missing codes and origins use an empty string. A detached branch name is empty. Changed paths compare the worktree with HEAD and exclude deletions. Add `untracked: true` to include new files. Diff uses literal paths, returns paths and patch text, and defaults to unstaged changes. Log returns up to 100 commit IDs and subjects. Git operations have a 15-second timeout and 4 MiB capture limit. Repository configuration and installed filters are part of the trust boundary.
+
+### Run a host-selected program
+
+```sh
+"$J" run examples/diagnostics.jia --tool "$(command -v cargo)" --tool-args '["check","--locked"]' --tool-cwd . --timeout-ms 120000
+```
+
+The host selects one executable and a fixed JSON array of string arguments. `tool.run()` cannot change them. It runs without an implicit shell, inherits the host environment and OS permissions, and may be called more than once. A program can access files outside the workspace grant. Only authorize trusted programs and arguments. The working directory defaults to the caller's current directory. The default timeout is 30 seconds, configurable from 1 to 600,000 ms. Only the direct child is terminated on timeout.
+
+The result contains `exitCode`, `timedOut`, `complete`, `stdout` and `stderr`. A nonzero exit is a result. A timeout reports -1 and incomplete output. The runner retains at most 128 KiB per stream, decodes invalid UTF-8 with replacement and marks overflow incomplete. Filter large results before returning them. The diagnostics example looks for the literal word fragment `error` and preserves the process status.
+
+### Compact output
+
+`--compact` changes only stdout for `run` or `eval`. A flat array of like-shaped records can become a JSON object with `columns` and `rows`. When adjacent rows share fields, `groups` holds ordered objects with `fields` and `rows`. Reconstruct each row by combining its group's fields with the values paired with the columns. The renderer keeps standard JSON if packing would increase the byte size. Token savings depend on the data and tokenizer.
+
+Up to 1,024 rows are considered before preview truncation. Search keeps the count, binary exclusion count and truncation flag outside the packed hits. A preview always describes its own truncation. `writeJson` still writes all the original records.
 
 ## Reports
 
@@ -82,16 +140,16 @@ J=./target/release/jialat
 "$J" inspect examples/remote.jia
 ```
 
-- `OS` requires `--os`. `info()` reports platform, architecture and available parallelism. The fixed `jialat info` subcommand emits the same record. `disk()` reports total, free and user-available bytes for the filesystem holding `--os-root`, defaulting to the working directory. The Windows backend currently reports the same free and available counts.
+- `OS` requires `--os`. `info()` reports platform, architecture and available parallelism. `memory()` returns total, available and used physical bytes. `uptime()` reports whole seconds. The fixed `jialat info` subcommand emits the same record. `disk()` reports total, free and user-available bytes for the filesystem holding `--os-root`, defaulting to the working directory. The Windows backend currently reports the same free and available counts.
 - `cpuTemperature()` reads recognized Linux hwmon CPU devices. If none are readable, including on stock macOS and Windows, the result is `{"available":false,"celsius":[],"source":"unavailable"}`. On any platform `--temperature-file PATH` selects a host-supplied integer millidegree Celsius reading. A malformed or unreadable explicit file raises an error. The runtime never elevates privileges.
 - `Cron.plan(schedule)` renders a preview for the host's `--cron-program`. Supply a simple absolute Unix executable path without arguments. Schedules use five fields separated by single spaces. Each field accepts a number, `*` or `*/n`. No client runs during planning. The installed and changed flags are false for a plan.
 - `Cron.install(schedule)` also requires Unix, an executable job, `--crontab ABSOLUTE_CLIENT` and `--install-cron '0 3 * * *'` matching the requested schedule exactly. It reads the existing user table via `-l`, skips exact duplicates and checks the table a second time before replacing it with the appended entry via stdin. A failed read stops installation, including on clients reporting a missing initial table as an error. This update is **not atomic** against simultaneous writers. Use a single writer and verify the table after an interrupted call. The installed flag means the client accepted the entry or the exact line already existed. It does not establish that the daemon ran the job.
-- `SSH.info()` requires `--ssh-client ABSOLUTE_CLIENT --ssh-host ALIAS` and JIALAT available on the remote PATH. It requests only `jialat info` and validates the returned SystemInfo. The host owns SSH config, client, alias, credentials and known hosts. The adapter requests batch mode and strict host key checking, disables agent and other forwarding, and caps stdout at 4 KiB. It exposes no arbitrary remote command interface.
+- `SSH.info()` requires `--ssh-client ABSOLUTE_CLIENT --ssh-host ALIAS` and JIALAT available on the remote PATH. It requests `jialat info` and validates the returned SystemInfo. Other SSH methods run fixed JIALAT telemetry expressions through a POSIX-compatible remote shell and check the response type. The host owns SSH config, client, alias, credentials and known hosts. The adapter requests batch mode and strict host key checking, disables agent and other forwarding, and caps stdout at 4 KiB. It exposes no arbitrary remote command interface.
 - External clients have a 15-second limit per invocation. Timeout cleanup targets the direct process only. Cron and SSH use trusted external programs. Their integration tests run against local fixtures.
 
 ## Search behavior
 
-Search matches case-sensitive, non-overlapping literals within individual lines. The glob matches the full relative path. `**/*.log` includes files at the root and below. The implementation includes hidden files, reads local `.gitignore` and `.ignore` rules, and skips VCS metadata, links and special files. It excludes files containing NUL and reports the number excluded. Invalid UTF-8 and scan failures return an error. Use forward slashes. Explicit reads reject absolute paths, parent components, links and VCS metadata paths. Ignore files are search filters, never authorization rules.
+Search defaults to case-sensitive, non-overlapping literals within individual lines. Use `regex: true` for Rust regex patterns that consume at least one character. The glob matches the full relative path. `**/*.log` includes files at the root and below. The implementation includes hidden files, reads local `.gitignore` and `.ignore` rules, and skips VCS metadata, links and special files. It excludes files containing NUL and reports the number excluded. Invalid UTF-8 and scan failures return an error. Use forward slashes. Explicit reads reject absolute paths, parent components, links and VCS metadata paths. Ignore files are search filters, never authorization rules.
 
 A search preview includes the total, up to 20 hits with one-based line and Unicode character column, and a truncation flag. Snippets have a 180-character window. Counts scan every matching file without allocating snippets. Search streams lines up to 8 MiB. Explicit reads are capped at 128 MiB, ignore files at 1 MiB, traversal depth at 128. The serialized answer is capped at 4,096 bytes. Oversized scalar and document results fail. This CLI has no retained result store.
 

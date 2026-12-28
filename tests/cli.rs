@@ -757,3 +757,375 @@ fn native_guards_match_interpreted_filters_and_keep_fallible_effects() {
     let bad = expr.replace("x == 0.0", "x != 0.0");
     assert_eq!(invoke(&["eval", &bad], "", false)["phase"], "execute");
 }
+
+#[test]
+fn discovery_and_narrow_read_grants() {
+    let tools = run(&["tools"]);
+    for kind in [
+        "repo", "git", "tool", "out", "os", "remote", "text", "json", "cron",
+    ] {
+        assert!(tools[kind].is_object());
+    }
+    assert_eq!(
+        run(&["tools", "ReadDir.lines"]),
+        json!({"repo":{"lines":"(path: string, first: int, last: int) -> Excerpt"}})
+    );
+    assert_eq!(invoke(&["tools", "repo.erase"], "", false)["phase"], "cli");
+    let ws = Workspace::new();
+    ws.write("AGENTS.md", "root");
+    ws.write("src/AGENTS.md", "inside");
+    ws.write("Cargo.toml", "");
+    ws.write(
+        "web/package.json",
+        r#"{"scripts":{"lint":"lint","test":"test","ignored":false}}"#,
+    );
+    ws.write("vendor/pyproject.toml", "");
+    ws.write(".gitignore", "vendor/");
+    ws.write("src/main.rs", "// TODO and FIXME\n");
+    ws.write(".git/hidden", "private");
+    let eval = |expr| run(&["eval", expr, "--root", ws.path()]);
+    let result = run(&["run", "examples/workspace.jia", "--root", ws.path()]);
+    assert_eq!(
+        result,
+        json!({"manifests":["Cargo.toml","web/package.json"],"instructions":["AGENTS.md","src/AGENTS.md"],"todos":2})
+    );
+    assert_eq!(
+        eval(r#"repo.projects("web")[0].actions"#),
+        json!(["lint", "test"])
+    );
+    assert_eq!(eval(r#"repo.exists("missing/a")"#), false);
+    assert_eq!(eval(r#"repo.stat("web").directory"#), true);
+    assert_eq!(eval(r#"repo.list("web")[0].path"#), "web/package.json");
+    assert_eq!(eval(r#"repo.stat("AGENTS.md").bytes"#), 4);
+    for expr in [
+        r#"repo.exists("../x")"#,
+        r#"repo.stat(".git")"#,
+        r#"repo.list("src/..")"#,
+        r#"repo.instructions("../file")"#,
+    ] {
+        assert_eq!(
+            invoke(&["eval", expr, "--root", ws.path()], "", false)["phase"],
+            "execute"
+        );
+    }
+    assert_eq!(
+        invoke(
+            &[
+                "eval",
+                r#"repo.lines("AGENTS.md",1,1)"#,
+                "--root",
+                ws.path(),
+                "--allow",
+                "files"
+            ],
+            "",
+            false
+        )["phase"],
+        "authorize"
+    );
+}
+
+#[test]
+fn ranges_regex_and_text_operations() {
+    let ws = Workspace::new();
+    ws.write("a.log", "0\r\nπ ERROR 401\r\nERROR 501\n");
+    let eval = |expr| run(&["eval", expr, "--root", ws.path()]);
+    assert_eq!(
+        eval(r#"repo.lines("a.log", first: 2, last: 20)"#),
+        json!({"path":"a.log","first":2,"text":"π ERROR 401\r\nERROR 501\n"})
+    );
+    assert_eq!(eval(r#"repo.lines("a.log",4,4).text"#), "");
+    assert_eq!(
+        eval(r#"repo.tail("a.log",1)"#),
+        json!({"path":"a.log","first":3,"text":"ERROR 501\n"})
+    );
+    let hits = eval(r#"repo.search("ERROR [45]..", regex: true)"#);
+    assert_eq!(hits["total"], 2);
+    assert_eq!(hits["hits"][0]["column"], 3);
+    assert_eq!(eval(r#"repo.search("ERROR [45]..").count()"#), 0);
+    assert_eq!(
+        eval(r#"text.join(text.lines(repo.read("a.log").text), "|")"#),
+        "0|π ERROR 401|ERROR 501"
+    );
+    assert_eq!(
+        eval(r#"text.replace(text.trim(" alpha "), "a", "z")"#),
+        "zlphz"
+    );
+    assert_eq!(eval(r#"text.split("a:b:c", ":")[1]"#), "b");
+    assert_eq!(
+        eval(
+            r#"text.startsWith("file", "fi") and text.endsWith("file", "le") and text.length("🙂") == 1"#
+        ),
+        true
+    );
+    for expr in [
+        r#"repo.lines("a.log",2,1)"#,
+        r#"repo.tail("a.log",0)"#,
+        r#"repo.search(".*", regex: true)"#,
+        r#"repo.search("(", regex: true)"#,
+    ] {
+        assert_eq!(
+            invoke(&["eval", expr, "--root", ws.path()], "", false)["phase"],
+            "execute"
+        );
+    }
+}
+
+#[test]
+fn dynamic_json_and_exclusive_outputs() {
+    let ws = Workspace::new();
+    let out = Workspace::new();
+    ws.write("pkg.json", r#"{"scripts":{"build":"xyz","test":null}}"#);
+    let eval = |expr| run(&["eval", expr, "--root", ws.path()]);
+    assert_eq!(
+        eval(r#"json.at(repo.json("pkg.json"),["scripts","build"])"#),
+        "xyz"
+    );
+    assert_eq!(
+        eval(r#"json.at(repo.json("pkg.json"),["scripts","test"])"#),
+        Value::Null
+    );
+    assert_eq!(eval(r#"json.stringify([1,2])"#), "[1,2]");
+    assert_eq!(
+        invoke(
+            &[
+                "eval",
+                r#"json.at(repo.json("pkg.json"),["missing"])"#,
+                "--root",
+                ws.path()
+            ],
+            "",
+            false
+        )["phase"],
+        "execute"
+    );
+    let src = r#"let doc = repo.read("pkg.json")
+out.copy(doc, "copy.txt")
+return out.create("readme.txt", "hello")"#;
+    let args = [
+        "run",
+        "-",
+        "--root",
+        ws.path(),
+        "--write-root",
+        out.path(),
+        "--allow-create",
+    ];
+    assert_eq!(invoke(&args[..6], src, false)["phase"], "authorize");
+    assert_eq!(invoke(&args, src, true), "readme.txt");
+    assert_eq!(
+        fs::read(ws.0.join("pkg.json")).unwrap(),
+        fs::read(out.0.join("copy.txt")).unwrap()
+    );
+    assert_eq!(invoke(&args, src, false)["phase"], "execute");
+    assert_eq!(
+        invoke(&args, r#"return out.create("../x","x")"#, false)["phase"],
+        "execute"
+    );
+}
+
+#[test]
+fn compact_tables_preserve_order_repeats_and_preview_metadata() {
+    let ws = Workspace::new();
+    let mut rows = vec![];
+    for i in 0..12 {
+        rows.push(json!({"path":"directory/file\nname.txt","message":"tab\tquotes \"π\"","done":true,"line":i,"nullable":null}));
+    }
+    rows.insert(3, rows[2].clone());
+    ws.write("data.json", serde_json::to_vec(&rows).unwrap());
+    let output = run(&[
+        "eval",
+        r#"repo.json("data.json")"#,
+        "--root",
+        ws.path(),
+        "--compact",
+    ]);
+    assert_eq!(output["columns"], json!(["line"]));
+    let mut decoded = vec![];
+    for group in output["groups"].as_array().unwrap() {
+        for row in group["rows"].as_array().unwrap() {
+            let mut item = group["fields"].clone();
+            item["line"] = row[0].clone();
+            decoded.push(item);
+        }
+    }
+    assert_eq!(decoded, rows);
+    ws.write("a.log", "error\n".repeat(40));
+    let hits = run(&[
+        "eval",
+        r#"repo.search("error",inFiles:"*.log")"#,
+        "--root",
+        ws.path(),
+        "--compact",
+    ]);
+    assert_eq!(hits["total"], 40);
+    assert_eq!(hits["truncated"], true);
+    assert_eq!(
+        hits["hits"]["groups"][0]["rows"].as_array().unwrap().len(),
+        20
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn approved_tool_captures_both_streams_and_timeout() {
+    let ws = Workspace::new();
+    let program = fixture(
+        &ws,
+        r#"echo "$1"
+echo "error: test" >&2
+exit 7"#,
+    );
+    let args = [
+        "run",
+        "examples/diagnostics.jia",
+        "--tool",
+        &program,
+        "--tool-args",
+        r#"["error: $HOME file name"]"#,
+        "--tool-cwd",
+        ws.path(),
+    ];
+    assert_eq!(
+        run(&args),
+        json!({"exitCode":7,"timedOut":false,"complete":true,"errors":["error: $HOME file name","error: test"]})
+    );
+    assert_eq!(invoke(&args[..2], "", false)["phase"], "authorize");
+    assert_eq!(
+        invoke(
+            &["eval", "tool.run([\"x\"])", "--tool", &program],
+            "",
+            false
+        )["phase"],
+        "check"
+    );
+    let slow = fixture(&ws, "exec /bin/sleep 2");
+    let result = run(&["eval", "tool.run()", "--tool", &slow, "--timeout-ms", "25"]);
+    assert_eq!(result["timedOut"], true);
+    assert_eq!(result["complete"], false);
+}
+
+#[test]
+fn local_memory_and_uptime() {
+    assert_eq!(run(&["eval", "os.memory().totalBytes > 0", "--os"]), true);
+    assert_eq!(run(&["eval", "os.uptime() >= 0", "--os"]), true);
+}
+
+#[cfg(unix)]
+#[test]
+fn git_fixture_covers_staged_untracked_and_renamed() {
+    let ws = Workspace::new();
+    let Some(client) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|p| p.join("git"))
+        .find(|p| p.is_absolute() && p.is_file())
+    else {
+        return;
+    };
+    let git = |args: &[&str]| {
+        let output = Command::new(&client)
+            .current_dir(&ws.0)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    git(&["init", "-b", "main"]);
+    ws.write("old.rs", "one\n");
+    ws.write("lib.rs", "a\n");
+    git(&["add", "."]);
+    git(&["commit", "-m", "first"]);
+    git(&["mv", "old.rs", "new name.rs"]);
+    ws.write("lib.rs", "b\n");
+    ws.write("-no-option.rs", "extra");
+    let eval = |expr| {
+        run(&[
+            "eval",
+            expr,
+            "--git-client",
+            client.to_str().unwrap(),
+            "--git-root",
+            ws.path(),
+        ])
+    };
+    assert_eq!(eval("git.branch()"), "main");
+    assert_eq!(eval("git.log(1)[0].subject"), "first");
+    let changes = eval("git.status()");
+    assert!(changes
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["original"] == "old.rs" && v["path"] == "new name.rs"));
+    assert_eq!(
+        eval(r#"git.changed("**/*.rs", untracked: true)"#),
+        json!(["-no-option.rs", "lib.rs", "new name.rs"])
+    );
+    assert_eq!(eval("git.diff(staged: true).paths"), json!(["new name.rs"]));
+    assert_eq!(eval("git.diff().paths"), json!(["lib.rs"]));
+}
+
+#[test]
+fn grouping_precedes_preview_and_does_not_affect_saved_data() {
+    let ws = Workspace::new();
+    let out = Workspace::new();
+    let rows:Vec<_>=(1..=90).map(|line|json!({"line":line,"message":"shared message across all these diagnostics","path":"src/main.rs"})).collect();
+    ws.write("input.json", serde_json::to_vec(&rows).unwrap());
+    let src = r#"let data = repo.json("input.json")
+out.writeJson("original.json", data)
+return data"#;
+    let value = invoke(
+        &[
+            "run",
+            "-",
+            "--root",
+            ws.path(),
+            "--write-root",
+            out.path(),
+            "--compact",
+        ],
+        src,
+        true,
+    );
+    assert_eq!(value["groups"][0]["rows"].as_array().unwrap().len(), 90);
+    let saved: Value =
+        serde_json::from_slice(&fs::read(out.0.join("original.json")).unwrap()).unwrap();
+    assert_eq!(saved, json!(rows));
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_memory_uses_fixed_arguments_and_rejects_wrong_types() {
+    let ws = Workspace::new();
+    let client = fixture(
+        &ws,
+        r#"case "$*" in
+    *"lab jialat eval 'os.memory()' --os") /bin/cat "$0.response";;
+    *) exit 1;;
+esac"#,
+    );
+    let args = [
+        "eval",
+        "remote.memory().availableBytes",
+        "--ssh-client",
+        &client,
+        "--ssh-host",
+        "lab",
+    ];
+    ws.write(
+        "client.response",
+        r#"{"totalBytes":32,"usedBytes":17,"availableBytes":15}"#,
+    );
+    assert_eq!(run(&args), 15);
+    ws.write(
+        "client.response",
+        r#"{"totalBytes":32,"usedBytes":17,"availableBytes":"15"}"#,
+    );
+    assert_eq!(invoke(&args, "", false)["phase"], "execute");
+}

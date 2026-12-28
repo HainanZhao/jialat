@@ -1,0 +1,4 @@
+type Diagnostic = { path: string, line: int, column: int, code: string, message: string, severity: string }
+
+let rows = repo.json<Diagnostic[]>("diagnostics.json")
+return [row for row in rows if row.severity == "error"]

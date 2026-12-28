@@ -2,7 +2,29 @@
 
 **Just-In-Time Agent Language and Toolkit**
 
-JIALAT is a language for AI agents that work with code, files and numerical data. One executable provides typed scripts, workspace search, system checks and a Cranelift JIT for numeric loops. The host grants access to each directory and external tool.
+JIALAT is a scripting language for AI agents. It combines a native workspace toolkit, typed data and JIT-compiled numerical loops in one executable.
+
+## What problem are we solving?
+
+A build fails. The agent needs the files and lines to fix. Getting there can involve finding the right shell, checking which tools are installed, parsing a log and sending the same error message back to the model dozens of times.
+
+In our [diagnostics example](bench/output/diagnose.jia), 20 errors took **883 output tokens** as JSON objects. JIALAT returned the same 20 errors in **264 tokens** with `--compact`. Every file, line, column, error code, severity and message survived.
+
+## Why build it this way?
+
+- **Discover what works.** `jialat tools repo` lists the installed file operations. Search, regex, file reads and JSON processing run without a shell or ripgrep.
+- **Keep intermediate data local.** A script can filter 100,000 test results, write a retry list and return two counts. When the agent needs every row, `--compact` groups repeated fields automatically.
+- **Check permissions before execution.** `jialat inspect` shows the methods a script can call. The host selects the directories, programs and remote destinations.
+- **Compile numeric work on demand.** Cranelift compiles eligible float64 loops over typed data. The task interpreter handles orchestration.
+
+## What are the alternatives?
+
+| Choose | When it fits |
+| --- | --- |
+| Shell, ripgrep and jq | The tools are installed and a short pipeline answers the question. |
+| Python or TypeScript | The project already has a runtime, domain libraries or a reusable reporting helper. Both can emit the same grouped JSON as JIALAT. |
+| An MCP server | A remote service owns the data or action and the agent needs a shared interface. |
+| JIALAT | An agent needs to inspect files, compute a result and return compact evidence across workspaces with different tool installations. |
 
 ## Quick start
 
@@ -17,7 +39,7 @@ cargo build --release --locked
 
 The last command returns `55.0`, the total milliseconds over budget. On Windows use `target\release\jialat.exe`. See the [runtime guide](runtime.md) for PowerShell examples and platform limits.
 
-## Example
+## Select failed tests for retry
 
 This script writes a retry list for failed tests and returns a summary. The caller grants separate input and output directories.
 
@@ -32,15 +54,30 @@ return { tests: tests.count(), rerun: names.count() }
 
 ## Benchmarks
 
+### Output tokens
+
+Two sets of 20 diagnostics, with every field checked after decoding. Counts use `o200k_base`.
+
+| Output format | Repeated errors | Varied errors |
+| --- | ---: | ---: |
+| Minified JSON objects in all three languages | 883 | 883 |
+| JSON with column names once | 680 | 675 |
+| JIALAT `--compact` | **264** | **648** |
+| Python or TypeScript with a custom grouping helper | **264** | **648** |
+
+For repeated errors, the full task including source, command and grouped output cost **333 tokens in JIALAT**, 464 in Python and 509 in TypeScript. The custom helpers count toward source once. Reusing them removes that cost. [Run the output comparison](bench/output).
+
+### Execution time and source tokens
+
 Median milliseconds across 11 fresh launches after warm-up, including startup and I/O. CPython 3.11.18 and Node 22.18.0. Source tokens use `o200k_base`. [Reproduce the benchmarks](bench/tasks/README.md).
 
 | Workflow | JIALAT ms | Python ms | TypeScript ms | Source tokens (JIA / Py / TS) |
 | --- | ---: | ---: | ---: | ---: |
-| Audit this project's Rust source against 8 rules | **24.79** | 58.54 | 167.75 | **92** / 104 / 147 |
-| Check 1,200 JS bundles and write a size report | **27.71** | 80.72 | 198.59 | **102** / 142 / 163 |
-| Select retries from 2,000 test results | **11.93** | 54.50 | 158.52 | **88** / 106 / 132 |
-| Select retries from 100,000 test results | **91.21** | 190.96 | 251.87 | **88** / 106 / 132 |
-| Check 20 services against latency budgets | **40.87** | 158.41 | 225.63 | **137** / 139 / 167 |
+| Audit this project's Rust source against 8 rules | **18.68** | 38.78 | 115.37 | **92** / 104 / 147 |
+| Check 1,200 JS bundles and write a size report | **22.84** | 58.44 | 145.69 | **102** / 142 / 163 |
+| Select retries from 2,000 test results | **11.82** | 38.73 | 117.25 | **88** / 106 / 132 |
+| Select retries from 100,000 test results | **74.70** | 140.04 | 187.55 | **88** / 106 / 132 |
+| Check 20 services against latency budgets | **31.41** | 107.37 | 153.08 | **137** / 139 / 167 |
 
 | Token cost | JIALAT | Python | TypeScript |
 | --- | ---: | ---: | ---: |
@@ -53,17 +90,17 @@ Median milliseconds across 11 fresh launches after warm-up, including startup an
 
 | Task | JIALAT ms | Python ms | TypeScript ms | Source tokens (JIA / Py / TS) |
 | --- | ---: | ---: | ---: | ---: |
-| Check for over 1 GiB available | **9.58** | 47.08 | 136.13 | **12** / 18 / 37 |
-| Count files ≥ 4 KiB | **15.64** | 59.58 | 161.85 | **16** / 29 / 42 |
-| Count literal matches in 512 files | **62.26** | 96.04 | 192.75 | **15** / 28 / 61 |
-| Sum squares of 1M JSON numbers | **60.19** | 254.61 | 311.13 | **18** / 29 / 54 |
-| Count values over 100 in the same file | **64.45** | 275.55 | 319.90 | **23** / 30 / 57 |
+| Check for over 1 GiB available | **10.58** | 37.90 | 115.57 | **12** / 18 / 37 |
+| Count files ≥ 4 KiB | **14.74** | 46.94 | 132.40 | **16** / 29 / 42 |
+| Count literal matches in 512 files | **51.92** | 74.00 | 156.24 | **15** / 28 / 61 |
+| Sum squares of 1M JSON numbers | **51.98** | 203.07 | 261.16 | **18** / 29 / 54 |
+| Count values over 100 in the same file | **55.73** | 219.44 | 268.56 | **23** / 30 / 57 |
 
 </details>
 
 ## Documentation
 
-- [Runtime and CLI](runtime.md) · [Examples](examples) · [Implementation roadmap](ROADMAP.md)
+- [Toolkit in use](runtime.md#agent-toolkit) · [Runtime and CLI](runtime.md) · [Examples](examples) · [Implementation roadmap](ROADMAP.md)
 - [Language proposal](language.md) · [Toolkit catalog](toolkit.md) · [Module and MCP design](modules.md)
 
 JIALAT 0.2 is experimental. Run trusted scripts only. Native verification on Linux and Windows is still pending.

@@ -86,7 +86,15 @@ pub fn check_alias(alias: &str) -> Result<()> {
     );
     Ok(())
 }
-pub fn remote_info(client: &str, alias: &str) -> Result<Value> {
+pub fn remote(client: &str, alias: &str, method: &str) -> Result<Value> {
+    let op = match method {
+        "info" => "info",
+        "disk" => "eval 'os.disk()' --os",
+        "memory" => "eval 'os.memory()' --os",
+        "uptime" => "eval 'os.uptime()' --os",
+        "cpuTemperature" => "eval 'os.cpuTemperature()' --os",
+        _ => anyhow::bail!("unknown remote method"),
+    };
     let bytes = adapter(
         client,
         &[
@@ -99,7 +107,7 @@ pub fn remote_info(client: &str, alias: &str) -> Result<Value> {
             "--",
             alias,
             "jialat",
-            "info",
+            op,
         ],
         None,
         4096,

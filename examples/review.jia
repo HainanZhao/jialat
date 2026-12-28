@@ -1,0 +1,5 @@
+let branch = git.branch()
+let changes = git.status()
+let untracked = [file.path for file in changes if file.untracked]
+let staged = [file.path for file in changes if not file.untracked and file.index != ""]
+return { branch, staged, untracked, changed: git.changed("**/*.rs") }

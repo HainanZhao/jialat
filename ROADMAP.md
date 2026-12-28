@@ -26,10 +26,10 @@ Build a complete path from typed data through local computation to an explicitly
 
 - [x] 0.2 provides local system info, volume capacity and CPU temperature with explicit availability. The host selects the volume and optional sensor file.
 - [x] 0.2 separates cron previews from installation. Require a host-approved program and schedule, refuse unreadable existing tables and test idempotence on a fake crontab.
-- [x] 0.2 supports SSH.info via a host-provided client and alias. Validate the returned record and test with an isolated transport fixture.
+- [x] 0.2 supports SSH system, disk, memory, uptime and temperature queries via a host-provided client and alias. Validate the returned record and test with an isolated transport fixture.
 - [ ] Test Linux sensors and disk capacity on hardware. Add native Mac and Windows providers where available. Measure compatibility with quotas, removable volumes and missing sensors.
 - [ ] Add scheduling backends for launchd and Windows Task Scheduler. Design owned job IDs, conditional updates and removal. Exercise first-use, conflicting changes, timezone changes and failures on disposable hosts.
-- [ ] Extend the process supervisor in 0.5 to manage child trees, timeouts and cancellation. Test against a disposable SSH server, then add typed remote disk checks and scoped file transfers. Keep credential selection, network policy and host verification in the host.
+- [ ] Extend the process supervisor in 0.5 to manage child trees, timeouts and cancellation. Test against a disposable SSH server, then add scoped file transfers. Keep credential selection, network policy and host verification in the host.
 
 ## 0.3 · Reusable typed code
 
@@ -41,7 +41,7 @@ Extend type checking to nested collections, bytes, maps, generics, callbacks and
 
 ## 0.5 · Portable toolkit
 
-Expand workspace discovery, instructions, ranged text, JSON paths, regex, Git status and diffs. Add typed tool and project adapters with argument policies, timeout, cancellation, child cleanup and output retention. Empty target arrays must skip work. Run changed.jia on paths with spaces, Unicode and leading dashes. External tools remain explicit dependencies.
+The 0.2 toolkit includes workspace discovery, instructions, ranged text, JSON key lookup, regex, read-only Git operations, fixed program execution and grouped JSON output. Add project adapters with argument policies, cancellation, child tree cleanup and output retention. Empty target arrays must skip work. Run changed.jia on paths with spaces, Unicode and leading dashes. External tools remain explicit dependencies.
 
 ## 0.6 · Editing and recovery
 

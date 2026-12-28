@@ -1,0 +1,182 @@
+use crate::{process, toolkit};
+use anyhow::{ensure, Context, Result};
+use serde_json::{json, Value};
+use std::{path::Path, process::Command};
+
+#[derive(Default)]
+pub struct Git {
+    pub client: String,
+    pub root: String,
+}
+impl Git {
+    fn run(&self, args: &[&str]) -> Result<String> {
+        let mut cmd = Command::new(&self.client);
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("GIT_")
+            {
+                cmd.env_remove(key);
+            }
+        }
+        cmd.current_dir(&self.root)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .args([
+                "--no-pager",
+                "--no-optional-locks",
+                "--literal-pathspecs",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "color.ui=false",
+            ])
+            .args(args);
+        let output = process::capture(&mut cmd, 15000, 4 * 1024 * 1024)?;
+        ensure!(!output.timeout, "Git timed out");
+        ensure!(output.complete, "Git output exceeds 4 MiB");
+        ensure!(
+            output.code == 0,
+            "Git failed with exit code {}",
+            output.code
+        );
+        Ok(String::from_utf8(output.stdout)?)
+    }
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            Path::new(&self.root).join(".git").exists()
+                && self.run(&["rev-parse", "--show-prefix"])?.trim().is_empty(),
+            "expected the Git worktree root"
+        );
+        Ok(())
+    }
+    pub fn status(&self) -> Result<Value> {
+        parse(&self.run(&[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=all",
+        ])?)
+    }
+    pub fn branch(&self) -> Result<Value> {
+        let name = self.run(&["branch", "--show-current"])?;
+        Ok(json!(name.trim_end()))
+    }
+    pub fn log(&self, n: i64) -> Result<Value> {
+        ensure!((1..=100).contains(&n), "expected 1 to 100 commits");
+        let raw = self.run(&[
+            "log",
+            "--no-show-signature",
+            "-z",
+            "--format=%H%x00%s",
+            "-n",
+            &n.to_string(),
+        ])?;
+        let mut fields = raw.split_terminator('\0');
+        let mut rows = vec![];
+        while let Some(id) = fields.next() {
+            rows.push(json!({"id":id,"subject":fields.next().context("invalid git log")?}));
+        }
+        Ok(Value::Array(rows))
+    }
+    pub fn changed(&self, pattern: &str, untracked: bool) -> Result<Value> {
+        let matcher = toolkit::glob(pattern)?;
+        let mut paths = vec![];
+        // Distinguish an unborn branch from a failed Git command.
+        let state = self.run(&[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "--untracked-files=no",
+            "--ignore-submodules=all",
+        ])?;
+        let head = state
+            .lines()
+            .find_map(|s| s.strip_prefix("# branch.oid "))
+            .context("missing Git branch status")?
+            != "(initial)";
+        if head {
+            paths.extend(
+                self.run(&[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--ignore-submodules=all",
+                    "--name-only",
+                    "-z",
+                    "--diff-filter=ACMRTUXB",
+                    "HEAD",
+                    "--",
+                ])?
+                .split_terminator('\0')
+                .map(str::to_owned),
+            );
+        } else {
+            let status = self.status()?;
+            for row in status.as_array().unwrap() {
+                if row["untracked"] == false && row["worktree"] != "D" && row["index"] != "D" {
+                    paths.push(row["path"].as_str().unwrap().to_owned());
+                }
+            }
+        }
+        if untracked {
+            paths.extend(
+                self.run(&["ls-files", "--others", "--exclude-standard", "-z", "--"])?
+                    .split_terminator('\0')
+                    .map(str::to_owned),
+            );
+        }
+        paths.retain(|p| matcher.is_match(p));
+        paths.sort();
+        paths.dedup();
+        Ok(json!(paths))
+    }
+    pub fn diff(&self, path: &str, staged: bool) -> Result<Value> {
+        ensure!(
+            path == "."
+                || (!path.contains(['\\', ':', '\0'])
+                    && !path.split('/').any(|s| matches!(s, "" | "." | ".."))),
+            "invalid relative Git path"
+        );
+        let mut args = vec![
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--ignore-submodules=all",
+        ];
+        if staged {
+            args.push("--cached");
+        }
+        let mut names = args.clone();
+        names.extend(["--name-only", "-z", "--", path]);
+        let paths = self.run(&names)?;
+        args.extend(["--", path]);
+        Ok(
+            json!({"paths":paths.split_terminator('\0').collect::<Vec<_>>(),"text":self.run(&args)?}),
+        )
+    }
+}
+fn parse(raw: &str) -> Result<Value> {
+    let mut fields = raw.split_terminator('\0');
+    let mut rows = vec![];
+    while let Some(row) = fields.next() {
+        let status = row.get(..2).context("invalid Git status")?;
+        ensure!(
+            status.is_ascii() && row.as_bytes().get(2) == Some(&b' '),
+            "invalid Git status"
+        );
+        let original = if status.contains(['R', 'C']) {
+            fields.next().context("missing rename source")?
+        } else {
+            ""
+        };
+        rows.push(
+            json!({"path":&row[3..],"original":original,"index":status[..1].trim(),
+            "worktree":status[1..].trim(),"untracked":status=="??"}),
+        );
+    }
+    Ok(Value::Array(rows))
+}
