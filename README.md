@@ -126,15 +126,15 @@ For repeated errors, the full task including source, command and grouped output 
 
 ### Execution time and source tokens
 
-Median milliseconds across 11 fresh launches after warm-up, including startup and I/O. CPython 3.11.18 and Node 22.18.0. Source tokens use `o200k_base`. [Reproduce the benchmarks](bench/tasks/README.md).
+Median milliseconds across 11 fresh launches after warm-up, including startup and I/O. JIALAT privacy checks are enabled. CPython 3.11.18 and Node 22.18.0. Source tokens use `o200k_base`. [Reproduce the benchmarks](bench/tasks/README.md).
 
 | Workflow | JIALAT ms | Python ms | TypeScript ms | Source tokens (JIALAT / Py / TS) |
 | --- | ---: | ---: | ---: | ---: |
-| Audit this project's Rust source against 8 rules | **18.68** | 38.78 | 115.37 | **92** / 104 / 147 |
-| Check 1,200 JS bundles and write a size report | **22.84** | 58.44 | 145.69 | **102** / 142 / 163 |
-| Select retries from 2,000 test results | **11.82** | 38.73 | 117.25 | **88** / 106 / 132 |
-| Select retries from 100,000 test results | **74.70** | 140.04 | 187.55 | **88** / 106 / 132 |
-| Check 20 services against latency budgets | **31.41** | 107.37 | 153.08 | **137** / 139 / 167 |
+| Audit this project's Rust source against 8 rules | **30.47** | 41.77 | 119.03 | **92** / 104 / 147 |
+| Check 1,200 JS bundles and write a size report | **25.47** | 57.98 | 139.98 | **102** / 142 / 163 |
+| Select retries from 2,000 test results | **15.69** | 37.37 | 117.17 | **88** / 106 / 132 |
+| Select retries from 100,000 test results | **112.71** | 133.58 | 176.92 | **88** / 106 / 132 |
+| Check 20 services against latency budgets | **42.98** | 103.81 | 160.99 | **137** / 139 / 167 |
 
 | Token cost | JIALAT | Python | TypeScript |
 | --- | ---: | ---: | ---: |
@@ -147,11 +147,11 @@ Median milliseconds across 11 fresh launches after warm-up, including startup an
 
 | Task | JIALAT ms | Python ms | TypeScript ms | Source tokens (JIALAT / Py / TS) |
 | --- | ---: | ---: | ---: | ---: |
-| Check for over 1 GiB available | **10.58** | 37.90 | 115.57 | **12** / 18 / 37 |
-| Count files ≥ 4 KiB | **14.74** | 46.94 | 132.40 | **16** / 29 / 42 |
-| Count literal matches in 512 files | **51.92** | 74.00 | 156.24 | **15** / 28 / 61 |
-| Sum squares of 1M JSON numbers | **51.98** | 203.07 | 261.16 | **18** / 29 / 54 |
-| Count values over 100 in the same file | **55.73** | 219.44 | 268.56 | **23** / 30 / 57 |
+| Check for over 1 GiB available | **12.35** | 36.61 | 109.42 | **12** / 18 / 37 |
+| Count files ≥ 4 KiB | **16.34** | 44.59 | 122.92 | **16** / 29 / 42 |
+| Count literal matches in 512 files | **42.11** | 67.72 | 146.22 | **15** / 28 / 61 |
+| Sum squares of 1M JSON numbers | **70.56** | 195.57 | 246.38 | **18** / 29 / 54 |
+| Count values over 100 in the same file | **72.94** | 208.75 | 251.61 | **23** / 30 / 57 |
 
 </details>
 
