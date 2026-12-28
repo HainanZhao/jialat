@@ -10,7 +10,7 @@ use std::process::Command;
 pub struct Project {
     program: String,
     args: Vec<String>,
-    cwd: String,
+    cwd: std::path::PathBuf,
     root: Dir,
     targets: Option<GlobMatcher>,
     timeout: u64,
@@ -31,7 +31,7 @@ impl Project {
         Ok(Self {
             program: program.into(),
             args: serde_json::from_str(args)?,
-            cwd: cwd.into(),
+            cwd: std::path::absolute(cwd)?,
             root: Dir::open_ambient_dir(cwd, ambient_authority())?,
             targets: pattern.map(toolkit::glob).transpose()?,
             timeout,
@@ -60,8 +60,6 @@ impl Project {
             let mut length = 0;
             for target in files {
                 let name = target.as_str().context("expected a test path")?;
-                length += name.len() + 3;
-                ensure!(length <= 16384, "test arguments exceed 16 KiB");
                 ensure!(
                     !name.contains(['*', '?', '[', ']', '{', '}'])
                         && !name.chars().any(char::is_control)
@@ -72,7 +70,12 @@ impl Project {
                     toolkit::stat(&self.root, name)?["directory"] == false,
                     "expected test file"
                 );
-                cmd.arg(format!("./{name}"));
+                // Some runners strip a leading "./" before spawning a child.
+                // An absolute argument keeps a leading dash inside the path.
+                let path = self.cwd.join(name);
+                length += path.as_os_str().len() + 1;
+                ensure!(length <= 16384, "test arguments exceed 16 KiB");
+                cmd.arg(path);
             }
         }
 

@@ -172,7 +172,7 @@ jialat examples/changed.jlt --require-permissions --allow git.changed,project.te
   --project-root . --test-files '**/*.test.ts'
 ```
 
-The host chooses a trusted executable, fixed arguments, directory and maximum duration. Adding `--test-files` restricts the runner to existing regular files matching the glob. Each path is a separate argument prefixed with `./`. Choose a runner that accepts literal paths. Missing files, links, traversal and unsupported patterns fail before launch. An empty array returns `skipped` and starts no process. Omitting the targets under a restricted grant fails. Omit the flag for a fixed suite with `project.test()`.
+The host chooses a trusted executable, fixed arguments, directory and maximum duration. Adding `--test-files` restricts the runner to existing regular files matching the glob. Each validated file becomes a separate absolute path argument, including names beginning with a dash. Choose a runner that accepts literal paths. Missing files, links, traversal and unsupported patterns fail before launch. An empty array returns `skipped` and starts no process. Omitting the targets under a restricted grant fails. Omit the flag for a fixed suite with `project.test()`.
 
 The result includes a status, nullable pass and fail counts and optional process metadata. Logs stay local. The adapter recognizes JSON with integer `passed` and `failed` counts or TAP summaries with `# pass` and `# fail`. A timeout takes priority. A nonzero exit or positive failure count means `failed`. A zero exit with no evidence of passing tests means `unknown`. A project grant allows code execution with the host’s privileges. Only grant it for trusted code.
 

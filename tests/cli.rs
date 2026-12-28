@@ -1123,7 +1123,7 @@ echo '{"passed":1,"failed":0}'"#,
     assert_eq!(run(&args)["status"], "passed");
     assert_eq!(
         fs::read_to_string(ws.0.join("ran")).unwrap(),
-        "./new.test.ts\n"
+        format!("{}\n", ws.0.join("new.test.ts").display())
     );
     ws.write(".env", "arbitrary synthetic test data");
     git(&["add", ".env"]);
@@ -1737,7 +1737,7 @@ echo '# fail 0'"#,
     );
     assert_eq!(
         fs::read_to_string(ws.0.join("launched")).unwrap(),
-        "fixed\n./-leading π.test.ts\n"
+        format!("fixed\n{}\n", ws.0.join("-leading π.test.ts").display())
     );
     assert_eq!(
         invoke(&["eval", "project.test()"], "", false)["phase"],
@@ -1875,4 +1875,34 @@ fn schemas_include_only_reachable_types_and_separate_handles_from_inputs() {
             ["children"]["items"]["$ref"],
         "#/$defs/Node"
     );
+}
+
+#[test]
+fn node_runs_a_leading_dash_test_filename_when_available() {
+    let binary = if cfg!(windows) { "node.exe" } else { "node" };
+    let Some(node) = std::env::var_os("NODE").map(PathBuf::from).or_else(|| {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|folder| folder.join(binary))
+            .find(|file| file.is_absolute() && file.is_file())
+    }) else {
+        return;
+    };
+    let ws = Workspace::new();
+    ws.write(
+        "-example test.test.cjs",
+        "require('node:test')('sample', () => {})",
+    );
+    let result = run(&[
+        "eval",
+        r#"project.test(targets: ["-example test.test.cjs"])"#,
+        "--test-program",
+        node.to_str().unwrap(),
+        "--project-root",
+        ws.path(),
+        "--test-files",
+        "**/*.test.cjs",
+        "--test-args",
+        r#"["--test","--test-reporter=tap"]"#,
+    ]);
+    assert_eq!(result["status"], "passed", "{result}");
 }
