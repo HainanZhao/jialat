@@ -194,6 +194,31 @@ impl Scan<'_> {
         let mut buf = Vec::new();
         let mut number = 0usize;
         loop {
+            // A literal cannot span lines. Once no snippets are needed,
+            // inspect and count whole groups of complete lines at a time.
+            // Leave partial lines for the bounded reader below.
+            if self.regex.is_none() && (!self.preview || self.out.rows.len() == MAX_ROWS) {
+                let chunk = reader.fill_buf()?;
+                if let Some(end) = chunk.iter().rposition(|b| *b == b'\n') {
+                    let bytes = &chunk[..=end];
+                    if bytes.contains(&0) {
+                        self.out.rows.truncate(first_row);
+                        self.out.binary += 1;
+                        return Ok(());
+                    }
+                    let lines = std::str::from_utf8(bytes)
+                        .with_context(|| format!("invalid UTF-8 after line {number}"))?;
+                    if privacy::text(lines).is_err() {
+                        self.out.rows.truncate(first_row);
+                        self.out.protected += 1;
+                        return Ok(());
+                    }
+                    matches += lines.matches(self.query).count() as u64;
+                    number += bytes.iter().filter(|&&b| b == b'\n').count();
+                    reader.consume(end + 1);
+                    continue;
+                }
+            }
             buf.clear();
             let n = reader
                 .by_ref()

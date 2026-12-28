@@ -1773,3 +1773,21 @@ fn project_requires_positive_evidence_and_timeout_overrides_counts() {
         assert_eq!(result["status"], status);
     }
 }
+
+#[test]
+fn literal_counts_keep_line_boundaries_and_retract_late_sensitive_hits() {
+    let ws = Workspace::new();
+    let data = format!("{}{}{}", "ok\r\n".repeat(16383), "π🙂marker\n", "marker");
+    ws.write("data", data.as_bytes());
+    let count = || {
+        run(&[
+            "eval",
+            r#"repo.search("marker").count()"#,
+            "--root",
+            ws.path(),
+        ])
+    };
+    assert_eq!(count(), 2);
+    ws.write("data", format!("{}\npassword=synthetic\n", data));
+    assert_eq!(count(), 0);
+}
