@@ -51,7 +51,16 @@
 
     function Get-Digest($Path) {
         if (!(Test-RegularFile $Path)) { throw "Expected a regular file at $Path" }
-        return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+        # Get-FileHash is missing when PowerShell 7 starts Windows PowerShell,
+        # because the older shell inherits the newer module path.
+        $sha = [Security.Cryptography.SHA256]::Create()
+        $stream = [IO.File]::OpenRead($Path)
+        try {
+            return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+        } finally {
+            $stream.Dispose()
+            $sha.Dispose()
+        }
     }
 
     function Get-InstalledDigest($VersionDir) {
