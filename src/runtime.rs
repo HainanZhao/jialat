@@ -102,6 +102,9 @@ impl Data {
             let mut rows = s.rows.clone();
             let report = |hits: Value, count: usize| {
                 let mut result = json!({"total":s.total,"truncated":s.total>count as u64,"hits":hits,"binarySkipped":s.binary});
+                if s.redactions > 0 {
+                    result["redactions"] = json!(s.redactions);
+                }
                 if s.protected > 0 {
                     result["sensitiveSkipped"] = json!(s.protected);
                 }
@@ -262,8 +265,11 @@ fn recoverable(code: &'static str, error: anyhow::Error) -> anyhow::Error {
     if error.is::<crate::limits::LaunchLimit>() {
         return error;
     }
-    if error.is::<privacy::Blocked>() || privacy::sensitive(&format!("{error:#}")) {
-        return privacy::Blocked.into();
+    if error.is::<privacy::Blocked>() {
+        return error;
+    }
+    if privacy::sensitive(&format!("{error:#}")) {
+        return privacy::Blocked::new("sensitiveData").into();
     }
     Recoverable {
         code,
@@ -492,9 +498,10 @@ impl<'a> Host<'a> {
             )?,
             ("ReadDir", "read") => {
                 let path = args[0].text();
-                let text = toolkit::read(root(), path).with_context(|| format!("read '{path}'"))?;
-                let mut doc = json!({"path":path});
-                doc["text"] = Value::String(text);
+                let view =
+                    toolkit::document(root(), path).with_context(|| format!("read '{path}'"))?;
+                let mut doc = json!({"path":path,"redactions":view.hidden.len()});
+                doc["text"] = Value::String(view.text);
                 doc
             }
             ("ReadDir", "files") => toolkit::files(
@@ -510,8 +517,10 @@ impl<'a> Host<'a> {
                     args[2].truth(),
                     self.preview,
                 )?;
-                if g.answer_only && (hits.protected != 0 || hits.binary != 0) {
-                    return Err(privacy::Blocked.into());
+                if g.answer_only
+                    && (hits.protected != 0 || hits.binary != 0 || hits.redactions != 0)
+                {
+                    return Err(privacy::Blocked::new("incompleteSearch").into());
                 }
                 return Ok(Data::Hits(Rc::new(hits)));
             }
@@ -714,7 +723,25 @@ impl<'a> Host<'a> {
                 if !matches!(n.as_str(), "text" | "json") {
                     self.charge_call()?;
                 }
-                self.method(n, m, inputs).map_err(|error| {
+                self.method(n, m, inputs).map_err(|mut error| {
+                    if matches!(
+                        m.as_str(),
+                        "read"
+                            | "lines"
+                            | "tail"
+                            | "log"
+                            | "failures"
+                            | "stat"
+                            | "exists"
+                            | "waitText"
+                            | "waitFile"
+                    ) {
+                        if let (Some(Str(path)), Some(blocked)) =
+                            (args.first(), error.downcast_mut::<privacy::Blocked>())
+                        {
+                            blocked.at(path);
+                        }
+                    }
                     recoverable(
                         match (n.as_str(), m.as_str()) {
                             ("json", "at") => "DecodeError",
@@ -789,9 +816,9 @@ impl<'a> Host<'a> {
                 }
                 let count = if let Data::Hits(h) = value {
                     ensure!(
-                        h.protected == 0 && h.binary == 0,
-                        "incomplete search (sensitiveSkipped={}, binarySkipped={}). Return the search result directly for partial matches",
-                        h.protected, h.binary
+                        h.protected == 0 && h.binary == 0 && h.redactions == 0,
+                        "incomplete search (sensitiveSkipped={}, binarySkipped={}, redactions={}). Return the search result directly for partial matches",
+                        h.protected, h.binary, h.redactions
                     );
                     i64::try_from(h.total)?
                 } else {

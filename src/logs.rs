@@ -92,7 +92,8 @@ pub fn page(
         "log changed during read"
     );
     ensure!(!text.contains('\0'), "binary log rejected");
-    privacy::text(&text)?;
+    let view = privacy::screen(path, text)?;
+    let text = view.text;
     let mut offset = resume(&file, op, path, &text, after)?;
     let mut number = text[..offset].bytes().filter(|&b| b == b'\n').count();
     let available = if finished || offset == text.len() {
@@ -121,7 +122,7 @@ pub fn page(
         offset += line.len();
     }
     Ok(
-        json!({"lines":lines, "next":cursor(&file,op,path,&text[..offset]),
+        json!({"lines":lines, "redactions":view.hidden.len(), "next":cursor(&file,op,path,&text[..offset]),
         "more":offset < available, "pending":available < text.len()}),
     )
 }

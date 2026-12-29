@@ -31,13 +31,13 @@ fn describe(ty: &Ty, pending: &mut BTreeSet<String>) -> Value {
             object(props, fields.keys().cloned().collect())
         }
         Ty::Document => object(
-            json!({"path":{"type":"string"},"text":{"type":"string"}}),
-            vec!["path".into(), "text".into()],
+            json!({"path":{"type":"string"},"text":{"type":"string"},"redactions":{"type":"integer"}}),
+            vec!["path".into(), "text".into(), "redactions".into()],
         ),
         Ty::Hits => json!({"type":"object","required":["total","truncated","hits","binarySkipped"],
             "properties":{"total":{"type":"integer"},"truncated":{"type":"boolean"},
             "hits":{"type":"array","items":{"type":"object"}},"binarySkipped":{"type":"integer"},
-            "sensitiveSkipped":{"type":"integer"}},"additionalProperties":false}),
+            "sensitiveSkipped":{"type":"integer"},"redactions":{"type":"integer"}},"additionalProperties":false}),
     }
 }
 

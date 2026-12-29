@@ -188,8 +188,26 @@ impl Git {
             crate::privacy::path(name)?;
             paths.push(name);
         }
+        // Hunk context alone may omit a private key header. Request enough
+        // context to cover the entire bounded capture. Refuse larger diffs.
+        args.push("--full-index");
+        let mut full = args.clone();
+        full.extend(["--unified=4194304", "--", path]);
+        let context = self.run(&full)?;
+        crate::privacy::text(&context)?;
         args.extend(["--", path]);
-        Ok(json!({"paths":paths,"text":self.run(&args)?}))
+        let patch = self.run(&args)?;
+        // Headers and full before/after object IDs must describe the same
+        // content, even when diffing a mutable checkout or index.
+        fn identities(diff: &str) -> impl Iterator<Item = &str> {
+            diff.lines()
+                .filter(|s| s.starts_with("diff --git ") || s.starts_with("index "))
+        }
+        ensure!(
+            identities(&context).eq(identities(&patch)),
+            "Git diff changed while screening"
+        );
+        Ok(json!({"paths":paths,"text":patch}))
     }
 }
 fn parse(raw: &str) -> Result<Value> {

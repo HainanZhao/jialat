@@ -186,3 +186,13 @@ fn exact_replacement_counts_overlapping_unicode_matches() {
     assert!(position("abc", "a", "a").is_err());
     assert_eq!(position("πabc", "ab", "z").unwrap(), 2);
 }
+
+#[test]
+fn never_remove_the_label_that_protects_a_hidden_literal() {
+    let source = "let password = \"Planted_Canary_73\";\nlet visible = 1;";
+    for old in ["password", "visible", "Planted_Canary_73", "absent"] {
+        assert!(position(source, old, "caption")
+            .unwrap_err()
+            .is::<privacy::Blocked>());
+    }
+}

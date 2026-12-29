@@ -4,10 +4,7 @@ use cap_std::fs::Dir;
 use globset::{GlobBuilder, GlobMatcher};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde_json::{json, Value};
-use std::{
-    io::{BufRead, BufReader, Read},
-    path::Path,
-};
+use std::{io::Read, path::Path};
 
 const MAX_FILE: u64 = 128 * 1024 * 1024;
 const MAX_ROWS: usize = 20;
@@ -63,12 +60,11 @@ pub fn log_file(root: &Dir, path: &str) -> Result<cap_std::fs::File> {
     );
     Ok(dir.open(file)?)
 }
-pub fn read(root: &Dir, path: &str) -> Result<String> {
+pub fn document(root: &Dir, path: &str) -> Result<privacy::View> {
     let parts = checked_parts(path)?;
     let (file, parent) = parts.split_last().unwrap();
-    let text = String::from_utf8(load(&directory(root, parent)?, file, MAX_FILE)?)?;
-    privacy::text(&text)?;
-    Ok(text)
+    let raw = String::from_utf8(load(&directory(root, parent)?, file, MAX_FILE)?)?;
+    privacy::screen(path, raw)
 }
 
 #[derive(Default)]
@@ -76,6 +72,7 @@ pub struct Search {
     pub total: u64,
     pub rows: Vec<Value>,
     pub binary: u64,
+    pub redactions: usize,
     pub protected: u64,
 }
 pub fn search(
@@ -195,98 +192,75 @@ impl Scan<'_> {
         Ok(())
     }
 
-    // Stream one line at a time. A NUL anywhere excludes the entire file,
-    // including earlier matches already seen in the same scan.
+    // Screen the entire snapshot before matching. In particular, a private
+    // key header or a multiline assignment can be outside the requested line.
     fn scan(&mut self, dir: &Dir, name: &str, path: &str) -> Result<()> {
-        const MAX_LINE: u64 = 8 * 1024 * 1024;
-        let first_row = self.out.rows.len();
-        let mut matches = 0;
-        let mut reader = BufReader::with_capacity(64 * 1024, dir.open(name)?);
-        let mut buf = Vec::new();
-        let mut number = 0usize;
-        loop {
-            // A literal cannot span lines. Once no snippets are needed,
-            // inspect and count whole groups of complete lines at a time.
-            // Leave partial lines for the bounded reader below.
-            if self.regex.is_none() && (!self.preview || self.out.rows.len() == MAX_ROWS) {
-                let chunk = reader.fill_buf()?;
-                if let Some(end) = chunk.iter().rposition(|b| *b == b'\n') {
-                    let bytes = &chunk[..=end];
-                    if bytes.contains(&0) {
-                        self.out.rows.truncate(first_row);
-                        self.out.binary += 1;
-                        return Ok(());
-                    }
-                    let lines = std::str::from_utf8(bytes)
-                        .with_context(|| format!("invalid UTF-8 after line {number}"))?;
-                    if privacy::text(lines).is_err() {
-                        self.out.rows.truncate(first_row);
-                        self.out.protected += 1;
-                        return Ok(());
-                    }
-                    matches += lines.matches(self.query).count() as u64;
-                    number += bytes.iter().filter(|&&b| b == b'\n').count();
-                    reader.consume(end + 1);
-                    continue;
-                }
-            }
-            buf.clear();
-            let n = reader
-                .by_ref()
-                .take(MAX_LINE + 1)
-                .read_until(b'\n', &mut buf)?;
-            if n == 0 {
-                break;
-            }
-            if buf.contains(&0) {
-                self.out.rows.truncate(first_row);
-                self.out.binary += 1;
-                return Ok(());
-            }
-            number += 1;
-            ensure!(n as u64 <= MAX_LINE, "line {number} exceeds 8 MiB");
-            let text = std::str::from_utf8(&buf)
-                .with_context(|| format!("invalid UTF-8 on line {number}"))?;
-            let line = text.trim_end_matches(['\n', '\r']);
-            if privacy::text(line).is_err() {
-                self.out.rows.truncate(first_row);
+        let data = load(dir, name, MAX_FILE)?;
+        if data.contains(&0) {
+            self.out.binary += 1;
+            return Ok(());
+        }
+        let view = match privacy::screen(path, String::from_utf8(data).context("invalid UTF-8")?) {
+            Ok(view) => view,
+            Err(error) if error.is::<privacy::Blocked>() => {
                 self.out.protected += 1;
                 return Ok(());
             }
-            if !self.preview || self.out.rows.len() == MAX_ROWS {
-                matches += self.regex.as_ref().map_or_else(
-                    || line.matches(self.query).count(),
-                    |re| re.find_iter(line).count(),
-                ) as u64;
-                continue;
+            Err(error) => return Err(error),
+        };
+        self.out.redactions += view.hidden.len();
+        if !self.preview && self.regex.is_none() && view.hidden.is_empty() {
+            self.out.total += view.text.matches(self.query).count() as u64;
+            return Ok(());
+        }
+        let mut barriers = view.hidden.iter().peekable();
+        let mut start = 0;
+        for (index, raw) in view.text.split_inclusive('\n').enumerate() {
+            ensure!(raw.len() <= 8 * 1024 * 1024, "line exceeds 8 MiB");
+            let line = raw.trim_end_matches(['\n', '\r']);
+            let mut left = 0;
+            while let Some(span) = barriers.next_if(|s| s.start < start + raw.len()) {
+                self.segment(path, index + 1, line, left, span.start - start);
+                left = span.end - start;
             }
-            let offsets: Box<dyn Iterator<Item = usize> + '_> = match &self.regex {
-                Some(re) => Box::new(re.find_iter(line).map(|m| m.start())),
-                None => Box::new(line.match_indices(self.query).map(|(i, _)| i)),
-            };
-            for offset in offsets {
-                matches += 1;
-                if self.out.rows.len() == MAX_ROWS {
-                    continue;
-                }
-                let col = line[..offset].chars().count() + 1;
-                let skip = col.saturating_sub(61);
-                let mut chars = line.chars().skip(skip);
-                let mut snippet = String::new();
-                if skip > 0 {
-                    snippet.push('…');
-                }
-                snippet.extend(chars.by_ref().take(180));
-                if chars.next().is_some() {
-                    snippet.push('…');
-                }
-                self.out
-                    .rows
-                    .push(json!({"path":path,"line":number,"column":col,"snippet":snippet}));
+            self.segment(path, index + 1, line, left, line.len());
+            start += raw.len();
+        }
+        Ok(())
+    }
+
+    // Match separate visible runs. The display marker is never searchable.
+    fn segment(&mut self, path: &str, number: usize, line: &str, left: usize, right: usize) {
+        let visible = &line[left..right];
+        let mut record = |offset: usize| {
+            self.out.total += 1;
+            if !self.preview || self.out.rows.len() == MAX_ROWS {
+                return;
+            }
+            let col = line[..left + offset].chars().count() + 1;
+            let skip = col.saturating_sub(61);
+            let mut chars = line.chars().skip(skip);
+            let mut snippet = String::new();
+            if skip > 0 {
+                snippet.push('…');
+            }
+            snippet.extend(chars.by_ref().take(180));
+            if chars.next().is_some() {
+                snippet.push('…');
+            }
+            self.out
+                .rows
+                .push(json!({"path":path,"line":number,"column":col,"snippet":snippet}));
+        };
+        if let Some(re) = &self.regex {
+            for hit in re.find_iter(visible) {
+                record(hit.start());
+            }
+        } else {
+            for (offset, _) in visible.match_indices(self.query) {
+                record(offset);
             }
         }
-        self.out.total += matches;
-        Ok(())
     }
 }
 
@@ -544,7 +518,7 @@ pub fn projects(root: &Dir, under: &str) -> Result<Value> {
         let adapter = match path.rsplit('/').next().unwrap() {
             "Cargo.toml" => "cargo",
             "package.json" => {
-                let pkg: Value = crate::json::parse(read(root, path)?.as_bytes())
+                let pkg: Value = crate::json::parse(document(root, path)?.text.as_bytes())
                     .with_context(|| format!("invalid {path}"))?;
                 if let Some(scripts) = pkg.get("scripts").and_then(Value::as_object) {
                     actions.extend(
@@ -576,48 +550,22 @@ pub fn excerpt(root: &Dir, path: &str, first: i64, last: Option<i64>) -> Result<
         first > 0 && last.is_none_or(|end| end >= first),
         "expected positive line bounds in order"
     );
-    let parts = checked_parts(path)?;
-    let (file, parent) = parts.split_last().unwrap();
-    let dir = directory(root, parent)?;
-    let meta = dir.symlink_metadata(file)?;
-    ensure!(
-        meta.is_file() && !meta.is_symlink(),
-        "expected a regular file"
-    );
-    let mut reader = BufReader::new(dir.open(file)?);
+    let view = document(root, path)?;
     let mut lines = VecDeque::new();
     let mut number = 0i64;
-    let mut bytes = 0usize;
-    // Read through the end before releasing any range. A credential label
-    // or private key marker may be outside the lines requested by the script.
-    ensure!(meta.len() <= MAX_FILE, "excerpt exceeds 128 MiB");
-    let mut scanned = 0u64;
-    loop {
-        let mut line = String::new();
-        let size = reader
-            .by_ref()
-            .take(8 * 1024 * 1024 + 1)
-            .read_line(&mut line)?;
-        if size == 0 {
-            break;
-        }
-        ensure!(size <= 8 * 1024 * 1024, "line exceeds 8 MiB");
-        scanned += size as u64;
-        ensure!(scanned <= MAX_FILE, "excerpt exceeds 128 MiB");
-        privacy::text(&line)?;
+    for line in view.text.split_inclusive('\n') {
+        ensure!(line.len() <= 8 * 1024 * 1024, "line exceeds 8 MiB");
         if last.is_some_and(|end| number >= end) {
-            continue;
+            break;
         }
         number += 1;
         if last.is_some() && number < first {
             continue;
         }
-        bytes += size;
         lines.push_back(line);
         if last.is_none() && lines.len() as i64 > first {
-            bytes -= lines.pop_front().unwrap().len();
+            lines.pop_front();
         }
-        ensure!(bytes <= MAX_FILE as usize, "excerpt exceeds 128 MiB");
     }
     let start = if last.is_some() {
         first
@@ -625,5 +573,5 @@ pub fn excerpt(root: &Dir, path: &str, first: i64, last: Option<i64>) -> Result<
         number + 1 - lines.len() as i64
     };
     let text: String = lines.into_iter().collect();
-    Ok(json!({"path":path,"first":start,"text":text}))
+    Ok(json!({"path":path,"first":start,"text":text,"redactions":view.hidden.len()}))
 }

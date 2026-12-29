@@ -1,12 +1,49 @@
-// Deny protected inputs before projection. Never include the matching text,
-// path, key or captured child output in a privacy diagnostic.
+// Never carry matched text, offsets or provider content into diagnostics.
+mod source;
 use anyhow::Result;
 use regex::Regex;
 use serde_json::Value;
-use std::{fmt, sync::LazyLock};
+pub use source::{screen, View};
+use std::{
+    fmt,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        LazyLock,
+    },
+};
 
+// One host policy per CLI process, including its I/O workers.
+static STRICT: AtomicBool = AtomicBool::new(false);
+pub fn strict_mode() {
+    STRICT.store(true, Ordering::Relaxed);
+}
+fn strict() -> bool {
+    STRICT.load(Ordering::Relaxed)
+}
 #[derive(Debug)]
-pub struct Blocked;
+pub struct Blocked {
+    pub category: &'static str,
+    pub path: Option<String>,
+}
+impl Blocked {
+    pub fn new(category: &'static str) -> Self {
+        Self {
+            category,
+            path: None,
+        }
+    }
+    pub fn at(&mut self, path: &str) {
+        if path.len() <= 512
+            && !path.chars().any(char::is_control)
+            && !path.starts_with('/')
+            && !path.contains([':', '\\'])
+            && !path.split('/').any(|p| matches!(p, "" | "." | ".."))
+            && text(path).is_ok()
+        {
+            self.path = Some(path.into());
+        }
+    }
+}
 impl fmt::Display for Blocked {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("sensitive data blocked")
@@ -84,8 +121,8 @@ pub fn protected(name: &str) -> bool {
 }
 
 pub fn path(name: &str) -> Result<()> {
-    if name.split(['/', '\\']).any(protected) || sensitive(name) {
-        return Err(Blocked.into());
+    if name.split(['/', '\\']).any(protected) || sensitive(name) || LABEL.is_match(name) {
+        return Err(Blocked::new("protectedPath").into());
     }
     Ok(())
 }
@@ -105,7 +142,7 @@ static LABEL: LazyLock<Regex> =
 static CREDENTIAL: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
     regex::bytes::Regex::new(concat!(
         r"(?i-u)(?:-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY|PuTTY-User-Key-File-[0-9]+:|",
-        r"(?:bearer|basic)[ \t]+[a-z0-9._+/=-]{8,}|://[^/\s:@]+:[^\s/@]+@|",
+        r"bearer[ \t]+[a-z0-9._+/=-]{8,}|://[^/\s:@]+:[^\s/@]+@|",
         r"(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[a-z0-9_-]{12,}|",
         r"(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{6,}\.[a-z0-9_-]{6,}|",
         r"--(?:password|token|api-key|secret)\s+\S+)"
@@ -125,20 +162,76 @@ static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-pub fn sensitive(text: &str) -> bool {
+static BASIC: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i-u)basic[ \t]+([a-z0-9._+/=-]{8,})").unwrap());
+
+fn category(text: &str) -> Option<&'static str> {
     if text.len() < 4 {
-        return false;
+        return None;
     }
-    if (text.contains(':') || text.contains('=')) && LABEL.is_match(text) {
-        return true;
+    if let Some(hit) = CREDENTIAL.find(text.as_bytes()) {
+        return Some(
+            if hit.as_bytes().starts_with(b"-----") || hit.as_bytes().starts_with(b"PuTTY") {
+                "privateKey"
+            } else {
+                "credential"
+            },
+        );
     }
-    if text.contains('@') && EMAIL_PATTERN.is_match(text) {
-        return true;
+    // Avoid treating ordinary prose such as "basic arithmetic" as a header.
+    if text.len() >= 14
+        && BASIC.captures_iter(text).any(|m| {
+            let hit = m.get(0).unwrap();
+            let prefix = text[..hit.start()]
+                .rsplit(['\n', '\r'])
+                .next()
+                .unwrap_or("")
+                .trim_end();
+            let payload = &m[1];
+            let tail = &text[hit.end()..];
+            let sentence = tail
+                .strip_prefix(' ')
+                .and_then(|s| s.chars().next())
+                .is_some_and(|ch| ch.is_ascii_alphabetic())
+                || tail.starts_with(": ");
+            let prose = payload.bytes().all(|b| b.is_ascii_alphabetic())
+                && payload.bytes().skip(1).all(|b| b.is_ascii_lowercase())
+                && !prefix.ends_with([':', '=', '"', '\''])
+                && (sentence
+                    || prefix.contains("//")
+                    || prefix.contains("\"\"\"")
+                    || prefix.ends_with("/*")
+                    || !prefix.is_empty() && !tail.trim().is_empty());
+            strict() || !prose
+        })
+    {
+        return Some("credential");
     }
-    if text.len() >= 9 && PERSONAL.is_match(text) {
-        return true;
+    if (text.contains('@') && EMAIL_PATTERN.is_match(text))
+        || (text.len() >= 9
+            && PERSONAL.find_iter(text).any(|m| {
+                // Decimal fractional digits are not a standalone card number.
+                let prefix = &text.as_bytes()[..m.start()];
+                strict()
+                    || m.as_str().len() != 16
+                    || !m.as_str().bytes().all(|b| b.is_ascii_digit())
+                    || !matches!(prefix, [.., d, b'.'] if d.is_ascii_digit())
+            }))
+    {
+        return Some("personalData");
     }
-    text.len() >= 6 && CREDENTIAL.is_match(text.as_bytes())
+    if (text.contains(':') || text.contains('='))
+        && LABEL
+            .find_iter(text)
+            .any(|hit| strict() || !source::declaration(text, hit))
+    {
+        return Some("literalCredential");
+    }
+    None
+}
+
+pub fn sensitive(text: &str) -> bool {
+    category(text).is_some()
 }
 
 // Terminal colors can otherwise split a sensitive label into harmless pieces.
@@ -159,8 +252,8 @@ pub fn text(s: &str) -> Result<()> {
 }
 
 fn check_text(s: &str) -> Result<()> {
-    if sensitive(s) {
-        return Err(Blocked.into());
+    if let Some(reason) = category(s) {
+        return Err(Blocked::new(reason).into());
     }
     // Detect escaped ASCII labels and addresses without allocating an
     // entire JSON tree just because the file contains escaped Unicode.
@@ -178,8 +271,8 @@ fn check_text(s: &str) -> Result<()> {
             }
         }
         normalized.push_str(rest);
-        if sensitive(&normalized) {
-            return Err(Blocked.into());
+        if let Some(reason) = category(&normalized) {
+            return Err(Blocked::new(reason).into());
         }
     }
     Ok(())
@@ -191,7 +284,7 @@ pub fn value(data: &Value) -> Result<()> {
         Value::Object(map) => {
             for (key, item) in map {
                 if KEY.is_match(key) || sensitive(key) {
-                    return Err(Blocked.into());
+                    return Err(Blocked::new("sensitiveField").into());
                 }
                 value(item)?;
             }
@@ -205,7 +298,7 @@ pub fn value(data: &Value) -> Result<()> {
             if n.as_u64()
                 .is_some_and(|v| (1_000_000_000_000_000..10_000_000_000_000_000).contains(&v)) =>
         {
-            return Err(Blocked.into())
+            return Err(Blocked::new("personalData").into())
         }
         _ => (),
     }

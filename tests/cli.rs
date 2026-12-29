@@ -937,12 +937,12 @@ fn ranges_regex_and_text_operations() {
     let eval = |expr| run(&["eval", expr, "--root", ws.path()]);
     assert_eq!(
         eval(r#"repo.lines("a.log", first: 2, last: 20)"#),
-        json!({"path":"a.log","first":2,"text":"π ERROR 401\r\nERROR 501\n"})
+        json!({"path":"a.log","redactions":0,"first":2,"text":"π ERROR 401\r\nERROR 501\n"})
     );
     assert_eq!(eval(r#"repo.lines("a.log",4,4).text"#), "");
     assert_eq!(
         eval(r#"repo.tail("a.log",1)"#),
-        json!({"path":"a.log","first":3,"text":"ERROR 501\n"})
+        json!({"path":"a.log","redactions":0,"first":3,"text":"ERROR 501\n"})
     );
     let hits = eval(r#"repo.search("ERROR [45]..", regex: true)"#);
     assert_eq!(hits["total"], 2);
@@ -1145,6 +1145,13 @@ fn git_fixture_covers_staged_untracked_and_renamed() {
     git(&["init", "-b", "main"]);
     ws.write("old.rs", "one\n");
     ws.write("lib.rs", "a\n");
+    ws.write(
+        "context.rs",
+        format!(
+            "-----BEGIN PRIVATE KEY-----\n{}original\n-----END PRIVATE KEY-----\n",
+            "unchanged\n".repeat(6)
+        ),
+    );
     git(&["add", "."]);
     git(&["commit", "-m", "first"]);
     git(&["mv", "old.rs", "new name.rs"]);
@@ -1218,6 +1225,24 @@ echo '{"passed":1,"failed":0}'"#,
         "",
     );
     assert!(!eval("git.status()").to_string().contains(".env"));
+    ws.write(
+        "context.rs",
+        format!(
+            "-----BEGIN PRIVATE KEY-----\n{}Planted_Canary_73\n-----END PRIVATE KEY-----\n",
+            "unchanged\n".repeat(6)
+        ),
+    );
+    blocked(
+        &[
+            "eval",
+            r#"git.diff("context.rs")"#,
+            "--git-client",
+            client.to_str().unwrap(),
+            "--git-root",
+            ws.path(),
+        ],
+        "",
+    );
 }
 
 #[test]
@@ -1649,10 +1674,10 @@ exit 0"#,
 
 fn blocked(args: &[&str], src: &str) {
     let error = invoke(args, src, false);
-    assert_eq!(
-        error,
-        json!({"phase":"privacy","error":"sensitive data blocked"})
-    );
+    assert_eq!(error["phase"], "privacy");
+    assert_eq!(error["error"], "sensitive data blocked");
+    assert!(error["category"].is_string());
+    assert!(error.get("line").is_none());
 }
 
 #[test]
@@ -3081,3 +3106,6 @@ mod verify;
 
 #[path = "cli/mcp.rs"]
 mod mcp;
+
+#[path = "cli/privacy.rs"]
+mod privacy;

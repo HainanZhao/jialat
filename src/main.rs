@@ -63,6 +63,7 @@ for git.propose. Use --withdraw-edit RECEIPT for git.withdraw.
 --max-processes N caps external launches (default 128).
 --max-steps N limits loop iterations and helper calls (default 1000000).
 --compact renders repeated records as a table.
+--strict-privacy blocks all sensitive labels, including code declarations.
 --os enables local telemetry [--os-root DIR] [--temperature-file PATH].
 --cron-program PATH enables planning [--install-cron SCHEDULE --crontab PATH].
 --ssh-client PATH --ssh-host ALIAS [--ssh-config PATH] grants remote system info.
@@ -147,6 +148,14 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     };
     let mut opts = BTreeMap::new();
     while let Some(key) = args.next() {
+        if key == "--strict-privacy" {
+            ensure!(
+                opts.insert(key, String::new()).is_none(),
+                "duplicate option --strict-privacy"
+            );
+            privacy::strict_mode();
+            continue;
+        }
         ensure!(
             !matches!(cmd, "inspect" | "schema")
                 || matches!(
@@ -529,11 +538,14 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let message = format!("{error:#}");
-    if error.is::<privacy::Blocked>() || privacy::text(&message).is_err() {
-        eprintln!(
-            "{}",
-            limits::diagnostic("privacy", &privacy::Blocked.to_string())
-        );
+    let blocked = error.downcast_ref::<privacy::Blocked>();
+    if blocked.is_some() || privacy::text(&message).is_err() {
+        let mut info = limits::diagnostic("privacy", "sensitive data blocked");
+        info["category"] = json!(blocked.map_or("sensitiveData", |b| b.category));
+        if let Some(path) = blocked.and_then(|b| b.path.as_ref()) {
+            info["path"] = json!(path);
+        }
+        eprintln!("{info}");
     } else {
         let diagnostic = limits::diagnostic(phase, &message);
         let line = json::bounded(&diagnostic, 4096).unwrap_or_else(|_| {

@@ -61,15 +61,12 @@ the proposed change.
 
 You ask an agent to find a failed login. One matching line in a log also contains a customer’s email address and a bearer token. Returning that line would copy both into the model’s context.
 
-**JIALAT skips the whole file when it detects sensitive content.** It drops earlier matches from that file too. The search preview reports `sensitiveSkipped` without quoting the line or naming the file. Common credential paths such as `.env`, `.ssh/` and private key files are excluded by default. A direct read of a protected file fails.
+**Screen before searching.** JIALAT blocks files with private keys, recognized credentials or personal data. It excludes common credential paths such as `.env` and `.ssh/`. A compiler diagnostic quoting `let token = lexer.next();` can still be useful. In supported source files, JIALAT can hide a simple quoted credential while keeping the surrounding code readable.
 
-A search that skips sensitive or binary entries cannot give an exact
-`.count()`. The script fails with empty stdout. To see partial results,
-return `repo.search("TODO")` directly. Its preview includes the visible
-match total and the number of skipped entries.
+Return `repo.search("TODO")` directly to see visible hits and any redactions or skipped entries. A partial search cannot give an exact `.count()`. The script fails with empty stdout. Use `--strict-privacy` to refuse files with sensitive labels even in declarations.
 
 ```json
-{"error":"sensitive data blocked","phase":"privacy"}
+{"category":"privateKey","error":"sensitive data blocked","path":"src/settings.rs","phase":"privacy"}
 ```
 
 [Privacy checks](runtime.md#privacy) also cover captured tool output, JSON reports and diagnostics. Pattern matching can miss unfamiliar secrets and flag harmless text. Keep sensitive directories outside the granted workspace whenever possible.

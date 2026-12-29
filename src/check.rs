@@ -27,11 +27,17 @@ pub fn builtins(records: &mut Records) -> Result<()> {
                 ("next", String),
                 ("more", Bool),
                 ("pending", Bool),
+                ("redactions", Int),
             ],
         ),
         (
             "Excerpt",
-            vec![("path", String), ("first", Int), ("text", String)],
+            vec![
+                ("path", String),
+                ("first", Int),
+                ("text", String),
+                ("redactions", Int),
+            ],
         ),
         (
             "Manifest",
@@ -622,6 +628,7 @@ impl Checker<'_, '_> {
                     ty = *inner;
                 }
                 let field = match ty {
+                    Ty::Document if key == "redactions" => Ty::Int,
                     Ty::Document if matches!(key.as_str(), "text" | "path") => Ty::String,
                     Ty::Record(n) => self
                         .program
