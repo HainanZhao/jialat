@@ -149,7 +149,12 @@ fn return_paths_share_one_type_without_accepting_misspellings() {
     rejected(&status(r#"{ status: "skipped" }"#), "on every path");
     // An arbitrary string is not a member of the closed set.
     let dynamic = status("{ status: s, ok: false }").replace("if n", "let s = \"skipped\"\nif n");
-    rejected(&dynamic, "expected Outcome, got string");
+    rejected(
+        &dynamic,
+        "expected Outcome, got string. Declare it as let s: Outcome = ...",
+    );
+    let fixed = dynamic.replace("let s =", "let s: Outcome =");
+    invoke(&["inspect", "-"], &fixed, true);
 
     for (src, input, expected) in [
         ("task t(n: int) { if n > 0 { return { line: n } }\nreturn null }", 3, json!({"line":3})),

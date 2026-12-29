@@ -439,6 +439,10 @@ fn fits(records: &Records, expr: &Expr, actual: &Ty, target: &Ty) -> Result<()> 
         (Expr::Str(value), _, _) if records.literal_type(target).is_some() => {
             choice(records, records.literal_type(target).unwrap(), Some(value))
         }
+        (Expr::Var(name), Ty::String, _) if records.literal_type(target).is_some() => bail!(
+            "expected {0}, got string. Declare it as let {name}: {0} = ...",
+            target.name()
+        ),
         _ => bail!("expected {}, got {}", target.name(), actual.name()),
     }
 }
