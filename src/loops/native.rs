@@ -94,7 +94,7 @@ impl Lower<'_, '_> {
     fn block(&mut self, code: &[Step]) {
         for step in code {
             let (dst, value) = match *step {
-                Step::Extra(_) => unreachable!("interpreter operation"),
+                Step::Extra(_) | Step::Test(..) => unreachable!("interpreter operation"),
                 Step::Copy(to, x) => (to, self.b.use_var(self.vars[x])),
                 Step::Neg(to, x, line) => {
                     let v = self.b.use_var(self.vars[x]);

@@ -149,7 +149,32 @@ def projected_loop(xs):
     return len([x.endswith("ok") for x in xs])
 
 
-LINES = ("lines", "retain", "both", "branch", "capture", "filtered", "alternate", "projected")
+def length_total(xs):
+    total = 0
+    for x in xs:
+        total += len(x)
+    return total
+
+
+def indexed_sum(xs):
+    total = 0
+    i = 0
+    while i < len(xs):
+        total += xs[i]
+        i += 1
+    return total
+
+
+def first_field(xs):
+    total = 0
+    for x in xs:
+        if x.split(" ")[0] == "worker":
+            total += 1
+    return total
+
+
+LINES = ("lines", "retain", "both", "branch", "capture", "filtered", "alternate", "projected",
+         "length", "first")
 GROUPS = ("group", "frequency", "conditional", "selected")
 CASES = {"int": positive, "bool": count_true, "record": selected, "float": squares,
          "lines": count_errors, "group": grouped, "push": selected_sum, "pick": selected_rows,
@@ -163,12 +188,18 @@ CASES = {"int": positive, "bool": count_true, "record": selected, "float": squar
          "alternate": alternate_loop,
          "selected": selected_loop,
          "projected": projected_loop,
+         "length": length_total,
+         "indexed": indexed_sum,
+         "first": first_field,
          }
 SIZES = (0, 1000, 100_000, 1_000_000)
 
 
 def inputs(kind, n):
     values = (i % 100 - 50 for i in range(n))
+    if kind == "first":
+        return [("worker" if (i % 100) % 3 == 0 else "client") + f" {i % 100} ready"
+                for i in range(n)]
     if kind in LINES:
         return [f"worker {i % 100} " + ("ERROR" if i % 5 == 0 else "ok") for i in range(n)]
     if kind in GROUPS:

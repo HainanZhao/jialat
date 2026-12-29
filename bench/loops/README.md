@@ -10,7 +10,9 @@ The command runs one ignored Rust test in isolation, then equivalent Python func
 
 Each program iterates in input order. The data repeats the integers from −50 through 49. Integer sums include positive items, boolean counts include true items, record sums include the value when keep is true and float sums square each item. The line case counts strings containing `ERROR`, with one match per five lines. Grouping adds integer values by team and compares the entire ten-key map. Its key count stays fixed to distinguish storage for new keys from per-row allocations. The three `push` cases build new arrays. One sums retained positive integers. The other two report the number of retained records or lines after selecting by a boolean field or the literal `ERROR`. Separate tests check the actual retained values, order and aliasing. The string and `push` cases use built-in Rust loops. The benchmark reports Cranelift execution separately in the JSON `native` field. The zero-length control measures fixed overhead and is excluded from the speed gate.
 
-Nine additional programs exercise combinations of operations. They test two substring checks, two counters, a captured word, a filtered count, per-key frequencies, a conditional sum, negation with short-circuit alternatives, mixed record fields and a projected count. The 18 programs give 54 nonempty comparisons. Both grouped updates compare every output key.
+Additional programs exercise two substring checks, two counters, a captured word, a filtered count, per-key frequencies, a conditional sum, negation with short-circuit alternatives, mixed record fields and a projected count. Grouped updates compare every output key.
+
+The last three cases sum string lengths, sum an integer array by index in a `while` loop and compare the first field of a space-separated line. First fields alternate between `worker` and `client` in a repeating block of 100 records with 34 matches. Across 21 programs the benchmark checks 63 nonempty comparisons. Every comparison must pass.
 
 For a compact report, capture the benchmark's standard output and run the [summary script](summary.jlt) against it.
 

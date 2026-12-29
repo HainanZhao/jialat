@@ -1,8 +1,10 @@
 // Lower checked scalar and text loop bodies to a small slot machine.
 // Reject the entire plan before taking a step if anything needs the evaluator.
+mod condition;
 mod native;
 mod push;
 mod text;
+pub(crate) use condition::{try_while, while_mode};
 pub(crate) use native::Cache;
 use text::{Action, Bindings, Text};
 #[cfg(test)]
@@ -38,6 +40,7 @@ fn scalar(v: &Value) -> Option<(Kind, i64)> {
 }
 
 enum Input<'a> {
+    While,
     List(&'a [Value], Kind),
     Lines(Text<'a>, usize),
     Packed(&'a Column),
@@ -64,6 +67,7 @@ impl<'a> Input<'a> {
 
     fn len(&self) -> usize {
         match self {
+            Self::While => 0,
             Self::Lines(_, n) => *n,
             Self::List(xs, _) => xs.len(),
             Self::Table(t) => t.len(),
@@ -72,7 +76,7 @@ impl<'a> Input<'a> {
     }
     fn column(&self, col: usize) -> Option<Source<'a>> {
         let column = match self {
-            Self::Lines(..) => return None,
+            Self::Lines(..) | Self::While => return None,
             Self::List(xs, kind) => return Some(Source::Values(xs, *kind)),
             Self::Table(t) => t.data(col),
             Self::Packed(xs) => xs,
@@ -131,6 +135,7 @@ enum Op {
 
 #[derive(Clone, PartialEq)]
 enum Step {
+    Test(usize, usize),
     Extra(Action),
     Copy(usize, usize),
     Neg(usize, usize, usize),
@@ -167,7 +172,9 @@ impl<'a> Plan<'a> {
     }
 
     fn extended(&self) -> bool {
-        !self.extra.sources.is_empty() || !self.extra.arrays.is_empty()
+        matches!(self.input, Input::While)
+            || !self.extra.sources.is_empty()
+            || !self.extra.arrays.is_empty()
     }
     fn valid(&self) -> bool {
         match self.input {
@@ -228,7 +235,44 @@ impl<'a> Plan<'a> {
         match expr {
             Var(name) => self.resolve(name),
             Str(s) => Some(self.text(Text::Constant(s))),
+            Reduce(crate::syntax::Reduction::Count, _, xs)
+                if matches!(self.input, Input::While) =>
+            {
+                let len = self.ints(xs)?.len();
+                Some(self.slot(Kind::Int, i64::try_from(len).ok()?))
+            }
+            Index(xs, index) => {
+                if let Method(handle, op, args) = xs.as_ref() {
+                    if handle == "text" && op == "split" {
+                        return self.split_field(args, index, code, line);
+                    }
+                }
+                if !matches!(self.input, Input::While) {
+                    return None;
+                }
+                let values = self.ints(xs)?;
+                let index = self.expr(index, code, line)?;
+                let column = self.extra.ints.len();
+                self.extra.ints.push(values);
+                let out = self.slot(Kind::Int, 0);
+                code.push(Step::Extra(Action::Index(
+                    out.index,
+                    column,
+                    index.index,
+                    line,
+                )));
+                Some(out)
+            }
             Method(handle, op, args) if handle == "text" => {
+                if let ("length", [value]) = (op.as_str(), args.as_slice()) {
+                    let src = self.expr(value, code, line)?;
+                    if src.kind != Kind::Text {
+                        return None;
+                    }
+                    let out = self.slot(Kind::Int, 0);
+                    code.push(Step::Extra(Action::Length(out.index, src.index)));
+                    return Some(out);
+                }
                 let [left, right] = args.as_slice() else {
                     return None;
                 };
@@ -260,11 +304,21 @@ impl<'a> Plan<'a> {
             }
             Binary(op, l, r) if op == "and" || op == "or" => {
                 let a = self.expr(l, code, line)?;
-                let dst = self.slot(Kind::Bool, 0);
-                code.push(Step::Copy(dst.index, a.index));
+                // A text test owns a fresh temporary. Use it for the joined
+                // result, but never overwrite a captured or named operand.
+                let dst = if matches!(code.last(), Some(Step::Test(out,_)) if *out == a.index) {
+                    a
+                } else {
+                    let dst = self.slot(Kind::Bool, 0);
+                    code.push(Step::Copy(dst.index, a.index));
+                    dst
+                };
                 let mut right = vec![];
                 let b = self.expr(r, &mut right, line)?;
-                right.push(Step::Copy(dst.index, b.index));
+                match right.last_mut() {
+                    Some(Step::Test(out, _)) if *out == b.index => *out = dst.index,
+                    _ => right.push(Step::Copy(dst.index, b.index)),
+                }
                 let (yes, no) = if op == "and" {
                     (right, vec![])
                 } else {
@@ -339,6 +393,9 @@ impl<'a> Plan<'a> {
                     code.push(Step::Copy(dst.index, src.index));
                 }
                 Statement::Put(name, key, value) => {
+                    if matches!(self.input, Input::While) {
+                        return None;
+                    }
                     let map = self.map(name)?;
                     let key = self.expr(key, &mut code, *line)?;
                     let value = self.expr(value, &mut code, *line)?;
@@ -348,6 +405,9 @@ impl<'a> Plan<'a> {
                     code.push(Step::Extra(Action::Store(map, key.index, value.index)));
                 }
                 Statement::Push(name, value) => {
+                    if matches!(self.input, Input::While) {
+                        return None;
+                    }
                     let src = self.expr(value, &mut code, *line)?;
                     self.append(name, src, &mut code)?;
                 }
@@ -368,13 +428,35 @@ impl<'a> Plan<'a> {
         Some(code)
     }
 
+    fn scalar_writes(&self, env: &crate::runtime::Frame, writes: &mut Vec<(usize, Data)>) {
+        for (name, slot) in &self.changed {
+            let n = self.slots[slot.index];
+            let value = match slot.kind {
+                Kind::Text => unreachable!("immutable text operands"),
+                Kind::Bool => Data::Bool(n != 0),
+                Kind::Int => Data::Int(n),
+            };
+            writes.push((env.index(name), value));
+        }
+    }
+
     fn run(&mut self, code: &[Step], remaining: &mut usize) -> Result<()> {
+        // A leading text test depends only on the row and borrowed captures.
+        // Resolve the instruction once, outside the dispatch loop. The
+        // remaining instructions may still use the result in any expression.
+        let (test, code) = match code {
+            [Step::Test(out, test), rest @ ..] => (Some((*out, *test)), rest),
+            _ => (None, code),
+        };
         for i in 0..self.input.len() {
             *remaining = remaining
                 .checked_sub(1)
                 .context("task iteration budget exhausted")?;
             for &(_, slot, source) in &self.columns {
                 self.slots[slot.index] = source.load(i);
+            }
+            if let Some((out, test)) = test {
+                self.slots[out] = i64::from(self.extra.matches(test, i));
             }
             execute(code, &mut self.slots, &mut self.extra, i)?;
         }
@@ -393,7 +475,8 @@ fn message(line: usize, error: &str) -> String {
 fn execute(code: &[Step], slots: &mut [i64], extra: &mut text::State, i: usize) -> Result<()> {
     for step in code {
         match *step {
-            Step::Extra(action) => extra.execute(action, slots, i),
+            Step::Test(out, test) => slots[out] = i64::from(extra.matches(test, i)),
+            Step::Extra(ref action) => extra.execute(action, slots, i)?,
             Step::Copy(to, from) => slots[to] = slots[from],
             Step::Neg(to, x, line) => {
                 slots[to] = slots[x]
@@ -506,15 +589,7 @@ pub fn try_run(
     // Borrowed operands must be dropped before writing back any binding.
     let mut writes =
         Vec::with_capacity(plan.changed.len() + plan.extra.maps.len() + plan.extra.arrays.len());
-    for (name, slot) in &plan.changed {
-        let n = plan.slots[slot.index];
-        let value = match slot.kind {
-            Kind::Text => unreachable!("immutable text operands"),
-            Kind::Bool => Data::Bool(n != 0),
-            Kind::Int => Data::Int(n),
-        };
-        writes.push((env.index(name), value));
-    }
+    plan.scalar_writes(env, &mut writes);
     for (name, map) in plan.extra.maps.drain(..) {
         writes.push((env.index(name), Data::Val(map)));
     }

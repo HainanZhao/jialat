@@ -1,0 +1,7 @@
+task firstField(xs: string[]) {
+  let total = 0
+  for x in xs {
+    if x.split(" ")[0] == "worker" { total += 1 }
+  }
+  return total
+}

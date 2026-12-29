@@ -338,7 +338,7 @@ fn inspect_identifies_interpreted_and_conditional_loops() {
         serde_json::json!([
             {"function":"count","line":3,"mode":"adaptive"},
             {"function":"count","line":4,"mode":"interpreted"},
-            {"function":"count","line":5,"mode":"interpreted"}
+            {"function":"count","line":5,"mode":"specialized"}
         ])
     );
 }

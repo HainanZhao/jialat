@@ -1,12 +1,13 @@
 // Borrow text from input snapshots and captured bindings for one plan.
 // The numeric slots never contain pointers. None of these operations enter
 // the native code cache, whose lifetime can exceed that of the inputs.
-use super::{Kind, Plan, Slot, Step};
+use super::{message, Kind, Plan, Slot, Step};
 use crate::{
     rows::{Column, SelectedLines},
     runtime::{Data, Frame},
     syntax::{Expr, Ty},
 };
+use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::{collections::BTreeMap, rc::Rc};
 
@@ -16,15 +17,17 @@ pub(super) enum Text<'a> {
     Lines(&'a [Value]),
     Selected(&'a SelectedLines),
     Column(&'a [String]),
+    Field(usize),
 }
 
 impl<'a> Text<'a> {
-    fn read(self, i: usize) -> &'a str {
+    fn read(self, i: usize, fields: &[&'a str]) -> &'a str {
         match self {
             Self::Constant(s) => s,
             Self::Lines(xs) => xs[i].as_str().expect("checked string input"),
             Self::Selected(xs) => xs.get(i).as_str().expect("selected string"),
             Self::Column(xs) => &xs[i],
+            Self::Field(slot) => fields[slot],
         }
     }
 }
@@ -59,17 +62,29 @@ impl<'a> Bindings<'a> {
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Action {
-    Test(usize, usize),
+    Length(usize, usize),
+    Index(usize, usize, usize, usize),
+    Split {
+        dst: usize,
+        input: usize,
+        separator: usize,
+        index: usize,
+        line: usize,
+    },
     Lookup(usize, usize, usize, usize),
     Store(usize, usize, usize),
     Append(usize, Slot),
     Count,
 }
 
+type Predicate<'a> = Box<dyn Fn(usize, &[&'a str]) -> bool + 'a>;
+
 #[derive(Default)]
 pub(super) struct State<'a> {
     pub sources: Vec<Text<'a>>,
-    tests: Vec<Box<dyn Fn(usize) -> bool + 'a>>,
+    tests: Vec<Predicate<'a>>,
+    fields: Vec<&'a str>,
+    pub ints: Vec<&'a [i64]>,
     pub maps: Vec<(&'a str, Rc<Value>)>,
     pub arrays: Vec<(&'a str, Output)>,
     pub count: i64,
@@ -95,13 +110,60 @@ impl Output {
     }
 }
 
+// The ordinary split checks the entire result before indexing. A byte bound
+// proves that most inputs fit. Longer inputs still require a complete check.
+fn field<'a>(input: &'a str, sep: &str, index: i64, line: usize) -> Result<&'a str> {
+    let limit = crate::runtime::MAX_FIELDS;
+    if input.len() >= limit - 1 {
+        ensure!(
+            input.split(sep).nth(limit).is_none(),
+            "{}",
+            message(line, &format!("split exceeds {limit} fields"))
+        );
+    }
+    let n = usize::try_from(index).with_context(|| message(line, "negative index"))?;
+    if n == 0 && sep.len() == 1 {
+        let end = memchr::memchr(sep.as_bytes()[0], input.as_bytes()).unwrap_or(input.len());
+        return Ok(&input[..end]);
+    }
+    input
+        .split(sep)
+        .nth(n)
+        .with_context(|| message(line, &format!("index {n} out of bounds")))
+}
+
 impl State<'_> {
     #[inline]
-    pub fn execute(&mut self, op: Action, slots: &mut [i64], i: usize) {
-        match op {
-            Action::Test(out, test) => slots[out] = i64::from(self.tests[test](i)),
+    pub fn matches(&self, test: usize, i: usize) -> bool {
+        self.tests[test](i, &self.fields)
+    }
+
+    #[inline]
+    pub fn execute(&mut self, op: &Action, slots: &mut [i64], i: usize) -> Result<()> {
+        match *op {
+            Action::Length(out, src) => {
+                slots[out] = self.sources[src].read(i, &self.fields).chars().count() as i64;
+            }
+            Action::Index(out, column, index, line) => {
+                let n = usize::try_from(slots[index])
+                    .with_context(|| message(line, "negative index"))?;
+                slots[out] = *self.ints[column]
+                    .get(n)
+                    .with_context(|| message(line, &format!("index {n} out of bounds")))?;
+            }
+            Action::Split {
+                dst,
+                input,
+                separator,
+                index,
+                line,
+            } => {
+                let text = self.sources[input].read(i, &self.fields);
+                let sep = self.sources[separator].read(i, &self.fields);
+                self.fields[dst] = field(text, sep, slots[index], line)?;
+            }
             Action::Lookup(out, map, key, default) => {
-                let key = self.sources[key].read(i);
+                let key = self.sources[key].read(i, &self.fields);
                 slots[out] = self.maps[map]
                     .1
                     .get(key)
@@ -109,7 +171,7 @@ impl State<'_> {
                     .unwrap_or(slots[default]);
             }
             Action::Store(map, key, value) => {
-                let key = self.sources[key].read(i);
+                let key = self.sources[key].read(i, &self.fields);
                 let entries = Rc::make_mut(&mut self.maps[map].1).as_object_mut().unwrap();
                 let value = Value::from(slots[value]);
                 if let Some(old) = entries.get_mut(key) {
@@ -125,10 +187,43 @@ impl State<'_> {
             },
             Action::Count => self.count += 1,
         }
+        Ok(())
     }
 }
 
 impl<'a> Plan<'a> {
+    pub(super) fn split_field(
+        &mut self,
+        args: &'a [Expr],
+        index: &'a Expr,
+        code: &mut Vec<Step>,
+        line: usize,
+    ) -> Option<Slot> {
+        let [input, separator] = args else {
+            return None;
+        };
+        // A fallible index expression must run after split validates its cap.
+        if !matches!(index, Expr::Var(_) | Expr::Int(_)) {
+            return None;
+        }
+        let input = self.expr(input, code, line)?;
+        let separator = self.expr(separator, code, line)?;
+        let index = self.expr(index, code, line)?;
+        if input.kind != Kind::Text || separator.kind != Kind::Text || index.kind != Kind::Int {
+            return None;
+        }
+        let dst = self.extra.fields.len();
+        self.extra.fields.push("");
+        code.push(Step::Extra(Action::Split {
+            dst,
+            input: input.index,
+            separator: separator.index,
+            index: index.index,
+            line,
+        }));
+        Some(self.text(Text::Field(dst)))
+    }
+
     pub(super) fn text(&mut self, source: Text<'a>) -> Slot {
         let index = self.extra.sources.len();
         self.extra.sources.push(source);
@@ -155,8 +250,8 @@ impl<'a> Plan<'a> {
             "contains" => match b {
                 Text::Constant(needle) => {
                     let finder = memchr::memmem::Finder::new(needle);
-                    Box::new(move |i| {
-                        let bytes = a.read(i).as_bytes();
+                    Box::new(move |i, fields| {
+                        let bytes = a.read(i, fields).as_bytes();
                         // A short line usually has no candidate or just one.
                         // Keep the linear-time finder for repeated prefixes.
                         if bytes.len() <= 32 && !needle.is_empty() {
@@ -171,16 +266,16 @@ impl<'a> Plan<'a> {
                         finder.find(bytes).is_some()
                     })
                 }
-                _ => Box::new(move |i| a.read(i).contains(b.read(i))),
+                _ => Box::new(move |i, f| a.read(i, f).contains(b.read(i, f))),
             },
-            "startsWith" => Box::new(move |i| a.read(i).starts_with(b.read(i))),
-            "endsWith" => Box::new(move |i| a.read(i).ends_with(b.read(i))),
-            "==" => Box::new(move |i| a.read(i) == b.read(i)),
-            "!=" => Box::new(move |i| a.read(i) != b.read(i)),
+            "startsWith" => Box::new(move |i, f| a.read(i, f).starts_with(b.read(i, f))),
+            "endsWith" => Box::new(move |i, f| a.read(i, f).ends_with(b.read(i, f))),
+            "==" => Box::new(move |i, f| a.read(i, f) == b.read(i, f)),
+            "!=" => Box::new(move |i, f| a.read(i, f) != b.read(i, f)),
             _ => return None,
         });
         let out = self.slot(Kind::Bool, 0);
-        code.push(Step::Extra(Action::Test(out.index, test)));
+        code.push(Step::Test(out.index, test));
         Some(out)
     }
 

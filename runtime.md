@@ -103,6 +103,8 @@ The slot interpreter borrows strings from the input array, record fields and cap
 
 Eligible `filter` and `map` expressions use the same checked operations. An immediate `count()` avoids constructing the output list. Projections still run, so a division by zero on an earlier row takes precedence over later budget exhaustion.
 
+The slot interpreter counts Unicode scalar values with `length()`. It can borrow one field from `line.split(" ")[i]` when the index is a literal or variable. This preserves empty fields, the one-million-field limit and bounds checks without constructing an array of strings. A `while` loop with scalar assignments can read packed integer arrays by index. It evaluates the condition before charging a step for each body execution. Early exits, array mutations and tool calls use the ordinary evaluator.
+
 Cranelift compiles numeric functions on first use. The checker also recognizes float64 comprehensions and their `.map()` or `.filter()` equivalents immediately consumed by `.sum()` or `.count()`. A projection using a float variable, constant, negation, addition, subtraction or multiplication can feed a sum. A count can project the loop variable. Either can use a simple comparison of float variables or constants as a filter. These cases compile to a single loop. Unsupported comprehensions materialize before reduction, preserving errors and effects. When the remaining budget is too low for a fused loop, the interpreter processes the same input in order so an earlier arithmetic error still surfaces. The JIT cache lasts one invocation. Changing captured scalars are passed with each call.
 
 ## Functions and errors
@@ -115,7 +117,7 @@ For reachable explicit `for` and `while` statements, `inspect` adds a `loops` li
 | --- | --- |
 | `jit` | Part of a compiled numeric function. |
 | `adaptive` | Eligible for Cranelift when the input layout, size and remaining budget permit it. |
-| `specialized` | The slot interpreter handles text, map updates or appends when the data layout permits it. Simple selections can copy matching columns directly. |
+| `specialized` | The slot interpreter handles eligible `while` loops, text, map updates or appends when the data layout permits it. Simple selections can copy matching columns directly. |
 | `interpreted` | Runs without JIT compilation. |
 
 ```jialat

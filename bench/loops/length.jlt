@@ -1,0 +1,5 @@
+task lengthTotal(xs: string[]) {
+  let total = 0
+  for x in xs { total += x.length() }
+  return total
+}

@@ -46,13 +46,17 @@ fn input(kind: &str, n: usize) -> String {
         .map(|i| {
             let x = i - 50;
             match kind {
-                "int" | "push" => x.to_string(),
+                "int" | "push" | "indexed" => x.to_string(),
                 "bool" => (i % 2 == 0).to_string(),
                 "record" | "pick" => format!(r#"{{"keep":{},"value":{x}}}"#, i % 2 == 0),
                 "lines" | "retain" | "both" | "branch" | "capture" | "filtered" | "alternate"
-                | "projected" => format!(
+                | "projected" | "length" => format!(
                     r#""worker {i} {}""#,
                     if i % 5 == 0 { "ERROR" } else { "ok" }
+                ),
+                "first" => format!(
+                    r#""{} {i} ready""#,
+                    if i % 3 == 0 { "worker" } else { "client" }
                 ),
                 "group" | "frequency" | "conditional" | "selected" => {
                     format!(r#"{{"team":"team{}","value":{x}}}"#, i % 10)
@@ -119,6 +123,9 @@ fn prepared() {
         ("alternate", include_str!("alternate.jlt"), json!(21)),
         ("selected", include_str!("selected.jlt"), json!(1110)),
         ("projected", include_str!("projected.jlt"), json!(100)),
+        ("length", include_str!("length.jlt"), json!(1250)),
+        ("indexed", include_str!("indexed.jlt"), json!(-50)),
+        ("first", include_str!("first.jlt"), json!(34)),
     ] {
         let mut program = syntax::parse(source, false).unwrap();
         check::builtins(&mut program.records).unwrap();

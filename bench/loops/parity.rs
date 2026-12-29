@@ -278,6 +278,90 @@ fn compare_interpreted(source: &str, input: Value, table: bool) {
 }
 
 #[test]
+fn joined_text_tests_do_not_overwrite_named_boolean_slots() {
+    let src = r#"task flags(xs:string[]) {
+        let enabled = true
+        let n = 0
+        for x in xs {
+            let first = x.startsWith("x")
+            if first and x.endsWith("z") { n += 1 }
+            if first { n += 10 }
+            if enabled and (x == "y" or x.contains("z")) { n += 100 }
+            if enabled { n += 1000 }
+        }
+        return n
+    }"#;
+    let xs = json!(["x", "y", "xz", ""]);
+    compare_interpreted(src, xs.clone(), false);
+    assert_eq!(task(src, &xs, 4, false).unwrap(), 4221);
+}
+
+#[test]
+fn split_fields_and_character_counts_preserve_checked_semantics() {
+    let input = json!(["worker π", "worker", "a  b", " ", "", "🚀 e\u{301}"]);
+    compare_interpreted(include_str!("length.jlt"), input.clone(), false);
+    compare_interpreted(include_str!("first.jlt"), input.clone(), false);
+    let source = r#"task size(xs:string[]) {
+        let n = 0
+        let separator = "→"
+        let index = 1
+        for x in xs {
+            if x != "" and x.split(separator)[index].startsWith("π") {
+                let part = x.split(separator)[index]
+                n += part.split(" ")[0].length()
+            }
+        }
+        return n
+    }"#;
+    let good = json!(["", "a→π🚀 ok", "b→", "→π", "e→→π"]);
+    compare_interpreted(source, good.clone(), false);
+    assert_eq!(task(source, &good, 5, false).unwrap(), 3);
+    compare_interpreted(source, json!(["", "no delimiter", "π"]), false);
+    compare_interpreted(&source.replace("index = 1", "index = -1"), good, false);
+    let empty = include_str!("first.jlt")
+        .replace(r#"x.split(" ")[0] == "worker""#, r#"x.split("")[1] == "π""#);
+    compare_interpreted(&empty, json!(["π", "πa", "→", ""]), false);
+    let over = json!([" ".repeat(crate::runtime::MAX_FIELDS)]);
+    let error = task(include_str!("first.jlt"), &over, 1, false).unwrap_err();
+    assert!(error.contains("split exceeds"), "{error}");
+}
+
+#[test]
+fn while_tests_run_before_the_budget_and_indexed_errors_keep_their_lines() {
+    let original = include_str!("indexed.jlt");
+    for source in [
+        original.to_owned(),
+        original.replace("i < xs.count()", "i < xs.count() and xs[i] != 0"),
+        original.replace("i < xs.count()", "i <= xs.count()"),
+        original.replace("i < xs.count()", "xs[i] != 0"),
+        original.replace("i = 0", "i = -1"),
+        original.replace(
+            "total += xs[i]",
+            "if xs[i] > 0 { total += 8 / (xs[i] - 1) }",
+        ),
+        original.replace("i += 1", "i += 0"),
+    ] {
+        // Unreachable control flow forces evaluation without shifting lines.
+        let slow = source.replacen(" {\n    ", " { if false { break }\n    ", 1);
+        assert_ne!(slow, source);
+        for input in [
+            json!([]),
+            json!([1, 0, 3]),
+            json!([i64::MAX, 1]),
+            json!([-5, 2, 3]),
+        ] {
+            for budget in 0..=4 {
+                assert_eq!(
+                    task(&source, &input, budget, false),
+                    task(&slow, &input, budget, false),
+                    "{source}, {input}, {budget}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn text_predicates_match_reference_including_overflow_order() {
     let lines = include_str!("lines.jlt");
     let input = json!([

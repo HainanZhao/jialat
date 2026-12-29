@@ -425,10 +425,14 @@ fn join<'a>(values: impl IntoIterator<Item = &'a str>, separator: &str) -> Resul
     }
     Ok(Value::String(text))
 }
+pub(crate) const MAX_FIELDS: usize = 1_000_000;
 fn parts<'a>(items: impl Iterator<Item = &'a str>) -> Result<Value> {
     let mut values = Vec::new();
     for s in items {
-        ensure!(values.len() < 1_000_000, "split exceeds 1000000 fields");
+        ensure!(
+            values.len() < MAX_FIELDS,
+            "split exceeds {MAX_FIELDS} fields"
+        );
         values.push(Value::String(s.to_owned()));
     }
     Ok(Value::Array(values))
@@ -1487,6 +1491,12 @@ impl<'a> Host<'a> {
                 return self.block(body);
             }
             While(test, body) => {
+                if let Some(done) =
+                    crate::loops::try_while(test, body, &mut self.env, &mut self.remaining)
+                {
+                    done?;
+                    return Ok(Flow::Next);
+                }
                 while self.eval(test)?.truth() {
                     self.tick()?;
                     match self.block(body)? {

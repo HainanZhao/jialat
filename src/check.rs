@@ -1261,12 +1261,20 @@ impl<'a> Checker<'a, '_> {
             }
             While(cond, body) => {
                 ensure!(!self.kernel, "while is task-only");
-                if let Some(loops) = &mut self.analysis.loops {
-                    loops.push((line, self.item.name.clone(), "interpreted"));
-                }
+                let position = self.analysis.loops.as_ref().map(Vec::len);
                 self.forget_writes(body);
                 self.expect(cond, &Ty::Bool)?;
                 self.block(body, true, Some((cond, true)))?;
+                if let (Some(loops), Some(position)) = (&mut self.analysis.loops, position) {
+                    loops.insert(
+                        position,
+                        (
+                            line,
+                            self.item.name.clone(),
+                            crate::loops::while_mode(cond, body, &self.names),
+                        ),
+                    );
+                }
             }
             Break | Continue => ensure!(in_loop && !self.kernel, "expected a task loop"),
             Throw(code, message) => {

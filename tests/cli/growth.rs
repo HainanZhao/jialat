@@ -413,6 +413,9 @@ fn filtered_strings_keep_order_and_screen_before_counting() {
 #[test]
 fn text_slots_compose_in_a_single_loop() {
     for source in [
+        include_str!("../../bench/loops/length.jlt"),
+        include_str!("../../bench/loops/first.jlt"),
+        include_str!("../../bench/loops/indexed.jlt"),
         include_str!("../../bench/loops/both.jlt"),
         include_str!("../../bench/loops/branch.jlt"),
         include_str!("../../bench/loops/capture.jlt"),
