@@ -567,7 +567,10 @@ fn main() -> ExitCode {
         }
         eprintln!("{info}");
     } else {
-        let diagnostic = limits::diagnostic(phase, &message);
+        let mut diagnostic = limits::diagnostic(phase, &message);
+        if phase == "execute" && runtime::explicit_throw(&error) {
+            diagnostic["deliberate"] = json!(true);
+        }
         let line = json::bounded(&diagnostic, 4096).unwrap_or_else(|_| {
             limits::diagnostic(phase, "diagnostic exceeds 4096 bytes").to_string()
         });

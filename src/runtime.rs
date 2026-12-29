@@ -506,6 +506,12 @@ fn binary(op: &str, a: Data, b: Data) -> Result<Data> {
 struct Recoverable {
     code: &'static str,
     message: String,
+    explicit: bool,
+}
+pub(crate) fn explicit_throw(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<Recoverable>()
+        .is_some_and(|e| e.explicit)
 }
 impl std::fmt::Display for Recoverable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -526,6 +532,7 @@ fn recoverable(code: &'static str, error: anyhow::Error) -> anyhow::Error {
     Recoverable {
         code,
         message: format!("{error:#}"),
+        explicit: false,
     }
     .into()
 }
@@ -1476,11 +1483,15 @@ impl<'a> Host<'a> {
                     .push(value.value());
             }
             Throw(code, message) => {
+                // Computing the message can itself fail. Only a completed
+                // throw carries evidence of an explicit refusal.
+                let message = self.eval(message)?.text().to_owned();
                 return Err(Recoverable {
                     code,
-                    message: self.eval(message)?.text().to_owned(),
+                    message,
+                    explicit: true,
                 }
-                .into())
+                .into());
             }
             Return(x) => return Ok(Flow::Return(self.eval(x)?)),
             Effect(x) => {

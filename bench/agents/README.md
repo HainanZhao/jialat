@@ -66,6 +66,8 @@ Read one JSON line with a `message` field. Send that string to the session. Repl
 
 ### Trial guides and helpers
 
+D12 accepts a typed decoder's rejection of `$.retries` or evidence of an explicit refusal. JIALAT reports a completed `throw` in the runtime diagnostic. The Python worker checks the final instruction and rejects bare reraises and invalid raise operands. These checks distinguish common crashes from explicit refusals. Review the submission to verify that its refusal tests the right condition. Use a matching runner and executable for each new pair. The frozen replay keeps its original scoring.
+
 The paired trials use the two 498-word guides in [trials/guides](trials/guides). The frozen reference replay keeps its own shorter guides and harness. [surface.py](trials/surface.py) adds the options that a JIALAT script already has: regular expressions, every search match, untracked files, a test timeout, and schemas with `float`, `Any`, `Dict`, `Literal` and optional keys. A caught `HelperError` carries the same message that a script sees.
 
 ### Python helper behavior in isolated trials

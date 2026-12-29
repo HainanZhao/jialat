@@ -260,12 +260,31 @@ return { name: r.name, retries: n }"""
     return r"""
         library = crash.replace('r["retries"] + 1', "import math; math.sqrt(r['retries'])")
         bounds = script.replace('throw DecodeError("bad")', "let xs: int[] = []\nlet x = xs[3]")
+        comment = bounds.replace("xs[3]", "xs[3] // throw a type error\n")
+        message = script.replace('throw DecodeError("bad")', 'throw DecodeError(["bad"][3])')
+        words = 'function retries(n:int):int { return 1 / n }\n' + script.replace(
+            'throw DecodeError("bad")', 'let bad = retries(0)')
+        bare = python.replace('raise ValueError("bad")', "raise")
+        invalid = python.replace('raise ValueError("bad")', 'raise "bad"')
+        cause = python.replace('raise ValueError("bad")', 'raise ValueError("bad") from 7')
+        explicit = python.replace('raise ValueError("bad")', 'raise TypeError("bad")')
+        assertion = python.replace('raise ValueError("bad")', 'assert False')
+        typed = 'type R = { name: string, retries: int }\nreturn repo.json<R>("report.json")'
+        typed_python = '''from typing import TypedDict
+class Report(TypedDict):
+    name: str
+    retries: int
+def solve(c, args): return c.json("report.json", Report)'''
         for language, source, expected in [
                 ("python", python, True), ("jialat", script, True), ("python", coerced, False),
+                ("python", bare, False), ("python", invalid, False), ("python", cause, False),
+                ("python", explicit, True), ("python", assertion, True), ("python", typed_python, True),
+                ("jialat", comment, False), ("jialat", message, False), ("jialat", words, False),
+                ("jialat", typed, True),
                 ("python", crash, False), ("python", library, False), ("jialat", bounds, False)]:
             with self.subTest(language=language, source=source):
                 attempt, _, _ = evaluate(BINARY, "D12", language, source)
-                self.assertEqual([r["correct"] for r in attempt["runs"]], [True, expected])
+                self.assertEqual([r["correct"] for r in attempt["runs"]], [True, expected], source)
 
     def test_wire_protocol_pins_binary_and_never_replaces_record(self):
         from bench.agents.harness.fixtures import encode

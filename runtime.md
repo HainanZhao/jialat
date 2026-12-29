@@ -133,6 +133,8 @@ return preview(repo)
 
 A helper can borrow a declared handle. The checker follows the handle back to the caller and authorizes all reachable methods before execution. A caught read error still requires permission to read. Use `throw DecodeError("reason")` inside a guard. The recoverable categories are `IOError`, `DecodeError` and `EncodeError`. A `catch` expression can read the error code and message. Arithmetic and indexing traps still terminate the invocation.
 
+An uncaught explicit `throw` adds `"deliberate": true` to the execution diagnostic once the message evaluates successfully. A trap while evaluating the message carries no such flag. Privacy refusals and restricted answer modes still withhold these details.
+
 [The input example](examples/input.jlt) defines tagged cases. Construct them with `Found("Ada")` or `Missing(7)`. Each `match` must cover every tag exactly once. JSON represents a variant with a `kind` field and the payload fields. Double braces produce literal braces in strings. A single pair interpolates a scalar expression.
 
 Named string choices have a closed set of values. The checker validates constant arguments, assignments, defaults, comparisons and returns. Decoded JSON is checked at the input boundary. Arbitrary strings cannot be used as choices. JSON Schema lists the allowed values in `enum`.
