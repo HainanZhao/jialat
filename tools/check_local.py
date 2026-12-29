@@ -94,8 +94,8 @@ def check(binary, node, root):
         git_run("add", "--", str(path.relative_to(repo)))
         require(script("changed", *runner)["status"] == status, "changed test " + status)
     require(script("find", *read, args={"text": "ERROR"}) == 1, "literal search")
-    # The SSH fixture runs separately. These two examples describe future features.
-    names = {p.stem for p in EXAMPLES.glob("*.jlt")} - {"remote", "issues", "verify"}
+    # The SSH fixture runs separately.
+    names = {p.stem for p in EXAMPLES.glob("*.jlt")} - {"remote"}
     require(checked == names, f"Update smoke checks for {sorted(names ^ checked)}")
     print(f"{len(checked)} local examples passed")
 

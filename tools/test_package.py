@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from package import archive, unpack
+from package import FILES, ROOT, archive, unpack
 
 
 class PackagingTests(unittest.TestCase):
@@ -16,6 +16,11 @@ class PackagingTests(unittest.TestCase):
         archive(self.package, "jialat", self.payload)
         self.data = self.package.read_bytes()
         self.digest = hashlib.sha256(self.data).hexdigest()
+
+    def test_all_runnable_examples_are_packaged(self):
+        expected = {"examples/" + p.name for p in (ROOT / "examples").glob("*.jlt")}
+        self.assertEqual({name for name in FILES if name.endswith(".jlt")}, expected)
+        self.assertIn("examples/latency.json", FILES)
 
     def test_stable_archive_and_verified_round_trip(self):
         archive(self.package, "jialat", dict(reversed(list(self.payload.items()))))

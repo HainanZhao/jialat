@@ -11,9 +11,17 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 import acceptance
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("runtime.md", "examples/compute.jlt", "examples/find.jlt",
-         "examples/latency.jlt", "examples/latency.json", "examples/ready.jlt",
-         "examples/log.jlt", "examples/build.jlt")
+# Keep an explicit distribution list. A stray local file in examples/
+# must never end up in a release archive.
+FILES = (
+    "runtime.md", "tools/check_local.py", "tools/local_ssh.py",
+    "examples/build.jlt", "examples/changed.jlt", "examples/cleanup.jlt",
+    "examples/compute.jlt", "examples/cron.jlt", "examples/diagnostics.jlt",
+    "examples/find.jlt", "examples/health.jlt", "examples/input.jlt",
+    "examples/latency.jlt", "examples/latency.json", "examples/log.jlt",
+    "examples/oversized.jlt", "examples/ready.jlt", "examples/remote.jlt",
+    "examples/report.jlt", "examples/review.jlt", "examples/workspace.jlt",
+)
 
 
 def build():
@@ -91,6 +99,11 @@ def main():
         checksum = package.with_suffix(".zip.sha256")
         checksum.write_bytes(f"{digest}  {package.name}\n".encode("ascii"))
         unpack(package, checksum.read_text().split()[0], binary.name, payload, Path(clean))
+        for name in FILES:
+            if name.endswith(".jlt"):
+                subprocess.run([Path(clean) / binary.name, "inspect", name, "--require-permissions"],
+                               cwd=clean, env=dict(PATH=""), capture_output=True,
+                               timeout=15, check=True)
         acceptance.main(Path(clean) / binary.name, Path(clean))
         package.replace(dist / package.name)
         checksum.replace(dist / checksum.name)

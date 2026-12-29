@@ -37,7 +37,7 @@ repo.diffSinceStart()
 
 If the change should be undone, `writer.undo(receipt)` checks the affected versions first. It cannot discard unrelated changes by resetting the workspace. It does not undo commands, network requests or other effects.
 
-A [saved task](examples/verify.jlt) combines the steps for an already authorized change. It applies immediately and leaves the edit in place even if verification fails. The host must record write receipts as they occur, including on task errors, and expose them in failure metadata. Use the interactive sequence for review before writing. A read-only [search task](examples/find.jlt) returns just a count. See [result views](results.md) for what reaches the model.
+A [saved task](proposals/verify.jlt) combines the steps for an already authorized change. It applies immediately and leaves the edit in place even if verification fails. The host must record write receipts as they occur, including on task errors, and expose them in failure metadata. Use the interactive sequence for review before writing. A read-only [search task](examples/find.jlt) returns just a count. See [result views](results.md) for what reaches the model.
 
 ## What to bind
 

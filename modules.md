@@ -27,7 +27,7 @@ Issues.search(query: string): Issue[] throws ModuleError
 type Issue = { id: int, title: string, open: bool }
 ```
 
-The [demo](tools/demo.py) implements the equivalent of the [example task](examples/issues.jlt) in Python. It exercises a local provider and a two-page MCP fixture in memory, checks that the returned records agree and prints the compact view. No JIALAT execution, real server launch or HTTP connection occurs.
+The [demo](tools/demo.py) implements the equivalent of the [example task](proposals/issues.jlt) in Python. It exercises a local provider and a two-page MCP fixture in memory, checks that the returned records agree and prints the compact view. No JIALAT execution, real server launch or HTTP connection occurs.
 
 ## Adding a module
 

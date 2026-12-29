@@ -46,7 +46,8 @@ class CatalogTests(unittest.TestCase):
         extensions = [Module.load(p) for p in (ROOT / "modules").glob("*.json")]
         methods = lookup(None, extensions)["methods"]
         language = (ROOT / "language.md").read_text()
-        for path in (ROOT / "examples").glob("*.jlt"):
+        scripts = list((ROOT / "examples").glob("*.jlt"))
+        for path in scripts + list((ROOT / "proposals").glob("*.jlt")):
             source = path.read_text()
             self.assertNotRegex(source, r"\bvar\b")
             if path.stem in ("compute", "report", "input"):

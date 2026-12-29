@@ -1,12 +1,12 @@
 # JIALAT 0.2 runtime
 
-This is the executable subset of the [language proposal](language.md). It runs trusted local programs. The checker and scoped filesystem access do not provide an OS sandbox for untrusted native code.
+This is the executable subset of the [language proposal](https://github.com/HainanZhao/jialat/blob/main/language.md). It runs trusted local programs. The checker and scoped filesystem access do not provide an OS sandbox for untrusted native code.
 
-The scripts in [examples](examples) have exact permission headers, except for two design examples. `issues.jlt` requires the planned extension host and `verify.jlt` requires guarded editing.
+Every script in [examples](examples) runs on this version and has an exact permission header. The separate [design sketches](https://github.com/HainanZhao/jialat/tree/main/proposals) in the source repository require a future extension host or guarded editing.
 
 ## Run a program
 
-A single executable contains the parser, checker, task interpreter, file search, JSON decoder and Cranelift JIT. There are no runtime package installs. Run `cargo build --release --locked` at the project root first. The following examples use the release build.
+A single executable contains the parser, checker, task interpreter, file search, JSON decoder and Cranelift JIT. There are no runtime package installs. In an extracted package, set `J=./jialat` and skip the first assignment below. In a source checkout, run `cargo build --release --locked` at the project root first.
 
 ```sh
 J=./target/release/jialat
@@ -118,7 +118,7 @@ A helper can borrow a declared handle. The checker follows the handle back to th
 
 A script can start with record declarations and use top-level statements. End with `return`. A return value such as `return { hits, over }` infers the field names and types. `inspect` shows the result type and which conventional handles the script uses. Each requires an explicit CLI grant. Use a named task for typed inputs or custom handle names.
 
-The [CI example](bench/tasks/workflows/triage.jlt) reads a typed array, filters out quarantined or exhausted tests and creates a JSON file. Flat records share their field names in memory. Simple comparisons can filter rows before constructing projected values. Unsupported predicates use the normal evaluator.
+The [CI example](https://github.com/HainanZhao/jialat/blob/main/bench/tasks/workflows/triage.jlt) reads a typed array, filters out quarantined or exhausted tests and creates a JSON file. Flat records share their field names in memory. Simple comparisons can filter rows before constructing projected values. Unsupported predicates use the normal evaluator.
 
 ## Agent toolkit
 
@@ -373,14 +373,14 @@ cargo clippy --release --all-targets --locked -- -D warnings
 python3 tools/acceptance.py target/release/jialat
 ```
 
-On Windows the native Cargo build produces `target\release\jialat.exe`. The optional [acceptance driver](tools/acceptance.py) uses Python's standard library to run the child with an empty PATH and check its answers. The [Rust integration tests](tests/cli.rs) also clear PATH, including checks for malformed data, rejected access, links on Unix, previews, ignore rules, input over stdin and a generated function called twice with different arguments.
+On Windows the native Cargo build produces `target\release\jialat.exe`. The optional [acceptance driver](https://github.com/HainanZhao/jialat/blob/main/tools/acceptance.py) uses Python's standard library to run the child with an empty PATH and check its answers. The [Rust integration tests](https://github.com/HainanZhao/jialat/blob/main/tests/cli.rs) also clear PATH, including checks for malformed data, rejected access, links on Unix, previews, ignore rules, input over stdin and a generated function called twice with different arguments.
 
 Use trusted scripts and inputs. [Run limits](#bound-a-run) are optional and do not isolate a script or its child processes from the host.
 
 ### Test the installed CLI locally
 
 On macOS with Python 3.9+, Git, Node 22.18+ and OpenSSH, run the following
-from a trusted checkout. The argument to `--node` also works if your shell
+from a trusted checkout or extracted package. The argument to `--node` also works if your shell
 loads Node through a version manager.
 
 ```sh
@@ -388,7 +388,7 @@ python3 -B tools/check_local.py --node "$(node -p process.execPath)" --ssh
 ```
 
 The [local check](tools/check_local.py) uses `jialat` from PATH. Pass
-`target/release/jialat` as the first argument to check a new build. It
+`target/release/jialat` as the first argument to check a new build or `./jialat` to check the extracted package. It
 creates a temporary Git repository and exercises the runnable examples with
 a cleared PATH, including a real passing and failing test, log continuation,
 scoped output and a cron preview. Omit `--ssh` to skip the loopback service.
@@ -399,8 +399,8 @@ examples remain proposals.
 
 On a native 64-bit build host with Rust 1.101.0 and Python 3.9 or newer, run
 `python3 -B tools/package.py`. It builds the locked release with local build
-paths remapped, packages the executable, runtime guide and smoke examples,
-then verifies the ZIP and runs the extracted executable from a clean directory
+paths remapped, packages the executable, runtime guide, runnable examples and optional local checks,
+then verifies the ZIP, inspects every script and runs the extracted executable from a clean directory
 with an empty PATH. The ZIP and its SHA-256 sidecar appear under `dist/`
 only after the checks pass. The checksum detects changes against a trusted
 digest. Publishing and signing are separate release steps.

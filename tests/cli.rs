@@ -1950,10 +1950,6 @@ fn runnable_examples_have_exact_headers_and_matching_schemas() {
             continue;
         }
         let file = path.file_name().unwrap().to_str().unwrap();
-        // The extension host and guarded editing examples are language proposals.
-        if matches!(file, "issues.jlt" | "verify.jlt") {
-            continue;
-        }
         let relative = format!("examples/{file}");
         let report = run(&["inspect", &relative, "--require-permissions"]);
         let schema = run(&["schema", &relative, "--require-permissions"]);
