@@ -8,10 +8,10 @@ import subprocess
 import sys
 import threading
 import time
-from typing import TypedDict
+from typing import Optional, TypedDict
 
-from ..harness.bridge import Bridge
-from ..harness.client import Client, Error
+from .helpers import Helpers, Recoverable
+from ..harness.client import Error
 from ..harness.fixtures import encode
 from ..harness.oracle import Result, parse
 
@@ -37,6 +37,8 @@ def python_type(value, depth=0):
         raise InvalidFrame
     if isinstance(value, str) and value in ("str", "bool", "int"):
         return {"str": str, "bool": bool, "int": int}[value]
+    if isinstance(value, list) and len(value) == 2 and value[0] == "optional":
+        return Optional[python_type(value[1], depth+1)]
     if isinstance(value, list) and len(value) == 1:
         return list[python_type(value[0], depth+1)]
     if isinstance(value, dict) and all(k.isidentifier() and not k.startswith("_") for k in value):
@@ -122,7 +124,8 @@ def exchange(channel, host, source, inputs, inspect, limit):
     if ready != ["ready"]:
         raise Unavailable("worker did not confirm isolation")
     channel.send([source, inputs, inspect])
-    bridge = Bridge(host)
+    bridge = Helpers(host)
+    failures = {}
     calls = 0
     while True:
         msg = channel.read()
@@ -134,14 +137,25 @@ def exchange(channel, host, source, inputs, inspect, limit):
             _, op, args = msg
             if type(op) is not str or not isinstance(args, dict):
                 raise InvalidFrame
-            if op == "repo.json":
-                if set(args) != {"path", "schema"}:
-                    raise InvalidFrame
-                result = Client(bridge.request).json(args["path"], python_type(args["schema"]))
+            try:
+                if op == "repo.json":
+                    if set(args) != {"path", "schema"}:
+                        raise InvalidFrame
+                    result = bridge.json(args["path"], python_type(args["schema"]))
+                else:
+                    result = bridge.request(op, args)
+            except Recoverable as error:
+                # The worker can catch the category or propagate a ticket.
+                # Only the parent may supply the actual diagnostic.
+                failures[calls] = error.diagnostic
+                channel.send(["error", error.code, calls])
             else:
-                result = bridge.request(op, args)
-            channel.send(result)
+                channel.send(["value", result])
             continue
+        if tag == "unhandled" and len(msg) == 2:
+            if type(msg[1]) is not int or msg[1] not in failures:
+                raise InvalidFrame
+            return Result(1, b"", encode(failures[msg[1]]))
         if tag == "syntax" and inspect and len(msg) == 2:
             result = failure(f"invalid syntax at line {bounded_line(msg[1])}", phase="parse")
         elif inspect and msg == ["checked"]:
@@ -171,7 +185,7 @@ def execute(host, source, inputs=None, *, inspect=False, seconds=30, memory_mib=
     with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-u", WORKER],
                           env={}, cwd="/", close_fds=True, start_new_session=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, bufsize=0) as proc:
+                          stderr=subprocess.DEVNULL, bufsize=0) as proc:
         watcher = threading.Thread(target=monitor,
                                    args=(proc, stop, reason, deadline, memory_mib, info))
         watcher.start()

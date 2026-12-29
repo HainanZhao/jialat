@@ -6,6 +6,7 @@ from pathlib import Path
 import resource
 import sys
 import typing
+import types
 
 
 def isolate():
@@ -27,10 +28,17 @@ def isolate():
     raise RuntimeError("sandbox read probe failed")
 
 
+class HelperError(Exception):
+    def __init__(self, code, ticket):
+        self.code = code
+        self.ticket = ticket
+        super().__init__(code)
+
+
 def send(*args):
     data = json.dumps(args, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
-    sys.stdout.buffer.write(data + b"\n")
-    sys.stdout.buffer.flush()
+    protocol.write(data + b"\n")
+    protocol.flush()
 
 
 def receive():
@@ -39,12 +47,19 @@ def receive():
 
 def request(name, args):
     send("call", name, args)
-    return receive()
+    reply = receive()
+    if reply[0] == "error":
+        raise HelperError(reply[1], reply[2])
+    return reply[1]
 
 
 def schema(t):
     if t in (str, bool, int):
         return t.__name__
+    if typing.get_origin(t) in (typing.Union, getattr(types, "UnionType", typing.Union)):
+        variants = typing.get_args(t)
+        if len(variants) == 2 and type(None) in variants:
+            return ["optional", schema(next(v for v in variants if v is not type(None)))]
     if typing.get_origin(t) is list:
         return [schema(typing.get_args(t)[0])]
     if isinstance(t, type) and issubclass(t, dict) and hasattr(t, "__annotations__"):
@@ -65,6 +80,13 @@ def main():
         def json(self, path, kind):
             return request("repo.json", dict(path=path, schema=schema(kind)))
 
+    # Use a separate descriptor for protocol frames. Even native writes
+    # to stdout/stderr are discarded, never parsed or copied to logs.
+    global protocol
+    protocol = os.fdopen(os.dup(1), "wb")
+    with open(os.devnull, "wb") as sink:
+        os.dup2(sink.fileno(), 1)
+        os.dup2(sink.fileno(), 2)
     isolate()
     send("ready")
     source, inputs, inspect = receive()
@@ -77,10 +99,12 @@ def main():
         send("checked")
         return
     try:
-        scope = {"__name__": "__main__", "Client": Client}
+        scope = {"__name__": "__main__", "Client": Client, "HelperError": HelperError}
         exec(code, scope)
         value = scope["solve"](Remote(request), inputs)
         send("result", value)
+    except HelperError as exc:
+        send("unhandled", exc.ticket)
     except BaseException as exc:
         # A message, repr or source line may contain input data.
         line = 0

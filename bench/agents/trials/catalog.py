@@ -101,8 +101,12 @@ def prompt(binary, case, language):
             catalog.append("repo.json" + builtins["repo"]["json"])
         for handle in ("text", "json"):
             catalog.extend(f"{handle}.{k}{v}" for k, v in builtins[handle].items())
-    if language == "python" and fields:
-        catalog.append("Records are dictionaries. T[] means a list and T? permits None.")
+    if language == "python":
+        catalog.append("Recoverable failures raise HelperError with a code. Prints are discarded.")
+        if "repo.read" in case.grants:
+            catalog.append("Use typing.Optional[T] for nullable values. All declared keys are required.")
+        if fields:
+            catalog.append("Records are dictionaries. T[] means a list and T? permits None.")
     for name, shape in sorted(fields.items()):
         line = f"{name} = {shape}"
         if language == "python":
