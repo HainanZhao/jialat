@@ -88,6 +88,24 @@ the answer reaches the agent.
 - Back token claims with a reproducible benchmark. Name the tokenizer and the
   alternative it was compared with.
 
+## Performance rules
+
+- Every loop over typed data must beat the equivalent Python loop, including
+  loops over integers, booleans and records. Being slower is a bug.
+- Do not allocate memory per iteration on the hot path. Resolve names to slots
+  before the loop runs.
+- Store typed arrays and record columns contiguously, so that a loop reads only
+  the fields it uses.
+- Use SIMD where a benchmark shows a gain. Results must be identical on every
+  platform and at every vector width. An explicit loop keeps its written order
+  of floating-point operations.
+- Speed never removes a check. Overflow, bounds, non-finite values and budgets
+  behave the same in compiled and interpreted code.
+- Cranelift is the compiler backend. Replace it, or add hand-written native
+  kernels, where measurements show that it is the bottleneck.
+- Profile the whole run before optimizing. Startup and decoding often cost more
+  than the loop.
+
 ## Checks
 
 Run these before committing. They match
