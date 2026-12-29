@@ -653,6 +653,12 @@ impl<'a> Host<'a> {
         if !matches!(self.entry.needs[name].as_str(), "ReadDir" | "WriteDir") {
             privacy::value(&result)?;
         }
+        // Check externally supplied Git codes against the closed set used
+        // by exhaustive matches. Other adapters generate their own values.
+        if self.entry.needs[name] == "Git" && op == "status" {
+            let ty = &crate::catalog::find("Git", "status").unwrap().result;
+            return typed(self.program, ty, result, "Git status");
+        }
         Ok(result.into())
     }
     fn eval(&mut self, e: &Expr) -> Result<Data> {
@@ -679,6 +685,13 @@ impl<'a> Host<'a> {
             }
             Match(subject, arms) => {
                 let mut obj = self.eval(subject)?.value();
+                if let Some(tag) = obj.as_str() {
+                    let arm = arms
+                        .iter()
+                        .find(|arm| arm.literal && arm.tag == tag)
+                        .context("unknown literal case")?;
+                    return self.eval(&arm.value);
+                }
                 let tag = obj["kind"].as_str().context("expected variant")?;
                 let arm = arms
                     .iter()

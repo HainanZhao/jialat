@@ -53,7 +53,9 @@ fn document(
         if definitions.get(&name).is_some() {
             continue;
         }
-        let definition = if let Some(cases) = records.variants.get(&name) {
+        let definition = if records.is_literal(&name) {
+            json!({"type":"string","enum":records.variants[&name].keys().collect::<Vec<_>>()})
+        } else if let Some(cases) = records.variants.get(&name) {
             let mut options = vec![];
             for (tag, fields) in cases {
                 let mut props = json!({"kind":{"const":tag}});

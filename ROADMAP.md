@@ -71,9 +71,9 @@ Build a complete path from typed data through local computation to an explicitly
 - [x] Generate machine-readable input and result schemas including nested records, defaults and tagged cases.
 - [ ] Add acyclic imports, exports and user-defined error categories. Reject ambiguous imports.
 
-### Type checking after the baseline
+### Type checking for 0.3
 
-- [ ] Start with closed string literal types for finite toolkit values such as `Tests.status`. Reject impossible comparisons during inspection and require exhaustive matches.
+- [x] Check named string choices, including `Tests.status`, during inspection and JSON decoding. Reject impossible comparisons and require exhaustive matches.
 - [ ] Narrow a checked local until a reachable reassignment invalidates the check. Cover branch joins and loop iterations.
 - [ ] Add `Map<K, V>` with nullable lookup for missing keys.
 - [ ] Infer callback parameter types from the collection and check every callback body for `map`, `filter` and `sortBy`. Use generic signatures internally. Defer user-defined generics until the evaluation demonstrates a need.

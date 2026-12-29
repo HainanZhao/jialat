@@ -3112,3 +3112,6 @@ mod privacy;
 
 #[path = "cli/capture.rs"]
 mod capture;
+
+#[path = "cli/choices.rs"]
+mod choices;

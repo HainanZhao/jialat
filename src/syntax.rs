@@ -72,6 +72,9 @@ pub type Cases = BTreeMap<String, Vec<(String, Ty)>>;
 pub struct Records {
     fields: BTreeMap<String, Fields>,
     pub variants: BTreeMap<String, Cases>,
+    // Literal sets share exhaustive case checking, but have no constructors
+    // or payload fields. Their wire representation is a plain JSON string.
+    literals: std::collections::BTreeSet<String>,
 }
 impl std::ops::Deref for Records {
     type Target = BTreeMap<String, Fields>;
@@ -85,16 +88,38 @@ impl std::ops::DerefMut for Records {
     }
 }
 impl Records {
+    pub fn add_literals(&mut self, name: String, cases: Cases) -> Result<()> {
+        ensure!(
+            !self.contains_key(&name) && !self.variants.contains_key(&name),
+            "duplicate or reserved type {name}"
+        );
+        self.literals.insert(name.clone());
+        self.variants.insert(name, cases);
+        Ok(())
+    }
+    pub fn is_literal(&self, name: &str) -> bool {
+        self.literals.contains(name)
+    }
+    pub fn literal_type<'a>(&self, ty: &'a Ty) -> Option<&'a str> {
+        match ty {
+            Ty::Record(name) if self.is_literal(name) => Some(name),
+            _ => None,
+        }
+    }
     pub fn constructor(&self, name: &str) -> Option<(&str, &[(String, Ty)])> {
-        self.variants.iter().find_map(|(ty, cases)| {
-            cases
-                .get(name)
-                .map(|fields| (ty.as_str(), fields.as_slice()))
-        })
+        self.variants
+            .iter()
+            .filter(|(ty, _)| !self.is_literal(ty))
+            .find_map(|(ty, cases)| {
+                cases
+                    .get(name)
+                    .map(|fields| (ty.as_str(), fields.as_slice()))
+            })
     }
 }
 #[derive(Debug, Clone)]
 pub struct Arm {
+    pub literal: bool,
     pub tag: String,
     pub names: Vec<String>,
     pub value: Expr,
@@ -321,6 +346,15 @@ impl<'a> Parser<'a> {
         self.depth -= 1;
         Ok(ty)
     }
+    fn literal(&mut self) -> Result<String> {
+        let token = self.peek();
+        ensure!(token.starts_with('"'), "expected quoted string literal");
+        self.i += 1;
+        match self.string(serde_json::from_str(token)?)? {
+            Expr::Str(value) => Ok(value),
+            _ => anyhow::bail!("literal choices cannot contain interpolation"),
+        }
+    }
     fn default_value(&mut self) -> Result<Option<Value>> {
         if !self.eat("=") {
             return Ok(None);
@@ -365,6 +399,20 @@ impl<'a> Parser<'a> {
             !records.contains_key(&name) && !records.variants.contains_key(&name),
             "duplicate type {name}"
         );
+        if self.peek().starts_with('"') {
+            let mut cases = Cases::new();
+            loop {
+                let value = self.literal()?;
+                ensure!(
+                    cases.insert(value, vec![]).is_none(),
+                    "duplicate string choice in {name}"
+                );
+                if !self.eat("|") {
+                    break;
+                }
+            }
+            return records.add_literals(name, cases);
+        }
         if !self.eat("{") {
             let mut cases = Cases::new();
             loop {
@@ -816,10 +864,17 @@ impl<'a> Parser<'a> {
             self.want("{")?;
             let mut arms = Vec::new();
             while !self.eat("}") {
-                let tag = self.ident()?;
-                self.want("(")?;
+                let literal = self.peek().starts_with('"');
+                let tag = if literal {
+                    self.literal()?
+                } else {
+                    self.ident()?
+                };
+                if !literal {
+                    self.want("(")?;
+                }
                 let mut names = Vec::new();
-                while !self.eat(")") {
+                while !literal && !self.eat(")") {
                     names.push(self.ident()?);
                     if !self.eat(",") {
                         self.want(")")?;
@@ -828,6 +883,7 @@ impl<'a> Parser<'a> {
                 }
                 self.want("=>")?;
                 arms.push(Arm {
+                    literal,
                     tag,
                     names,
                     value: self.expr(0)?,

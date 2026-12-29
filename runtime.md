@@ -115,6 +115,21 @@ A helper can borrow a declared handle. The checker follows the handle back to th
 
 [The input example](examples/input.jlt) defines tagged cases. Construct them with `Found("Ada")` or `Missing(7)`. Each `match` must cover every tag exactly once. JSON represents a variant with a `kind` field and the payload fields. Double braces produce literal braces in strings. A single pair interpolates a scalar expression.
 
+Named string choices have a closed set of values. The checker validates constant arguments, assignments, defaults, comparisons and returns. Decoded JSON is checked at the input boundary. Arbitrary strings cannot be used as choices. JSON Schema lists the allowed values in `enum`.
+
+```jialat
+type Mode = "fast" | "exact"
+
+function limit(mode: Mode): int {
+  return match mode {
+    "fast" => 20
+    "exact" => 100
+  }
+}
+```
+
+Each case must appear exactly once. A choice is a plain JSON string. For example, `Tests.status` has type `Outcome`, which accepts `"passed"`, `"failed"`, `"skipped"`, `"timeout"` and `"unknown"`. Comparing it with `"pased"` fails inspection before a tool can run. Other closed fields are `Manifest.adapter` (`ProjectAdapter`), `Error.code` (`ErrorCode`), `Temperature.source` (`TemperatureSource`) and the index and worktree codes in `Change` (`GitStatus`).
+
 `User?` accepts a user or `null`. Use `users.get(i)?.name ?? "unknown"` for a lazy fallback. `get` returns null outside the array while `users[i]` traps. A parameter check such as `if name != null` narrows the parameter inside the branch. Local variables that permit reassignment keep their declared type.
 
 ## Saved scripts

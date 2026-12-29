@@ -14,6 +14,35 @@ pub struct Contract {
 }
 pub fn builtins(records: &mut Records) -> Result<()> {
     use Ty::*;
+    for (name, values) in [
+        (
+            "Outcome",
+            &["passed", "failed", "skipped", "timeout", "unknown"][..],
+        ),
+        (
+            "ProjectAdapter",
+            &[
+                "cargo", "npm", "python", "go", "maven", "gradle", "deno", "composer", "dotnet",
+            ],
+        ),
+        (
+            "ErrorCode",
+            &["IOError", "EncodeError", "DecodeError", "ModuleError"],
+        ),
+        (
+            "TemperatureSource",
+            &["file", "hwmon", "macos", "unavailable"],
+        ),
+        (
+            "GitStatus",
+            &["", "M", "T", "A", "D", "R", "C", "U", "?", "!"],
+        ),
+    ] {
+        records.add_literals(
+            name.into(),
+            values.iter().map(|s| (s.to_string(), vec![])).collect(),
+        )?;
+    }
     for (name, fields) in [
         (
             "FileStat",
@@ -43,7 +72,7 @@ pub fn builtins(records: &mut Records) -> Result<()> {
             "Manifest",
             vec![
                 ("path", String),
-                ("adapter", String),
+                ("adapter", Record("ProjectAdapter".into())),
                 ("actions", String.list()),
             ],
         ),
@@ -59,8 +88,8 @@ pub fn builtins(records: &mut Records) -> Result<()> {
             "Change",
             vec![
                 ("path", String),
-                ("index", String),
-                ("worktree", String),
+                ("index", Record("GitStatus".into())),
+                ("worktree", Record("GitStatus".into())),
                 ("untracked", Bool),
                 ("original", String),
             ],
@@ -112,7 +141,7 @@ pub fn builtins(records: &mut Records) -> Result<()> {
                 ("truncated", Bool),
                 ("stdoutTail", optional(String)),
                 ("stderrTail", optional(String)),
-                ("status", String),
+                ("status", Record("Outcome".into())),
                 ("passed", optional(Int)),
                 ("failed", optional(Int)),
                 ("run", optional(Record("TestRun".into()))),
@@ -127,7 +156,10 @@ pub fn builtins(records: &mut Records) -> Result<()> {
                 ("tests", Record("Tests".into())),
             ],
         ),
-        ("Error", vec![("code", String), ("message", String)]),
+        (
+            "Error",
+            vec![("code", Record("ErrorCode".into())), ("message", String)],
+        ),
         ("FileInfo", vec![("path", String), ("bytes", Int)]),
         (
             "Disk",
@@ -139,7 +171,11 @@ pub fn builtins(records: &mut Records) -> Result<()> {
         ),
         (
             "Temperature",
-            vec![("available", Bool), ("celsius", Array), ("source", String)],
+            vec![
+                ("available", Bool),
+                ("celsius", Array),
+                ("source", Record("TemperatureSource".into())),
+            ],
         ),
         (
             "SystemInfo",
@@ -163,6 +199,20 @@ pub fn builtins(records: &mut Records) -> Result<()> {
             "reserved type {name}"
         );
     }
+    Ok(())
+}
+
+fn choice(records: &Records, name: &str, value: Option<&str>) -> Result<()> {
+    let cases = &records.variants[name];
+    ensure!(
+        value.is_some_and(|s| cases.contains_key(s)),
+        "expected {name}, choose {}",
+        cases
+            .keys()
+            .map(|s| format!("{s:?}"))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
     Ok(())
 }
 
@@ -194,6 +244,10 @@ pub fn validate(records: &Records, ty: &Ty, v: &mut Value, path: &str) -> Result
             for (i, row) in rows.iter_mut().enumerate() {
                 validate(records, &elem, row, &format!("{path}[{i}]"))?;
             }
+            true
+        }
+        Ty::Record(n) if records.is_literal(n) => {
+            choice(records, n, v.as_str()).with_context(|| format!("{path}: invalid {n}"))?;
             true
         }
         Ty::Record(n) => {
@@ -319,17 +373,75 @@ impl Checker<'_, '_> {
         self.names.insert(name.into(), ty);
         Ok(())
     }
-    fn expect(&mut self, expr: &Expr, ty: &Ty) -> Result<()> {
-        if let Expr::List(rows) = expr {
-            let ty = if let Ty::Optional(inner) = ty {
-                inner.as_ref()
-            } else {
-                ty
-            };
-            if rows.is_empty() {
-                ty.element()?;
-                return Ok(());
+    fn match_expr(
+        &mut self,
+        subject: &Expr,
+        arms: &[crate::syntax::Arm],
+        expected: Option<&Ty>,
+    ) -> Result<Ty> {
+        let Ty::Record(ty) = self.expr(subject, false)? else {
+            bail!("match requires a variant")
+        };
+        let cases = self
+            .program
+            .records
+            .variants
+            .get(&ty)
+            .context("match requires a variant")?;
+        let mut seen = BTreeSet::new();
+        let mut result = expected.cloned();
+        for arm in arms {
+            ensure!(
+                arm.literal == self.program.records.is_literal(&ty),
+                "incorrect pattern for {ty}"
+            );
+            ensure!(seen.insert(&arm.tag), "duplicate case {}", arm.tag);
+            let fields = cases
+                .get(&arm.tag)
+                .with_context(|| format!("unknown case {}", arm.tag))?;
+            ensure!(
+                fields.len() == arm.names.len(),
+                "wrong number of bindings for {}",
+                arm.tag
+            );
+            for (binding, (_, t)) in arm.names.iter().zip(fields) {
+                self.bind(binding, t.clone())?
             }
+            if let Some(t) = &result {
+                self.expect(&arm.value, t)?
+            } else {
+                result = Some(self.expr(&arm.value, false)?)
+            }
+            for binding in &arm.names {
+                self.names.remove(binding);
+            }
+        }
+        for tag in cases.keys() {
+            ensure!(seen.contains(tag), "missing case {tag}");
+        }
+        result.context("empty match")
+    }
+    fn expect(&mut self, expr: &Expr, ty: &Ty) -> Result<()> {
+        if let Expr::Match(subject, arms) = expr {
+            self.match_expr(subject, arms, Some(ty))?;
+            return Ok(());
+        }
+        let target = if let Ty::Optional(inner) = ty {
+            inner.as_ref()
+        } else {
+            ty
+        };
+        if let Expr::Str(value) = expr {
+            if let Some(name) = self.program.records.literal_type(target) {
+                return choice(&self.program.records, name, Some(value));
+            }
+        }
+        if let Expr::List(rows) = expr {
+            let element = target.element()?;
+            for item in rows {
+                self.expect(item, &element)?;
+            }
+            return Ok(());
         }
         let actual = self.expr(expr, false)?;
         ensure!(
@@ -487,11 +599,10 @@ impl Checker<'_, '_> {
                 let previous = self.in_text;
                 self.in_text = true;
                 for part in parts {
+                    let ty = self.expr(part, false)?;
                     ensure!(
-                        matches!(
-                            self.expr(part, false)?,
-                            Ty::String | Ty::Bool | Ty::Int | Ty::Float
-                        ),
+                        matches!(ty, Ty::String | Ty::Bool | Ty::Int | Ty::Float)
+                            || self.program.records.literal_type(&ty).is_some(),
                         "interpolation expects a scalar"
                     );
                 }
@@ -507,45 +618,7 @@ impl Checker<'_, '_> {
                 self.names.remove(binding);
                 result
             }
-            Match(subject, arms) => {
-                let Ty::Record(ty) = self.expr(subject, false)? else {
-                    bail!("match requires a variant")
-                };
-                let cases = self
-                    .program
-                    .records
-                    .variants
-                    .get(&ty)
-                    .context("match requires a variant")?;
-                let mut seen = BTreeSet::new();
-                let mut result = None;
-                for arm in arms {
-                    ensure!(seen.insert(&arm.tag), "duplicate case {}", arm.tag);
-                    let fields = cases
-                        .get(&arm.tag)
-                        .with_context(|| format!("unknown case {}", arm.tag))?;
-                    ensure!(
-                        fields.len() == arm.names.len(),
-                        "wrong number of bindings for {}",
-                        arm.tag
-                    );
-                    for (binding, (_, t)) in arm.names.iter().zip(fields) {
-                        self.bind(binding, t.clone())?
-                    }
-                    if let Some(t) = &result {
-                        self.expect(&arm.value, t)?
-                    } else {
-                        result = Some(self.expr(&arm.value, false)?)
-                    }
-                    for binding in &arm.names {
-                        self.names.remove(binding);
-                    }
-                }
-                for tag in cases.keys() {
-                    ensure!(seen.contains(tag), "missing case {tag}");
-                }
-                result.context("empty match")?
-            }
+            Match(subject, arms) => self.match_expr(subject, arms, None)?,
             Num(_) => Ty::Float,
             Int(_) => {
                 if !self.kernel {
@@ -577,6 +650,22 @@ impl Checker<'_, '_> {
                     return Ok(*inner);
                 }
                 let b = self.expr(r, false)?;
+                if matches!(op.as_str(), "==" | "!=") {
+                    for (ty, other, expression) in [(&a, &b, r.as_ref()), (&b, &a, l.as_ref())] {
+                        if let Some(name) = self.program.records.literal_type(ty) {
+                            if let Str(value) = expression {
+                                choice(&self.program.records, name, Some(value))?;
+                            } else {
+                                ensure!(
+                                    ty == other,
+                                    "expected {name} or a literal, got {}",
+                                    other.name()
+                                );
+                            }
+                            return Ok(Ty::Bool);
+                        }
+                    }
+                }
                 if matches!(op.as_str(), "==" | "!=")
                     && matches!(
                         (&a, &b),
@@ -833,8 +922,12 @@ impl Checker<'_, '_> {
                 self.info.errors.insert(code);
             }
             Return(expr) => {
-                let ty = self.expr(expr, false)?;
-                self.early.push(ty);
+                if let Some(ty) = &self.item.returns {
+                    self.expect(expr, ty)?;
+                } else {
+                    let ty = self.expr(expr, false)?;
+                    self.early.push(ty);
+                }
             }
             Effect(expr) => {
                 let call = if let Expr::Try(x) = expr {
@@ -891,16 +984,28 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
         c.statement(s, false)
             .with_context(|| format!("line {line}"))?;
     }
-    let actual = c
-        .expr(&item.result, false)
-        .with_context(|| format!("line {}", item.line))?;
-    let ty = item.returns.clone().unwrap_or_else(|| actual.clone());
-    ensure!(
-        accepts(&ty, &actual) && c.early.iter().all(|other| accepts(&ty, other)),
-        "{} must return {} on every path",
-        item.name,
-        ty.name()
-    );
+    let ty = if let Some(ty) = &item.returns {
+        c.expect(&item.result, ty).with_context(|| {
+            format!(
+                "line {}: {} must return {}",
+                item.line,
+                item.name,
+                ty.name()
+            )
+        })?;
+        ty.clone()
+    } else {
+        let actual = c
+            .expr(&item.result, false)
+            .with_context(|| format!("line {}", item.line))?;
+        ensure!(
+            c.early.iter().all(|other| accepts(&actual, other)),
+            "{} must return {} on every path",
+            item.name,
+            actual.name()
+        );
+        actual
+    };
     if !item.task {
         for error in &c.info.errors {
             ensure!(
