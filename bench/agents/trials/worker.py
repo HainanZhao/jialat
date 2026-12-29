@@ -29,10 +29,11 @@ def isolate():
 
 
 class HelperError(Exception):
-    def __init__(self, code, ticket):
+    def __init__(self, code, ticket, message=""):
         self.code = code
         self.ticket = ticket
-        super().__init__(code)
+        self.message = message
+        super().__init__(message or code)
 
 
 def send(*args):
@@ -49,34 +50,53 @@ def request(name, args):
     send("call", name, args)
     reply = receive()
     if reply[0] == "error":
-        raise HelperError(reply[1], reply[2])
+        raise HelperError(*reply[1:])
     return reply[1]
 
 
 def schema(t):
-    if t in (str, bool, int):
+    if t in (str, bool, int, float):
         return t.__name__
-    if typing.get_origin(t) in (typing.Union, getattr(types, "UnionType", typing.Union)):
-        variants = typing.get_args(t)
-        if len(variants) == 2 and type(None) in variants:
-            return ["optional", schema(next(v for v in variants if v is not type(None)))]
-    if typing.get_origin(t) is list:
-        return [schema(typing.get_args(t)[0])]
+    if t in (typing.Any, object):
+        return "any"
+    if t in (dict, typing.Dict):
+        return ["map", "any"]
+    if t in (list, typing.List):
+        return ["list", "any"]
+    kind, args = typing.get_origin(t), typing.get_args(t)
+    if kind in (typing.Union, getattr(types, "UnionType", typing.Union)):
+        if len(args) == 2 and type(None) in args:
+            return ["optional", schema(next(v for v in args if v is not type(None)))]
+    if kind is list:
+        return ["list", schema(args[0])]
+    if kind is dict and args[0] is str:
+        return ["map", schema(args[1])]
+    if kind is typing.Literal and all(type(v) is str for v in args):
+        return ["enum", list(args)]
     if isinstance(t, type) and issubclass(t, dict) and hasattr(t, "__annotations__"):
-        return {k: schema(v) for k, v in t.__annotations__.items()}
+        # Resolve names, so that postponed annotations work too.
+        hints = typing.get_type_hints(t, scope, scope)
+        return ["row", {k: schema(v) for k, v in hints.items()}, sorted(t.__required_keys__)]
     raise TypeError("unsupported schema")
+
+
+scope = {}
 
 
 def main():
     # Only the fixed client and computation modules are loaded before lockdown.
     import bisect, collections, collections.abc, dataclasses, datetime, decimal
     import fractions, functools, heapq, itertools, math, operator, re, statistics, string
+    import __future__, _strptime, base64, binascii, contextlib, copy, csv, difflib, enum, fnmatch, hashlib
+    import io, numbers, pathlib, pprint, random, shlex, struct, textwrap, unicodedata
+    import urllib.parse, uuid
     import socket, subprocess  # isolation probes can test actual OS denials
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness"))
-    from client import Client
-    sys.path.pop(0)
+    here = Path(__file__).resolve().parent
+    sys.path[:0] = [str(here.parent / "harness"), str(here)]
+    from surface import Surface
+    del sys.path[:2]
 
-    class Remote(Client):
+    class Remote(Surface):
         def json(self, path, kind):
             return request("repo.json", dict(path=path, schema=schema(kind)))
 
@@ -99,7 +119,7 @@ def main():
         send("checked")
         return
     try:
-        scope = {"__name__": "__main__", "Client": Client, "HelperError": HelperError}
+        scope.update(__name__="__main__", Client=Surface, HelperError=HelperError)
         exec(code, scope)
         value = scope["solve"](Remote(request), inputs)
         send("result", value)

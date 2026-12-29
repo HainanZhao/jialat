@@ -8,6 +8,9 @@ use std::{io::Read, path::Path};
 
 const MAX_FILE: u64 = 128 * 1024 * 1024;
 const MAX_ROWS: usize = 20;
+// Bounds for a script that visits every match.
+const MAX_HITS: usize = 100_000;
+const MAX_HIT_BYTES: usize = 16 * 1024 * 1024;
 
 fn metadata_name(name: &str) -> bool {
     [".git", ".hg", ".svn"]
@@ -74,6 +77,30 @@ pub struct Search {
     pub binary: u64,
     pub redactions: usize,
     pub protected: u64,
+    // Every match with its whole line, present only when the script visits them.
+    items: Vec<Value>,
+    item_bytes: usize,
+    all: std::rc::Rc<Value>,
+    // A few files that were left out because of their contents.
+    pub skipped: Vec<String>,
+}
+impl Search {
+    pub fn matches(&self) -> Result<std::rc::Rc<Value>> {
+        ensure!(
+            self.total <= MAX_HITS as u64,
+            "search has {} matches, too many to visit. Narrow inFiles, or use count()",
+            self.total
+        );
+        ensure!(
+            self.item_bytes <= MAX_HIT_BYTES,
+            "search results exceed 16 MiB. Narrow inFiles, or use count()"
+        );
+        ensure!(
+            self.all.as_array().map(Vec::len) == Some(self.total as usize),
+            "search results unavailable"
+        );
+        Ok(self.all.clone())
+    }
 }
 // Keep regex limits identical for searches and in-memory line filters.
 // A caller-supplied pattern must never be echoed in a parse error.
@@ -101,6 +128,7 @@ pub fn search(
     pattern: &str,
     regex: bool,
     preview: bool,
+    complete: bool,
 ) -> Result<Search> {
     ensure!(
         !query.is_empty() && !query.contains(['\n', '\r', '\0']),
@@ -114,10 +142,13 @@ pub fn search(
         minimum: None,
         matcher,
         preview,
+        complete,
         ignores: vec![],
         out: Search::default(),
     };
     scan.walk(root, "", 0)?;
+    let items = std::mem::take(&mut scan.out.items);
+    scan.out.all = std::rc::Rc::new(Value::Array(items));
     Ok(scan.out)
 }
 struct Scan<'a> {
@@ -126,6 +157,7 @@ struct Scan<'a> {
     minimum: Option<i64>,
     matcher: GlobMatcher,
     preview: bool,
+    complete: bool,
     ignores: Vec<Gitignore>,
     out: Search,
 }
@@ -165,7 +197,10 @@ impl Scan<'_> {
                 self.ignores.push(builder.build()?);
             }
         }
-        if self.minimum.is_some() || (self.preview && self.out.rows.len() < MAX_ROWS) {
+        if self.minimum.is_some()
+            || self.complete
+            || (self.preview && self.out.rows.len() < MAX_ROWS)
+        {
             entries
                 .sort_by_cached_key(|(name, d)| if *d { format!("{name}/") } else { name.clone() });
         }
@@ -199,24 +234,32 @@ impl Scan<'_> {
         Ok(())
     }
 
+    fn skip(&mut self, path: &str) {
+        if self.out.skipped.len() < 3 {
+            self.out.skipped.push(path.to_owned());
+        }
+    }
+
     // Screen the entire snapshot before matching. In particular, a private
     // key header or a multiline assignment can be outside the requested line.
     fn scan(&mut self, dir: &Dir, name: &str, path: &str) -> Result<()> {
         let data = load(dir, name, MAX_FILE)?;
         if data.contains(&0) {
             self.out.binary += 1;
+            self.skip(path);
             return Ok(());
         }
         let view = match privacy::screen(path, String::from_utf8(data).context("invalid UTF-8")?) {
             Ok(view) => view,
             Err(error) if error.is::<privacy::Blocked>() => {
                 self.out.protected += 1;
+                self.skip(path);
                 return Ok(());
             }
             Err(error) => return Err(error),
         };
         self.out.redactions += view.hidden.len();
-        if !self.preview && self.regex.is_none() && view.hidden.is_empty() {
+        if !self.preview && !self.complete && self.regex.is_none() && view.hidden.is_empty() {
             self.out.total += view.text.matches(self.query).count() as u64;
             return Ok(());
         }
@@ -241,10 +284,31 @@ impl Scan<'_> {
         let visible = &line[left..right];
         let mut record = |offset: usize| {
             self.out.total += 1;
-            if !self.preview || self.out.rows.len() == MAX_ROWS {
+            let shown = self.preview && self.out.rows.len() < MAX_ROWS;
+            let kept = self.complete
+                && self.out.total <= MAX_HITS as u64
+                && self.out.item_bytes <= MAX_HIT_BYTES;
+            if kept {
+                self.out.item_bytes += line.len() + path.len() + 64;
+            }
+            // A partial list is unusable. Release it and keep counting for
+            // previews and count(), without copying the over-budget line.
+            let kept = kept && self.out.item_bytes <= MAX_HIT_BYTES;
+            if !kept && !self.out.items.is_empty() {
+                self.out.items = Vec::new();
+            }
+            if !shown && !kept {
                 return;
             }
             let col = line[..left + offset].chars().count() + 1;
+            if kept {
+                self.out
+                    .items
+                    .push(json!({"path":path,"line":number,"column":col,"text":line}));
+            }
+            if !shown {
+                return;
+            }
             let skip = col.saturating_sub(61);
             let mut chars = line.chars().skip(skip);
             let mut snippet = String::new();
@@ -292,6 +356,7 @@ pub fn files(root: &Dir, pattern: &str, minimum: i64) -> Result<Value> {
         minimum: Some(minimum),
         matcher: glob(pattern)?,
         preview: false,
+        complete: false,
         ignores: vec![],
         out: Search::default(),
     };

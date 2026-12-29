@@ -3134,6 +3134,9 @@ mod strings;
 #[path = "cli/growth.rs"]
 mod growth;
 
+#[path = "cli/search.rs"]
+mod search;
+
 #[test]
 fn log_views_only_remove_lf_and_crlf_and_resume_after_original_bytes() {
     let ws = Workspace::new();

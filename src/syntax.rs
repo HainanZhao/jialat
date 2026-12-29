@@ -30,7 +30,7 @@ impl Ty {
             Self::Int => "int",
             Self::Bool => "bool",
             Self::Document => "Document",
-            Self::Hits => "Hit[]",
+            Self::Hits => "Search",
             Self::Json => "Json",
             Self::Null => "null",
             Self::Optional(t) => return format!("{}?", t.name()),

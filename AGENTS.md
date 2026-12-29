@@ -106,6 +106,14 @@ the answer reaches the agent.
 - Profile the whole run before optimizing. Startup and decoding often cost more
   than the loop.
 
+## Use JIALAT ourselves
+
+- Write new repository scripts in JIALAT when it can do the job. This covers
+  searching, reading logs and summarizing results. When it cannot, record the
+  missing feature in [ROADMAP.md](ROADMAP.md).
+- Checks that judge JIALAT itself stay independent of it: leak tests, reference
+  answers and the Python side of comparisons. A bug must not hide itself.
+
 ## Checks
 
 Run these before committing. They match

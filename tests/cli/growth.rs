@@ -149,7 +149,12 @@ fn return_paths_share_one_type_without_accepting_misspellings() {
     rejected(&status(r#"{ status: "skipped" }"#), "on every path");
     // An arbitrary string is not a member of the closed set.
     let dynamic = status("{ status: s, ok: false }").replace("if n", "let s = \"skipped\"\nif n");
-    rejected(&dynamic, "expected Outcome, got string");
+    rejected(
+        &dynamic,
+        "expected Outcome, got string. Declare it as let s: Outcome = ...",
+    );
+    let fixed = dynamic.replace("let s =", "let s: Outcome =");
+    invoke(&["inspect", "-"], &fixed, true);
 
     for (src, input, expected) in [
         ("task t(n: int) { if n > 0 { return { line: n } }\nreturn null }", 3, json!({"line":3})),
@@ -203,6 +208,45 @@ fn scripts_can_reuse_toolkit_type_names() {
     }
 }
 
+// Loop variables may borrow text from the array or column that holds it.
+#[test]
+fn scalars_and_borrowed_text_keep_their_values_after_the_source_changes() {
+    let src = r#"type R = { k: string, n: int, f: float64, b: bool }
+let words = ["a", "é", "bb"]
+let rows: R[] = [R { k: "x", n: 1, f: 1.5, b: true }, R { k: "y", n: 2, f: 2.0, b: false }]
+let kept: string[] = []
+let last = ""
+for w in words {
+  last = w
+  if w != "bb" { kept.push(w) }
+  words.push(w)
+}
+let seen: Map<string, int> = {}
+let sums: float64[] = []
+let flags: bool[] = []
+for r in rows {
+  seen[r.k] = (seen.get(r.k) ?? 0) + r.n
+  sums.push(r.f + 0.5)
+  flags.push(not r.b)
+  last = r.k
+}
+let ids: Map<int, string> = {}
+for w in words { ids[w.length()] = w }
+let opt: string?[] = ["q", null]
+let blanks = 0
+for o in opt { if (o ?? "none") == "none" { blanks = blanks + 1 } }
+let ints: int?[] = [1, null, 3]
+let total = 0
+for i in ints { total = total + (i ?? 10) }
+return { words, kept, last, seen, sums, flags, ids, blanks, total, text: "{last}-{total}-{flags[0]}-{sums[1]}", neg: -total, big: 9223372036854775807, same: rows[0].k == "x" and rows[1].n == 2, sorted: words.sortBy(w => w), lens: words.map(w => w.length()) }
+"#;
+    let expected: Value = serde_json::from_str(
+        r#"{"big":9223372036854775807,"blanks":1,"flags":[false,true],"ids":{"1":"é","2":"bb"},"kept":["a","é"],"last":"y","lens":[1,1,2,1,1,2],"neg":-14,"same":true,"seen":{"x":1,"y":2},"sorted":["a","a","bb","bb","é","é"],"sums":[2.0,2.5],"text":"y-14-false-2.5","total":14,"words":["a","é","bb","a","é","bb"]}"#,
+    )
+    .unwrap();
+    assert_eq!(ok(src), expected);
+}
+
 #[test]
 fn toolkit_type_aliases_leave_variables_and_wire_names_alone() {
     let src = r#"type Hit = { id:int }
@@ -238,6 +282,32 @@ fn push_inspection_distinguishes_simple_filters_and_effects() {
     let report = invoke(&["inspect", "-"], effect, true);
     assert_eq!(report["permissions"]["required"], json!(["repo.read"]));
     invoke(&["run", "-", "--allow", "none"], effect, false);
+}
+
+#[test]
+fn text_filters_can_push_matching_lines() {
+    let src = r#"let xs = ["error a", "ok b", "error c"]
+let copy = xs
+let o: string[] = []
+for x in xs { if x.contains("error") { o.push(x) } }
+for x in xs { if x.contains("error") { xs.push(x) } }
+let maybe: string?[] = [null]
+for x in xs { if x.endsWith("c") { maybe.push(x) } }
+return { o, xs, copy, maybe }
+"#;
+    assert_eq!(
+        ok(src),
+        json!({
+            "o":["error a","error c"],
+            "xs":["error a","ok b","error c","error a","error c"],
+            "copy":["error a","ok b","error c"],
+            "maybe":[null,"error c","error c"]
+        })
+    );
+    let modes = invoke(&["inspect", "-"], src, true)["loops"].clone();
+    for mode in modes.as_array().unwrap() {
+        assert_eq!(mode["mode"], "specialized");
+    }
 }
 
 #[test]

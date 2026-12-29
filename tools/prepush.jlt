@@ -1,0 +1,38 @@
+permissions { repo.files, repo.read, repo.search, repo.exists }
+
+// Check documents and scripts before a push: no local paths, no broken links.
+type Broken = { file: string, link: string }
+
+let paths: string[] = []
+for marker in ["/Users/", "/private/tmp"] {
+  for files in ["**/*.md", "**/*.jlt", "*.sh", ".github/**/*.yml"] {
+    for hit in repo.search(marker, inFiles: files) {
+      if hit.path != "tools/prepush.jlt" { paths.push("{hit.path}:{hit.line}") }
+    }
+  }
+}
+
+let broken: Broken[] = []
+for doc in repo.files("**/*.md") {
+  let parts = doc.path.split("/")
+  let folder = parts.take(parts.count() - 1)
+  // The text before the first separator holds no link.
+  let first = true
+  for piece in repo.read(doc.path).text.split("](") {
+    if first {
+      first = false
+      continue
+    }
+    let link = piece.split(")").get(0) ?? ""
+    let target = link.split("#").get(0) ?? ""
+    if target != "" and not target.contains("://") and not target.contains(" ") {
+      let full = folder
+      for part in target.split("/") {
+        if part == ".." { full = full.take(full.count() - 1) }
+        if part != ".." and part != "" { full.push(part) }
+      }
+      if not repo.exists(full.join("/")) { broken.push(Broken { file: doc.path, link }) }
+    }
+  }
+}
+return { ok: paths.count() == 0 and broken.count() == 0, paths, broken }

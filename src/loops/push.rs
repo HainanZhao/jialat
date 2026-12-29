@@ -6,7 +6,7 @@ use crate::{
     runtime::{Data, Frame},
     syntax::{Expr, Statement, Stmt},
 };
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::rc::Rc;
 
 pub(super) struct Selection<'a> {
@@ -51,7 +51,8 @@ impl Selection<'_> {
         if !empty
             && !matches!(
                 (&*out, data),
-                (Data::Packed(_), Data::Packed(_))
+                (Data::Val(_), Data::Val(_))
+                    | (Data::Packed(_), Data::Packed(_))
                     | (Data::Array(_), Data::Array(_))
                     | (Data::Table(_), Data::Table(_))
             )
@@ -69,6 +70,7 @@ impl Selection<'_> {
             *out = match data {
                 Data::Packed(col) => Data::Packed(Rc::new(col.empty_like())),
                 Data::Array(_) => Data::Array(Rc::new(Vec::new())),
+                Data::Val(_) => Data::Val(Rc::new(serde_json::Value::Array(Vec::new()))),
                 Data::Table(rows) => Data::Table(Rc::new(rows.empty_like())),
                 _ => unreachable!("planned filter storage"),
             };
@@ -93,6 +95,14 @@ impl Selection<'_> {
                 if !selected.is_empty() {
                     Rc::make_mut(dest).append_rows(src, &selected);
                 }
+            }
+            (Data::Val(dest), Data::Val(src)) => {
+                let src = src.as_array().context("expected array")?;
+                let dest = Rc::make_mut(dest)
+                    .as_array_mut()
+                    .context("expected array")?;
+                let kept = src.iter().enumerate().filter(|(i, _)| keep(*i));
+                dest.extend(kept.map(|(_, v)| v.clone()));
             }
             _ => bail!("incompatible filter storage"),
         }

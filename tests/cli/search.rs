@@ -1,0 +1,126 @@
+use super::{invoke, run, Workspace};
+use serde_json::json;
+
+#[test]
+fn a_script_visits_every_match_with_its_whole_line() {
+    let ws = Workspace::new();
+    let long = format!("{}TODO end", "x".repeat(400));
+    ws.write("b.txt", "TODO b\n".repeat(30));
+    ws.write("a.txt", format!("none\n{long}\n"));
+    let go = |src: &str, ok| invoke(&["run", "-", "--root", ws.path()], src, ok);
+    let src = r#"let rows: string[] = []
+        for hit in repo.search("TODO") { rows.push("{hit.path}:{hit.line}:{hit.column}") }
+        return { n: rows.count(), first: rows.get(0), last: rows.get(30) }"#;
+    assert_eq!(
+        go(src, true),
+        json!({"n":31,"first":"a.txt:2:401","last":"b.txt:30:1"})
+    );
+    for (src, expected) in [
+        (
+            r#"return repo.search("TODO").map(h => h.text).get(0)"#,
+            json!(long),
+        ),
+        (
+            r#"return repo.search("TODO").filter(h => h.path == "a.txt").count()"#,
+            json!(1),
+        ),
+        (
+            r#"let hits = repo.search("TODO")
+            let n = 0
+            for h in hits { n = n + 1 }
+            return n == hits.count()"#,
+            json!(true),
+        ),
+        (
+            r#"return repo.search("TODO").take(1).map(h => h.line)"#,
+            json!([2]),
+        ),
+        (
+            r#"return repo.search("absent").map(h => h.line)"#,
+            json!([]),
+        ),
+        (
+            r#"function name(h: Hit): string { return h.path }
+            return name(repo.search("TODO", regex: true)[0])"#,
+            json!("a.txt"),
+        ),
+    ] {
+        assert_eq!(go(src, true), expected, "{src}");
+    }
+    // Returning the search itself still gives a bounded preview.
+    let preview = run(&["eval", r#"repo.search("TODO")"#, "--root", ws.path()]);
+    assert_eq!(preview["total"], 31);
+    assert_eq!(preview["hits"].as_array().unwrap().len(), 20);
+    let err = go(r#"return repo.search("TODO").map(h => h.snippet)"#, false);
+    assert!(
+        err["error"].as_str().unwrap().contains("Hit.snippet"),
+        "{err}"
+    );
+
+    // A skipped file must not look like a complete list, even with no matches.
+    std::fs::write(ws.0.join("c.bin"), b"\0TODO").unwrap();
+    for src in [
+        r#"for h in repo.search("absent") { return h.line }
+           return 0"#,
+        r#"return repo.search("TODO").map(h => h.line).count()"#,
+    ] {
+        let err = go(src, false);
+        assert!(
+            err["error"].as_str().unwrap().contains("binarySkipped=1"),
+            "{err}"
+        );
+    }
+    assert_eq!(
+        go(
+            r#"return repo.search("TODO", inFiles: "*.txt").map(h => h.line).count()"#,
+            true
+        ),
+        31
+    );
+}
+
+#[test]
+fn visiting_rejects_hidden_text_and_excess_bytes_even_for_one_requested_hit() {
+    let ws = Workspace::new();
+    let src = r#"return repo.search("after").take(1).map(h => h.text)"#;
+    let go = || invoke(&["run", "-", "--root", ws.path()], src, false);
+    ws.write("data.ts", "const token = \"Short7\"; after\n");
+    let err = go();
+    assert!(err["error"].as_str().unwrap().contains("redactions=1"));
+    assert!(!err.to_string().contains("Short7"));
+
+    // The whole line belongs to every hit. The byte budget can run out
+    // long before the match count does.
+    ws.write(
+        "data.ts",
+        format!("{}{}", "after ".repeat(17), "x".repeat(1 << 20)),
+    );
+    let err = go();
+    assert!(err["error"].as_str().unwrap().contains("16 MiB"), "{err}");
+    assert_eq!(
+        run(&[
+            "eval",
+            r#"repo.search("after").count()"#,
+            "--root",
+            ws.path()
+        ]),
+        17
+    );
+}
+
+#[test]
+fn too_many_matches_fail_instead_of_stopping_early() {
+    let ws = Workspace::new();
+    ws.write("a.txt", format!("{}\n", "a".repeat(100)).repeat(1001));
+    let src = |tail: &str| format!(r#"return repo.search("a").{tail}"#);
+    let go = |s: &str, ok| invoke(&["run", "-", "--root", ws.path()], s, ok);
+    let err = go(&src("map(h => h.line).count()"), false);
+    assert!(
+        err["error"]
+            .as_str()
+            .unwrap()
+            .contains("100100 matches, too many"),
+        "{err}"
+    );
+    assert_eq!(go(&src("count()"), true), 100_100);
+}

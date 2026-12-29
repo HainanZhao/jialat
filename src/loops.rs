@@ -356,7 +356,7 @@ pub(crate) fn mode(
 ) -> Option<&'static str> {
     let ty = names.get(item)?;
     let schema = match ty {
-        Ty::String => return text::plan(item, body).map(|_| "specialized"),
+        Ty::String => Value::Array(Vec::new()).into(),
         Ty::Float => Data::Array(Default::default()),
         Ty::Int | Ty::Bool => Data::Packed(Column::new(ty, 0)?.into()),
         Ty::Record(name) if name != "Run" => Data::Table(Rows::new(records.get(name)?, 0)?.into()),
@@ -366,6 +366,7 @@ pub(crate) fn mode(
         return Some("specialized");
     }
     let input = match &schema {
+        Data::Val(_) => return text::plan(item, body).map(|_| "specialized"),
         Data::Packed(column) => Input::Packed(column),
         Data::Table(table) => {
             if let Some(plan) = text::plan(item, body) {
@@ -399,11 +400,10 @@ pub fn try_run(
     if let Some(plan) = push::plan(item, body, data) {
         return plan.run(data, env, remaining);
     }
-    let capture = |name: &str| {
-        let Data::Val(value) = env.get(name)? else {
-            return None;
-        };
-        scalar(value)
+    let capture = |name: &str| match env.get(name)? {
+        Data::Int(n) => Some((Kind::Int, *n)),
+        Data::Bool(b) => Some((Kind::Bool, i64::from(*b))),
+        _ => None,
     };
     let mut plan = Plan::new(item, Input::prepare(data)?, &capture);
     let code = plan.block(body)?;
@@ -433,10 +433,10 @@ pub fn try_run(
     for (name, slot) in changed {
         let n = slots[slot.index];
         let value = match slot.kind {
-            Kind::Bool => Value::Bool(n != 0),
-            Kind::Int => Value::from(n),
+            Kind::Bool => Data::Bool(n != 0),
+            Kind::Int => Data::Int(n),
         };
-        *env.get_mut(name).unwrap() = value.into();
+        *env.get_mut(name).unwrap() = value;
     }
     Some(Ok(()))
 }

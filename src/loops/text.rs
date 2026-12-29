@@ -227,10 +227,10 @@ impl Plan<'_> {
                 branch,
                 line,
             } => {
-                let Data::Val(current) = env.get_mut(total)? else {
+                let Data::Int(current) = env.get_mut(total)? else {
                     return None;
                 };
-                let mut n = current.as_i64()?;
+                let mut n = *current;
                 let matches = test.matcher(needle);
                 let mut visit = |text: Option<&str>| -> Result<()> {
                     tick(remaining)?;
@@ -254,7 +254,7 @@ impl Plan<'_> {
                     }
                     _ => return None,
                 };
-                Some(done.map(|()| *current = Rc::new(n.into())))
+                Some(done.map(|()| *current = n))
             }
             Plan::Group {
                 key,

@@ -269,9 +269,10 @@ pub fn types<'a>(
             }
             Ty::Hits => {
                 out.insert(
-                    "Hit[]".into(),
-                    json!("only .count(), or return the whole search"),
+                    "Search".into(),
+                    json!("loop, map or filter to get every match as a Hit, .count(), or return it for a preview"),
                 );
+                queue.push(Ty::Record("Hit".into()));
                 continue;
             }
             Ty::Record(name) => name,
