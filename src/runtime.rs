@@ -1191,6 +1191,12 @@ impl<'a> Host<'a> {
             }
             Loop(it, source, body) => {
                 let values = self.env[source].clone();
+                if let Some(done) =
+                    crate::loops::try_run(it, &values, body, &mut self.env, &mut self.remaining)
+                {
+                    done?;
+                    return Ok(Flow::Next);
+                }
                 for i in 0..values.len() {
                     self.tick()?;
                     self.env.insert(it.clone(), values.at(i)?);
