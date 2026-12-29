@@ -55,3 +55,35 @@ class FirstAttemptTests(unittest.TestCase):
         self.assertTrue(report["complete"])
         self.assertEqual(report["jialat"]["passed"], 15)
         self.assertFalse(summarize(rows[:-2])["holdout"]["complete"])
+
+    def test_four_way_requires_the_same_trial_for_every_baseline(self):
+        rows = pair() + [dict(pair()[0], language=lang) for lang in ("shell", "rtk")]
+        rows[-1].update(accepted(second=(False, 0)))
+        report = summarize(rows, four_way=True)["development"]
+        self.assertEqual(report["pairs"], 1)
+        self.assertEqual(report["shell"]["passed"], 1)
+        self.assertEqual(report["rtk"]["wrongZero"], 1)
+        with self.assertRaises(ValueError):
+            summarize(rows[:-1], four_way=True)
+        with self.assertRaises(ValueError):
+            summarize(rows)
+
+    def test_count_every_message_even_across_retries_and_failures(self):
+        rows = pair()
+        rows[0].update(check="type", runs=[], messages=["task", "run", "error", "run"])
+        rows[1].update(messages=["task", "ok"])
+        seen = []
+
+        def measure(text):
+            seen.append(text)
+            return 1
+
+        report = summarize(rows, token_count=measure)["development"]
+        self.assertEqual(report["jialat"]["tokens"], 4)
+        self.assertEqual(report["python"]["tokens"], 2)
+        self.assertEqual(seen, ["task", "run", "error", "run", "task", "ok"])
+        self.assertNotIn("messages", str(report))
+        for invalid in (None, [], ["ok", 1], "text", [""]):
+            rows[0]["messages"] = invalid
+            with self.assertRaises(ValueError):
+                summarize(rows, token_count=measure)

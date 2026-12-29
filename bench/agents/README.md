@@ -25,3 +25,14 @@ Pair trials 1–3 for each of D01–D15 and H01–H05. Exclude infrastructure fa
 | `passed` | Both fixtures satisfied their oracles. A required refusal can pass with a nonzero exit. |
 
 For an accepted submission, record both fixtures in visible then hidden order. The trusted oracle checks exit status, exact values and types, effects, and privacy. Do not infer correctness from stdout or exit status alone. Keep evidence for each fixture and report every incorrect first attempt, even if a retry succeeds. A larger number of preflight rejections alone does not establish better typing. Inspect the reason and compare first-try successes and wrong answers as well.
+
+## Four-way comparison and whole-task tokens
+
+Run `python3 -B tools/first_attempts.py --four-way --tokens < trials.jsonl` with `tiktoken==0.14.0`. The first use may download tokenizer data. Use only trusted harness records. Keep transcripts private and supply only screened, disposable fixture data.
+
+- For each task and trial include `jialat`, `python`, `shell` and `rtk`. The latter two use the same pinned shell, installed utilities, environment, sandbox and grants. Use plain shell for one and a separately installed, version-pinned RTK CLI with that shell for the other. Record which commands RTK handles, including passthroughs. Never substitute plain shell for a missing RTK installation or label a simulated filter as RTK.
+- Use the same task, visible and hidden fixtures, evidence requirements and limits. Assign a fresh agent to each run and rotate the order. Shell syntax checking alone does not validate the results. Always inspect the original child status, stderr, underlying invocation count, effects and omitted evidence. Include setup crashes, errors only on stderr, and a match beyond a display cap. A second launch to recover omitted output counts toward both cost and effects.
+- In each first-attempt record include `messages`, an ordered array of all model-visible strings for the **whole trial**. Include instructions, help, source, commands, both streams as seen, follow-up reads, errors, retries and the final answer. Include each repeat. Exclude hidden oracle data. Preserve whitespace and message boundaries. The `check` and `runs` fields still describe only the first submission. The harness must verify transcript completeness before scoring.
+- The scorer sums `o200k_base` tokens per message and reports totals by implementation and split. Do not use a byte approximation or a tool's savings estimate. Keep provider billing separate. In four-way mode, `pairs` counts matched groups of four. A missing implementation invalidates the group. Report missing infrastructure explicitly. The stable 0.3 comparison remains JIALAT versus Python with equivalent helpers.
+
+This scorer reads observations. It does not install RTK, invoke commands, capture messages or run agents.

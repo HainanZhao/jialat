@@ -1,4 +1,5 @@
 """Summarize paired first submissions from trusted harness records on stdin."""
+import argparse
 import json
 import sys
 
@@ -28,7 +29,8 @@ def classify(record):
     return result
 
 
-def summarize(records):
+def summarize(records, *, four_way=False, token_count=None):
+    languages = LANGUAGES + ("shell", "rtk") if four_way else LANGUAGES
     remaining = {}
     for record in records:
         if not isinstance(record, dict):
@@ -36,7 +38,7 @@ def summarize(records):
         if type(record.get("attempt")) is not int or record["attempt"] != 1:
             raise ValueError("expected the first submission only")
         task, trial, language = (record.get(k) for k in ("task", "trial", "language"))
-        if not isinstance(task, str) or type(trial) is not int or language not in LANGUAGES:
+        if not isinstance(task, str) or type(trial) is not int or language not in languages:
             raise ValueError("invalid trial identifier")
         key = (task, trial, language)
         if key in remaining:
@@ -45,20 +47,27 @@ def summarize(records):
     report = {}
     for split, (prefix, count) in SPLITS.items():
         stats = {lang: dict(passed=0, beforeRun=0, runtime=0, wrongZero=0, failures=[],
-                            rejections=dict.fromkeys(REJECTIONS, 0)) for lang in LANGUAGES}
+                            rejections=dict.fromkeys(REJECTIONS, 0)) for lang in languages}
         pairs = 0
         for number in range(1, count + 1):
             task = f"{prefix}{number:02}"
             for trial in range(1, 4):
-                pair = [remaining.pop((task, trial, lang), None) for lang in LANGUAGES]
-                if pair == [None, None]:
+                pair = [remaining.pop((task, trial, lang), None) for lang in languages]
+                if all(record is None for record in pair):
                     continue
                 if None in pair:
-                    raise ValueError("missing paired first submission")
+                    raise ValueError("missing comparison for this task and trial")
                 pairs += 1
                 for record in pair:
                     outcome = classify(record)
                     row = stats[record["language"]]
+                    if token_count is not None:
+                        messages = record.get("messages")
+                        if (not isinstance(messages, list) or not messages
+                                or not all(isinstance(m, str) for m in messages)
+                                or not any(messages)):
+                            raise ValueError("expected the complete visible transcript")
+                        row["tokens"] = row.get("tokens", 0) + sum(map(token_count, messages))
                     row[outcome] += 1
                     if outcome == "beforeRun":
                         row["rejections"][record["check"]] += 1
@@ -73,7 +82,28 @@ def summarize(records):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--four-way", action="store_true", help="also require shell and RTK")
+    parser.add_argument("--tokens", action="store_true", help="count complete o200k_base transcripts")
+    args = parser.parse_args()
+    measure = None
+    if args.tokens:
+        try:
+            import tiktoken
+        except ImportError:
+            sys.exit("--tokens requires tiktoken==0.14.0")
+        if tiktoken.__version__ != "0.14.0":
+            sys.exit("--tokens requires tiktoken==0.14.0")
+        encoder = tiktoken.get_encoding("o200k_base")
+
+        def measure(text):
+            return len(encoder.encode_ordinary(text))
+
     try:
-        print(json.dumps(summarize(json.loads(line) for line in sys.stdin), separators=(",", ":")))
+        report = summarize((json.loads(line) for line in sys.stdin),
+                           four_way=args.four_way, token_count=measure)
+        if args.tokens:
+            report["tokenizer"] = "o200k_base"
+        print(json.dumps(report, separators=(",", ":")))
     except ValueError as exc:
         sys.exit(str(exc))

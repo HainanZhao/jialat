@@ -84,6 +84,7 @@ Keep named parameters explicitly typed and require decoding before typed use of 
 
 - [ ] Compare JIALAT with Python using equivalent helpers, permissions and output limits. Freeze the prompts and pass rules before testing. Use 15 development tasks to improve the language, diagnostics and guide.
 - [ ] [Classify failed first attempts](bench/agents/README.md) in both languages. Distinguish rejection before execution, runtime failure and incorrect results with exit code zero. Track type errors separately from syntax and permission errors.
+- [ ] Compare plain shell and RTK on the same tasks as secondary baselines. Count complete transcripts, including repeated commands and failed attempts, with the [four-way scorer](bench/agents/README.md#four-way-comparison-and-whole-task-tokens).
 - [ ] Reserve five tasks for release evaluation. Run three paired trials per task with fresh sessions of the same model. Check answers and effects independently of exit status. Replace any held-out tasks used to guide revisions.
 - [ ] Across all 15 held-out trials per language, **match or exceed Python’s first-try success rate and use strictly fewer total tokens**. Count all visible messages with `o200k_base`, including instructions, tool help, source, commands, output, errors and retries. Include failed trials. A token tie or an incomplete comparison blocks stable 0.3.
 
@@ -112,6 +113,8 @@ Nested arrays, bounds checks and nullable lookup are implemented. Extend type ch
 - [ ] Test interoperability with external SDK servers. Add multi-module loading, persistent sessions and host-managed authentication. Keep credential values outside programs and output.
 
 ## 0.8 · Agent UX and release gates
+
+- [ ] Review [retained output](results.md#proposed-retained-command-output) after the privacy design. Preserve completed process status and failure evidence, then verify scoped reads without replay before enabling compact defaults.
 
 Add source spans, stable diagnostic codes, machine-readable fixes, a formatter, editor support, retained result references, grouped previews and a session worker. Verify expiry and isolation across sessions. Add OS isolation and resource budgets before accepting untrusted code. Package and test signed releases on clean hosts. Track first-pass correctness, full workflow tokens, time to first result, resident memory and binary size against equivalent Python and native baselines.
 
