@@ -20,8 +20,11 @@ for doc in repo.files("**/*.md") {
     let link = piece.split(")").get(0) ?? ""
     let target = link.split("#").get(0) ?? ""
     if target != "" and not target.contains("://") and not target.contains(" ") {
-      let full = folder.map(f => f)
-      full.push(target)
+      let full = folder
+      for part in target.split("/") {
+        if part == ".." { full = full.take(full.count() - 1) }
+        else { full.push(part) }
+      }
       if not repo.exists(full.join("/")) { broken.push(Broken { file: doc.path, link }) }
     }
   }
