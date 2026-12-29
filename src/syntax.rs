@@ -2,7 +2,7 @@
 use anyhow::{anyhow, ensure, Context, Result};
 
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ty {
@@ -183,6 +183,8 @@ pub enum Expr {
     Map(Vec<(Expr, Expr)>),
     // The checker records the key domain for decoding the JSON object keys.
     Keys(Box<Expr>, std::sync::OnceLock<bool>),
+    // Values in the order of `keys()`.
+    Values(Box<Expr>, std::sync::OnceLock<bool>),
     OptionalField(Box<Expr>, String),
     Match(Box<Expr>, Vec<Arm>),
     Interpolate(Vec<Expr>),
@@ -211,6 +213,8 @@ pub enum Statement {
     Break,
     Continue,
     Effect(Expr),
+    // Append to a writable local array.
+    Push(String, Expr),
     Return(Expr),
     Throw(&'static str, Expr),
 }
@@ -411,7 +415,7 @@ impl<'a> Parser<'a> {
     fn record(&mut self, records: &mut Records) -> Result<()> {
         let name = self.ident()?;
         ensure!(
-            !matches!(name.as_str(), "Json" | "Document" | "Hit" | "Map"),
+            !matches!(name.as_str(), "Json" | "Map"),
             "reserved type {name}"
         );
         ensure!(
@@ -708,6 +712,19 @@ impl<'a> Parser<'a> {
                 self.want("]")?;
                 self.want("=")?;
                 Statement::Put(name, key, self.expr(0)?)
+            } else if self.tokens.get(self.i + 1).is_some_and(|t| t.text == ".")
+                && self
+                    .tokens
+                    .get(self.i + 2)
+                    .is_some_and(|t| t.text == "push")
+                && !self.handles.contains_key(self.peek())
+            {
+                let name = self.ident()?;
+                self.i += 2;
+                self.want("(")?;
+                let value = self.expr(0)?;
+                self.want(")")?;
+                Statement::Push(name, value)
             } else if self.peek() == "try"
                 || self.tokens.get(self.i + 1).is_some_and(|t| t.text == ".")
             {
@@ -1032,6 +1049,7 @@ impl<'a> Parser<'a> {
                         | "get"
                         | "take"
                         | "keys"
+                        | "values"
                         | "map"
                         | "filter"
                         | "sortBy"
@@ -1095,9 +1113,13 @@ impl<'a> Parser<'a> {
             } else {
                 self.want(".")?;
                 let field = self.ident()?;
-                if field == "keys" && self.eat("(") {
+                if matches!(field.as_str(), "keys" | "values") && self.eat("(") {
                     self.want(")")?;
-                    Keys(Box::new(e), Default::default())
+                    if field == "keys" {
+                        Keys(Box::new(e), Default::default())
+                    } else {
+                        Values(Box::new(e), Default::default())
+                    }
                 } else if matches!(field.as_str(), "get" | "take") && self.eat("(") {
                     let index = self.expr(0)?;
                     self.want(")")?;
@@ -1196,9 +1218,47 @@ pub fn keyword(s: &str) -> bool {
     )
 }
 
+// Toolkit types keep their meaning when a script declares a type of the same
+// name. Give the script's own type a distinct name before parsing.
+fn rename_shadowed(tokens: &mut [Token]) {
+    static NAMES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+        let mut records = Records::default();
+        crate::check::builtins(&mut records).expect("distinct built-in types");
+        let names = records.keys().chain(records.variants.keys());
+        names
+            .map(String::as_str)
+            .chain(["Document", "Hit"])
+            .map(|n| (n.to_owned(), format!("My{n}")))
+            .collect()
+    });
+    let declared: Vec<&str> = tokens
+        .windows(3)
+        .filter(|t| t[0].text == "type" && t[2].text == "=" && NAMES.contains_key(t[1].text))
+        .map(|t| t[1].text)
+        .collect();
+    for name in declared {
+        let new = NAMES[name].as_str();
+        // Leave the script unchanged if it already uses the new name. The
+        // declaration then reports a duplicate type.
+        if tokens.iter().any(|t| t.text == new) {
+            continue;
+        }
+        for i in 0..tokens.len() {
+            // Field names and labels are part of the output, not types.
+            let label = tokens.get(i + 1).is_some_and(|t| t.text == ":");
+            let member = i > 0 && matches!(tokens[i - 1].text, "." | "?.");
+            if tokens[i].text == name && !label && !member {
+                tokens[i].text = new;
+            }
+        }
+    }
+}
+
 pub fn parse(src: &str, inline: bool) -> Result<Program> {
+    let mut tokens = lex(src)?;
+    rename_shadowed(&mut tokens);
     let mut p = Parser {
-        tokens: lex(src)?,
+        tokens,
         handles: crate::catalog::bindings(),
         i: 0,
         depth: 0,

@@ -158,11 +158,19 @@ task count(teams: string[]) {
 }
 ```
 
-`get(key)` returns a nullable value. `count()` counts distinct keys. `keys()` returns sorted keys, using numeric order for integers. JSON objects encode integer keys as canonical signed decimal strings. Decoding rejects duplicates, out-of-range keys and noncanonical spellings such as `"01"`.
+`get(key)` returns a nullable value. `count()` counts distinct keys. `keys()` returns sorted keys, using numeric order for integers. `values()` returns the values in the same order. JSON objects encode integer keys as canonical signed decimal strings. Decoding rejects duplicates, out-of-range keys and noncanonical spellings such as `"01"`.
 
 Try `jialat examples/triage.jlt --root examples`. The [triage example](examples/triage.jlt) joins failed checks to owning teams. It rejects duplicate owner IDs and preserves failures with no known owner as `team: null`.
 
+### Return types and type names
+
+A task or helper without a declared return type infers one from all its return paths. If one path returns `null`, the result is nullable. Records with the same fields combine field by field. A string constant such as `"skipped"` can stand for a member of a closed set, and a misspelling fails the check. Paths with other differences are errors.
+
+A script can declare its own type with the name of a toolkit record, such as `Hit` or `Failure`. The two types stay separate, and messages show the script's type as `MyHit`. `Json` and `Map` stay reserved.
+
 ## Array operations
+
+Append to a local array with `rows.push(value)`. It is a statement and returns nothing. The value must match the array's type, and an empty array needs an annotation such as `let rows: string[] = []`. Arrays are values, so an earlier copy never changes, and a loop over an array does not see items pushed inside it. Parameters stay read-only.
 
 A callback takes one item. The checker infers its type from the array and checks its body and required permissions even when the input is empty. Callbacks run in source order. Use a comprehension to filter and project in one pass.
 

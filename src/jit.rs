@@ -118,6 +118,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                 | Statement::While(..)
                 | Statement::Break
                 | Statement::Continue
+                | Statement::Push(..)
                 | Statement::Effect(_) => unreachable!(),
                 Statement::Loop(it, source, body) => {
                     let (ptr, len) = self.arrays[source.as_str()];

@@ -110,7 +110,6 @@ fn literal_matches_are_exhaustive_and_separate_from_variants() {
         source.replace("\"fast\" =>", "\"typo\" =>"),
         source.replace("\"fast\" =>", "Fast() =>"),
         source.replace("=> 2", "=> true"),
-        source.replace("Mode", "Outcome"),
     ] {
         invoke(&["inspect", "-"], &bad, false);
     }

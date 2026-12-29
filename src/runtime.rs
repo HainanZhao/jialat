@@ -1030,6 +1030,21 @@ impl<'a> Host<'a> {
                 }
                 Value::Object(map).into()
             }
+            Values(map, domain) => {
+                let input = self.eval(map)?;
+                let mut rows: Vec<_> = input
+                    .val()
+                    .as_object()
+                    .context("expected map")?
+                    .iter()
+                    .collect();
+                if *domain.get().context("missing map key type")? {
+                    rows.sort_unstable_by_key(|(k, _)| k.parse::<i64>().unwrap_or(0));
+                } else {
+                    rows.sort_unstable_by_key(|(k, _)| *k);
+                }
+                Value::Array(rows.into_iter().map(|(_, v)| v.clone()).collect()).into()
+            }
             Keys(map, domain) => {
                 let input = self.eval(map)?;
                 let keys = input.val().as_object().context("expected map")?.keys();
@@ -1163,6 +1178,28 @@ impl<'a> Host<'a> {
                     .as_object_mut()
                     .context("expected map")?
                     .insert(k, v);
+            }
+            Push(name, value) => {
+                let value = self.eval(value)?;
+                let array = self.env.get_mut(name).context("missing array")?;
+                // Start a compact buffer with the first float. Rows become
+                // ordinary values, because the new item has its own fields.
+                match (&*array, &value) {
+                    (Data::Val(_), Data::Float(f)) if array.len() == 0 => {
+                        *array = Data::Array(Rc::new(vec![*f]));
+                        return Ok(Flow::Next);
+                    }
+                    (Data::Table(_), _) => *array = array.clone().value().into(),
+                    _ => (),
+                }
+                match array {
+                    Data::Array(items) => Rc::make_mut(items).push(value.float()),
+                    Data::Val(items) => Rc::make_mut(items)
+                        .as_array_mut()
+                        .context("expected array")?
+                        .push(value.value()),
+                    _ => bail!("expected array"),
+                }
             }
             Throw(code, message) => {
                 return Err(Recoverable {
