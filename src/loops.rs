@@ -1,7 +1,17 @@
 // Lower pure, checked integer and boolean loop bodies to a small slot machine.
 // Reject the entire plan before taking a step if anything needs the evaluator.
+mod native;
+pub(crate) use native::Cache;
+#[cfg(test)]
+pub(crate) fn native_calls() -> usize {
+    native::COUNT.get()
+}
+#[cfg(test)]
+pub(crate) fn force_native(enabled: bool) {
+    native::FORCE.set(enabled);
+}
 use crate::{
-    rows::Rows,
+    rows::{Column, Rows},
     runtime::Data,
     syntax::{Expr, Statement, Stmt, Ty},
 };
@@ -25,12 +35,14 @@ fn scalar(v: &Value) -> Option<(Kind, i64)> {
 
 enum Input<'a> {
     List(&'a [Value], Kind),
+    Packed(&'a Column),
     Table(&'a Rows),
 }
 
 impl<'a> Input<'a> {
     fn prepare(data: &'a Data) -> Option<Self> {
         match data {
+            Data::Packed(xs) if xs.len() > 0 => Some(Self::Packed(xs)),
             Data::Table(t) if t.len() > 0 => Some(Self::Table(t)),
             Data::Val(v) => {
                 let xs = v.as_array()?;
@@ -45,23 +57,54 @@ impl<'a> Input<'a> {
         match self {
             Self::List(xs, _) => xs.len(),
             Self::Table(t) => t.len(),
+            Self::Packed(xs) => xs.len(),
         }
     }
-    fn value(&self, i: usize, col: usize) -> &Value {
-        match self {
-            Self::List(xs, _) => &xs[i],
-            Self::Table(t) => t.cell(i, col),
+    fn column(&self, col: usize) -> Option<Source<'a>> {
+        let column = match self {
+            Self::List(xs, kind) => return Some(Source::Values(xs, *kind)),
+            Self::Table(t) => t.data(col),
+            Self::Packed(xs) => xs,
+        };
+        match column {
+            Column::Int(xs) => Some(Source::Ints(xs)),
+            Column::Bool(xs) => Some(Source::Bools(xs)),
+            _ => None,
         }
     }
 }
 
 #[derive(Clone, Copy)]
+enum Source<'a> {
+    Ints(&'a [i64]),
+    Bools(&'a [u8]),
+    Values(&'a [Value], Kind),
+}
+
+impl Source<'_> {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Ints(_) => Kind::Int,
+            Self::Bools(_) => Kind::Bool,
+            Self::Values(_, k) => *k,
+        }
+    }
+    fn load(&self, i: usize) -> i64 {
+        match self {
+            Self::Ints(xs) => xs[i],
+            Self::Bools(xs) => i64::from(xs[i]),
+            Self::Values(xs, _) => scalar(&xs[i]).expect("checked input").1,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 struct Slot {
     index: usize,
     kind: Kind,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Op {
     Add,
     Sub,
@@ -75,6 +118,7 @@ enum Op {
     Ge,
 }
 
+#[derive(Clone, PartialEq)]
 enum Step {
     Copy(usize, usize),
     Neg(usize, usize, usize),
@@ -86,7 +130,7 @@ enum Step {
 struct Plan<'a, 'env> {
     input: Input<'a>,
     slots: Vec<i64>,
-    columns: Vec<(usize, Slot)>,
+    columns: Vec<(usize, Slot, Source<'a>)>,
     changed: HashMap<&'a str, Slot>,
     names: HashMap<&'a str, Slot>,
     captures: &'env HashMap<String, Data>,
@@ -100,13 +144,14 @@ impl<'a> Plan<'a, '_> {
         Slot { index, kind }
     }
 
-    fn column(&mut self, col: usize, kind: Kind) -> Slot {
-        if let Some((_, slot)) = self.columns.iter().find(|(c, _)| *c == col) {
-            return *slot;
+    fn column(&mut self, col: usize) -> Option<Slot> {
+        if let Some((_, slot, _)) = self.columns.iter().find(|(c, _, _)| *c == col) {
+            return Some(*slot);
         }
-        let slot = self.slot(kind, 0);
-        self.columns.push((col, slot));
-        slot
+        let source = self.input.column(col)?;
+        let slot = self.slot(source.kind(), 0);
+        self.columns.push((col, slot, source));
+        Some(slot)
     }
 
     fn resolve(&mut self, name: &'a str) -> Option<Slot> {
@@ -114,10 +159,10 @@ impl<'a> Plan<'a, '_> {
             return Some(*slot);
         }
         if name == self.item {
-            let Input::List(_, kind) = self.input else {
+            if matches!(self.input, Input::Table(_)) {
                 return None;
-            };
-            return Some(self.column(0, kind));
+            }
+            return self.column(0);
         }
         let Data::Val(value) = self.captures.get(name)? else {
             return None;
@@ -138,9 +183,7 @@ impl<'a> Plan<'a, '_> {
                 let Input::Table(table) = self.input else {
                     return None;
                 };
-                let col = table.column(key);
-                let kind = scalar(table.cell(0, col))?.0;
-                Some(self.column(col, kind))
+                self.column(table.column(key))
             }
             Neg(x) => {
                 let a = self.expr(x, code, line)?;
@@ -241,10 +284,8 @@ impl<'a> Plan<'a, '_> {
             *remaining = remaining
                 .checked_sub(1)
                 .context("task iteration budget exhausted")?;
-            for &(column, slot) in &self.columns {
-                self.slots[slot.index] = scalar(self.input.value(i, column))
-                    .context("invalid checked loop input")?
-                    .1;
+            for &(_, slot, source) in &self.columns {
+                self.slots[slot.index] = source.load(i);
             }
             execute(code, &mut self.slots)?;
         }
@@ -296,6 +337,7 @@ pub fn try_run(
     body: &[Stmt],
     env: &mut HashMap<String, Data>,
     remaining: &mut usize,
+    engine: &mut Option<crate::jit::Engine>,
 ) -> Option<Result<()>> {
     let mut plan = Plan {
         input: Input::prepare(data)?,
@@ -320,8 +362,14 @@ pub fn try_run(
             return None;
         }
     }
-    if let Err(err) = plan.run(&code, remaining) {
-        return Some(Err(err));
+    match native::run(&mut plan, &code, remaining, engine) {
+        Err(err) => return Some(Err(err)),
+        Ok(true) => (),
+        Ok(false) => {
+            if let Err(err) = plan.run(&code, remaining) {
+                return Some(Err(err));
+            }
+        }
     }
     let Plan { changed, slots, .. } = plan;
     for (name, slot) in changed {

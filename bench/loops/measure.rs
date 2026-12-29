@@ -1,7 +1,7 @@
 // This module is only built in the CLI unit test executable. Its benchmark
 // runs alone, so the allocation probe does not count concurrent tests.
 use crate::{
-    check, jit,
+    check,
     rows::Rows,
     runtime::{self, Data, Grants},
     syntax,
@@ -119,31 +119,26 @@ fn prepared() {
                 Some(value) => json!(value * (n as i64 / 100)),
                 None => json!(per_hundred.as_f64().unwrap() * (n / 100) as f64),
             };
-            let native = contract.kernels.contains(&entry.name);
-            let mut jit = native.then(|| jit::Engine::new().unwrap());
+            let mut run = runtime::prepare(&program, &contract, entry, ty.clone(), false);
+            let calls = crate::loops::native_calls();
             let (first, ns, allocs) = timed(
                 || {
-                    if let Some(engine) = &mut jit {
-                        let mut budget = n;
-                        json!(engine.call(entry, black_box(&inputs), &mut budget).unwrap())
-                    } else {
-                        runtime::run(
-                            &program,
-                            &contract,
-                            entry,
-                            black_box(inputs.clone()),
-                            Grants {
-                                max_steps: n,
-                                ..Default::default()
-                            },
-                            ty.clone(),
-                            false,
-                        )
-                        .unwrap()
-                    }
+                    run(
+                        black_box(inputs.clone()),
+                        Grants {
+                            max_steps: n,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap()
                 },
                 &expected,
             );
+            let native =
+                contract.kernels.contains(&entry.name) || crate::loops::native_calls() > calls;
+            if n == 1_000_000 && usize::BITS == 64 {
+                assert!(native, "{kind} not compiled");
+            }
             if n == 1000 {
                 small_allocations = allocs;
             } else if n == 1_000_000 {
