@@ -50,6 +50,7 @@ let large = repo.files(minBytes: 10485760)
 return out.writeJson("large.json", large)
 ```
 
+1. **Explain** the script to the person who approves it with `jialat explain report.jlt`. It lists what the script can read, change, run and contact, and the options that approve exactly these source bytes. It never quotes the script. It does not show which paths or values the script uses.
 1. **Review** with `jialat inspect report.jlt --require-permissions --allow repo.files,out.writeJson`. This checks the policy without opening either directory. The result includes the required methods, declared permissions, unused permissions and a SHA-256 fingerprint of the exact source bytes. Read and approve those bytes before storing the fingerprint.
 2. **Run** with `jialat report.jlt --require-permissions --reviewed "$APPROVED_HASH" --allow repo.files,out.writeJson --root ./build --write-root ./reports`. Both directories must already exist. The runner checks the source hash and executes from the same buffer. It rejects changes even if they leave the permission list intact.
 3. **Keep the host in control.** Set the approved hash, executable, arguments, directories and policy outside the agent’s writable workspace. A hash covers source only. It does not pin input files, arguments, external executables or the runtime. Never automatically approve a new hash from a modified file.

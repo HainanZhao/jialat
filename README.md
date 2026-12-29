@@ -32,7 +32,16 @@ permissions { repo.files }
 return repo.files(minBytes: 10485760)
 ```
 
-This script can list large files. It cannot read, change or delete them. `jialat inspect` finds every tool a script can reach and compares that with the declared list before anything runs. You review a short list of permissions, and a script that tries to use anything else is rejected.
+This script can list large files. It cannot read, change or delete them. `jialat explain` tells you so in plain words, using what the script can actually reach and not what its comments claim:
+
+```text
+If you allow it, this script can
+  READ     file names and sizes in the workspace (repo.files)
+
+It cannot change or create files, run your programs or tests or contact another system.
+```
+
+It also gives you the options that allow exactly this version of the script. If one character changes, the approval no longer applies.
 
 ### 3. Your agent fills its context with long scripts and longer logs
 
@@ -111,6 +120,7 @@ The last command returns `55.0`, the total milliseconds over the limit. On Windo
 | Command | What it does |
 | --- | --- |
 | `jialat FILE.jlt` | Run a script |
+| `jialat explain FILE` | Say in plain words what a script can do, without running it |
 | `jialat inspect FILE` | Check a script and list the permissions it needs, without running it |
 | `jialat eval EXPR` | Run one expression |
 | `jialat ask FILE` | Run a script that may only answer `true` or `false` |

@@ -1347,3 +1347,111 @@ pub fn parse(src: &str, inline: bool) -> Result<Program> {
     })();
     result.map_err(|e| anyhow!("line {}: {e}", p.line()))
 }
+
+// Agents send unfinished and damaged source. Every damaged script must be
+// accepted or refused with an error. A panic or a stack overflow fails here.
+#[test]
+fn damaged_source_is_refused_without_a_crash() {
+    let mut scripts = vec![];
+    for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/examples")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "jlt") {
+            scripts.push(std::fs::read_to_string(path).unwrap().replace("\r\n", "\n"));
+        }
+    }
+    scripts.sort();
+    assert!(scripts.len() > 5);
+    let try_one = |source: &str| {
+        let Ok(mut program) = parse(source, false) else {
+            return false;
+        };
+        crate::check::builtins(&mut program.records).is_ok()
+            && crate::check::check(&program).is_ok()
+    };
+    let pieces = [
+        "{",
+        "}",
+        "(",
+        ")",
+        "[",
+        "]",
+        "<",
+        ">",
+        "\"",
+        "{{",
+        "\\",
+        ",",
+        ":",
+        "=",
+        "=>",
+        "?",
+        "??",
+        ".",
+        "\n",
+        "//",
+        "π",
+        "\0",
+        "9223372036854775808",
+        "1e999",
+        "-",
+        "let ",
+        "if ",
+        "for ",
+        "return ",
+        "type ",
+        "match ",
+        "try ",
+        "catch ",
+        "null",
+        "permissions {",
+    ];
+    // A fixed generator, so that a failure can be repeated on any platform.
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut below = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let mut refused = 0;
+    for _ in 0..20_000 {
+        let source = &scripts[below(scripts.len())];
+        let mut chars: Vec<char> = source.chars().collect();
+        for _ in 0..=below(3) {
+            let at = below(chars.len() + 1);
+            let end = (at + below(12)).min(chars.len());
+            match below(4) {
+                0 => chars.truncate(at),
+                1 => drop(chars.drain(at..end)),
+                2 => {
+                    let copy: Vec<_> = chars[at..end].to_vec();
+                    let to = below(chars.len() + 1);
+                    chars.splice(to..to, copy);
+                }
+                _ => drop(chars.splice(at..at, pieces[below(pieces.len())].chars())),
+            }
+        }
+        refused += usize::from(!try_one(&String::from_iter(chars)));
+    }
+    assert!(refused > 5_000, "{refused}");
+    for open in [
+        "(",
+        "[",
+        "{",
+        "not ",
+        "-",
+        "{ a: ",
+        "\"{",
+        "if true { ",
+        "x => ",
+        "f(",
+        "try ",
+    ] {
+        for depth in [100, 10_000] {
+            assert!(
+                !try_one(&format!("return {}", open.repeat(depth))),
+                "{open}"
+            );
+        }
+    }
+}

@@ -1,6 +1,7 @@
 mod adapters;
 mod catalog;
 mod check;
+mod explain;
 mod filter;
 mod git;
 mod jit;
@@ -37,6 +38,7 @@ const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
   jialat schema FILE [--require-permissions] [--allow LIST]
   jialat wait PATH --root DIR [--contains TEXT | --min-bytes N] [--wait-ms N] [--allow LIST]
   jialat ask FILE --allow LIST [--root DIR] [--reviewed sha256:HEX] [--args JSON]
+  jialat explain FILE [--module FILE]   what a script can do, in plain words
   jialat inspect FILE [--require-permissions] [--allow LIST]
   jialat FILE.jlt [--args JSON] [--root DIR] [--allow repo.files,repo.search]
   jialat run FILE [same options]
@@ -141,7 +143,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             ensure!(args.next().is_none(), "info accepts no arguments");
             return Ok(Some(system::info()?));
         }
-        cmd @ ("run" | "eval" | "inspect" | "ask" | "schema" | "wait") => {
+        cmd @ ("run" | "eval" | "explain" | "inspect" | "ask" | "schema" | "wait") => {
             (cmd, args.next().context("missing source")?)
         }
         path if path.ends_with(".jlt") && !path.starts_with('-') => ("run", first),
@@ -158,7 +160,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             continue;
         }
         ensure!(
-            !matches!(cmd, "inspect" | "schema")
+            !matches!(cmd, "explain" | "inspect" | "schema")
                 || matches!(
                     key.as_str(),
                     "--module"
@@ -288,6 +290,16 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             opts.contains_key("--allow") && required.iter().all(|name| name.starts_with("repo.")),
             "ask only accepts explicitly approved workspace reads"
         );
+    }
+    if cmd == "explain" {
+        let summary = explain::text(
+            &required,
+            declared.map_or(0, |keys| keys.difference(&required).count()),
+            extension.map(|m| m.alias.as_str()),
+            &permissions::fingerprint(&src),
+        )?;
+        writeln!(std::io::stdout().lock(), "{summary}")?;
+        return Ok(None);
     }
     if cmd == "schema" {
         let mut schema = schema::task(entry, &result, &items.records);

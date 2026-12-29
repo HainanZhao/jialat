@@ -292,6 +292,50 @@ fn push_inspection_distinguishes_simple_filters_and_effects() {
 }
 
 #[test]
+fn explain_describes_checked_permissions_and_never_quotes_the_script() {
+    let explain = |source: &str, extra: &[&str]| {
+        let ws = Workspace::new();
+        ws.write("s.jlt", source);
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_jialat"))
+            .args(["explain", &format!("{}/s.jlt", ws.path())])
+            .args(extra)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        (output.status.success(), text)
+    };
+    let source = "// This only reads.\nlet note = \"harmless\"\n
+        out.writeJson(\"a.json\", repo.read(\"b\").text)\nreturn note";
+    let (ok, text) = explain(source, &[]);
+    assert!(ok);
+    assert!(text.contains("READ     the contents of files in the workspace (repo.read)"));
+    assert!(text.contains("CHANGE   create new JSON files in the output folder (out.writeJson)"));
+    assert!(text.contains("cannot run your programs or tests or contact another system."));
+    assert!(!text.contains("harmless") && !text.contains("only reads"));
+    // The suggested options approve this source and nothing else.
+    let options = text.lines().last().unwrap().trim();
+    assert!(
+        options.starts_with("--reviewed sha256:") && options.ends_with("out.writeJson,repo.read")
+    );
+    let (_, program) = explain("return tool.run().exitCode", &[]);
+    assert!(program.contains("RUN      the one program you configure"));
+    assert!(!program.contains("It cannot"));
+    let (_, pure) = explain("return 1 + 1", &[]);
+    assert!(pure.contains("only calculates") && pure.ends_with("--allow none\n"));
+    let (_, module) = explain(
+        "return issues.search(query: \"a\").count()",
+        &["--module", "modules/issues.json"],
+    );
+    assert!(
+        module.contains("CONTACT  the service 'issues' and call 'search'"),
+        "{module}"
+    );
+    // A script that fails the check gets no summary to approve.
+    let (ok, text) = explain("return repo.erase()", &[]);
+    assert!(!ok && text.is_empty());
+}
+
+#[test]
 fn text_filters_can_push_matching_lines() {
     let src = r#"let xs = ["error a", "ok b", "error c"]
 let copy = xs
