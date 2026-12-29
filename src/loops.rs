@@ -1,5 +1,15 @@
 // Lower pure, checked integer and boolean loop bodies to a small slot machine.
 // Reject the entire plan before taking a step if anything needs the evaluator.
+mod native;
+pub(crate) use native::Cache;
+#[cfg(test)]
+pub(crate) fn native_calls() -> usize {
+    native::COUNT.get()
+}
+#[cfg(test)]
+pub(crate) fn force_native(enabled: bool) {
+    native::FORCE.set(enabled);
+}
 use crate::{
     rows::{Column, Rows},
     runtime::Data,
@@ -88,13 +98,13 @@ impl Source<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Slot {
     index: usize,
     kind: Kind,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Op {
     Add,
     Sub,
@@ -108,6 +118,7 @@ enum Op {
     Ge,
 }
 
+#[derive(Clone, PartialEq)]
 enum Step {
     Copy(usize, usize),
     Neg(usize, usize, usize),
@@ -326,6 +337,7 @@ pub fn try_run(
     body: &[Stmt],
     env: &mut HashMap<String, Data>,
     remaining: &mut usize,
+    engine: &mut Option<crate::jit::Engine>,
 ) -> Option<Result<()>> {
     let mut plan = Plan {
         input: Input::prepare(data)?,
@@ -350,8 +362,14 @@ pub fn try_run(
             return None;
         }
     }
-    if let Err(err) = plan.run(&code, remaining) {
-        return Some(Err(err));
+    match native::run(&mut plan, &code, remaining, engine) {
+        Err(err) => return Some(Err(err)),
+        Ok(true) => (),
+        Ok(false) => {
+            if let Err(err) = plan.run(&code, remaining) {
+                return Some(Err(err));
+            }
+        }
     }
     let Plan { changed, slots, .. } = plan;
     for (name, slot) in changed {

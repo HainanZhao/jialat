@@ -45,6 +45,21 @@ fn compare(source: &str, input: Value, budget: usize, table: bool) {
         actual, expected,
         "source={source}, input={input}, budget={budget}"
     );
+    if usize::BITS == 64 && !input.as_array().unwrap().is_empty() {
+        let count = crate::loops::native_calls();
+        crate::loops::force_native(true);
+        let native = task(&fast, &input, budget, table);
+        crate::loops::force_native(false);
+        assert_eq!(
+            crate::loops::native_calls(),
+            count + 1,
+            "expected native loop for {source}"
+        );
+        assert_eq!(
+            native, expected,
+            "native source={source}, input={input}, budget={budget}"
+        );
+    }
 }
 
 #[test]
@@ -154,4 +169,97 @@ fn primitive_buffers_survive_projections_and_aliases() {
         task(flags, &json!([false, true]), 2, false).unwrap(),
         json!({"all":[false,true],"first":[false],"item":false,"count":1})
     );
+}
+
+#[test]
+fn float_errors_precede_later_budget_failures() {
+    let kernel = include_str!("float.jlt");
+    let checked = kernel.replace(
+        "function squares(xs: float64[]): float64",
+        "task squares(xs: float64[])",
+    );
+    for values in [json!([1e308, 1.0]), json!([1.0, 1e308]), json!([1.25, 2.5])] {
+        for budget in 0..=2 {
+            let category = |source| {
+                task(source, &values, budget, false).map_err(|err| {
+                    if err.contains("non-finite") {
+                        "non-finite"
+                    } else if err.contains("iteration budget") {
+                        "budget"
+                    } else {
+                        panic!("unexpected diagnostic {err}")
+                    }
+                })
+            };
+            assert_eq!(
+                category(kernel),
+                category(&checked),
+                "values={values}, steps={budget}"
+            );
+        }
+    }
+}
+
+#[test]
+fn native_cache_refreshes_columns_captures_and_remaining_budget() {
+    if usize::BITS != 64 {
+        return;
+    }
+    let source = "task test(xs:int[], start:int) {
+        let total = start
+        for x in xs { total += x }
+        return total
+    }";
+    let mut program = syntax::parse(source, false).unwrap();
+    check::builtins(&mut program.records).unwrap();
+    let (item, ty, contract) = check::check(&program).unwrap();
+    let mut run = runtime::prepare(&program, &contract, item, ty, false);
+    let calls = crate::loops::native_calls();
+    crate::loops::force_native(true);
+    for (start, xs, limit, expected) in [
+        (0i64, vec![3, 7], 2, Ok(10i64)),
+        (-9, vec![1, 4, 6], 3, Ok(2)),
+        (i64::MAX, vec![1, 0], 1, Err("overflow")),
+        (4, vec![1, 2, 3], 2, Err("iteration budget")),
+        (-1, vec![7], 1, Ok(6)),
+    ] {
+        let input = runtime::arguments(&program, item, &json!({"start":start,"xs":xs}).to_string())
+            .unwrap();
+        let got = run(
+            input,
+            Grants {
+                max_steps: limit,
+                ..Default::default()
+            },
+        );
+        match expected {
+            Ok(value) => assert_eq!(got.unwrap(), value),
+            Err(message) => assert!(format!("{:#}", got.unwrap_err()).contains(message)),
+        }
+    }
+    crate::loops::force_native(false);
+    assert_eq!(crate::loops::native_calls(), calls + 5);
+}
+
+#[test]
+fn unsupported_indexed_access_keeps_bounds_and_order() {
+    let source = "task test(xs:int[]) {
+        let values = [11, 23]
+        let total = 0
+        for x in xs { total += values[x] }
+        return total
+    }";
+    let count = crate::loops::native_calls();
+    crate::loops::force_native(true);
+    assert_eq!(task(source, &json!([1, 0]), 2, false).unwrap(), 34);
+    for (xs, limit, reason) in [
+        (json!([2, 0]), 1, "out of bounds"),
+        (json!([-1]), 1, "negative index"),
+        (json!([0, 2]), 1, "iteration budget"),
+    ] {
+        let err = task(source, &xs, limit, false).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+    }
+    crate::loops::force_native(false);
+    assert_eq!(crate::loops::native_calls(), count);
 }

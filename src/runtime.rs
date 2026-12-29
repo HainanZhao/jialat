@@ -1229,9 +1229,14 @@ impl<'a> Host<'a> {
             }
             Loop(it, source, body) => {
                 let values = self.env[source].clone();
-                if let Some(done) =
-                    crate::loops::try_run(it, &values, body, &mut self.env, &mut self.remaining)
-                {
+                if let Some(done) = crate::loops::try_run(
+                    it,
+                    &values,
+                    body,
+                    &mut self.env,
+                    &mut self.remaining,
+                    &mut self.jit,
+                ) {
                     done?;
                     return Ok(Flow::Next);
                 }
@@ -1261,23 +1266,38 @@ pub fn run(
     result: Ty,
     compact: bool,
 ) -> Result<Value> {
-    let mut host = Host {
-        contract,
-        program,
-        entry,
-        depth: 0,
-        remaining: grants.max_steps,
-        wait_deadline: None,
-        grants,
-        env: HashMap::new(),
-        jit: None,
-        preview: result == Ty::Hits,
-    };
-    if contract.kernels.contains(&entry.name) {
-        return host
-            .call(entry, inputs)?
-            .output(compact, &result, &program.records);
+    prepare(program, contract, entry, result, compact)(inputs, grants)
+}
+
+// A prepared invocation retains machine code only. Inputs, permissions,
+// frame bindings and every budget are private to the individual call.
+pub(crate) fn prepare<'a>(
+    program: &'a Program,
+    contract: &'a check::Contract,
+    entry: &'a Item,
+    result: Ty,
+    compact: bool,
+) -> impl FnMut(Vec<Data>, Grants) -> Result<Value> + 'a {
+    let mut jit = None;
+    move |inputs, grants| {
+        let mut host = Host {
+            contract,
+            program,
+            entry,
+            depth: 0,
+            remaining: grants.max_steps,
+            wait_deadline: None,
+            grants,
+            env: HashMap::new(),
+            jit: jit.take(),
+            preview: result == Ty::Hits,
+        };
+        let value = if contract.kernels.contains(&entry.name) {
+            host.call(entry, inputs)
+        } else {
+            host.interpret(entry, inputs)
+        };
+        jit = host.jit;
+        value?.output(compact, &result, &program.records)
     }
-    host.interpret(entry, inputs)?
-        .output(compact, &result, &program.records)
 }

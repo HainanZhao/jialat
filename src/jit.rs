@@ -131,8 +131,10 @@ impl<'a, 'b> Lower<'a, 'b> {
                         .b
                         .ins()
                         .icmp(IntCC::UnsignedGreaterThanOrEqual, before, len);
-                    self.guard(enough, f64::INFINITY);
-                    let after = self.b.ins().isub(before, len);
+                    // Evaluate the permitted prefix. A non-finite value in
+                    // that prefix precedes failure on the next iteration.
+                    let count = self.b.ins().umin(before, len);
+                    let after = self.b.ins().isub(before, count);
                     self.b
                         .ins()
                         .store(MemFlagsData::new(), after, self.budget, 0);
@@ -144,7 +146,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                     self.b.ins().jump(head, &[zero.into()]);
                     self.b.switch_to_block(head);
                     let i = self.b.block_params(head)[0];
-                    let more = self.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
+                    let more = self.b.ins().icmp(IntCC::UnsignedLessThan, i, count);
                     self.b.ins().brif(more, work, &[], end, &[]);
                     self.b.switch_to_block(work);
                     self.b.seal_block(work);
@@ -158,14 +160,15 @@ impl<'a, 'b> Lower<'a, 'b> {
                     self.b.seal_block(head);
                     self.b.switch_to_block(end);
                     self.b.seal_block(end);
+                    self.guard(enough, f64::INFINITY);
                 }
             }
         }
     }
 }
 
-// The native backend only accepts scalar float arithmetic and loops over
-// float buffers. Everything else uses the checked task interpreter.
+// Whole-function kernels use float64. Typed loop kernels are selected
+// separately by the task evaluator when physical columns are available.
 pub fn eligible(item: &Item) -> bool {
     fn scalar(expr: &Expr) -> bool {
         match expr {
@@ -195,6 +198,7 @@ pub fn eligible(item: &Item) -> bool {
 pub struct Engine {
     module: JITModule,
     cache: HashMap<String, Kernel>,
+    slots: crate::loops::Cache,
 }
 impl Engine {
     pub fn new() -> Result<Self> {
@@ -213,8 +217,13 @@ impl Engine {
         Ok(Self {
             module,
             cache: HashMap::new(),
+            slots: Default::default(),
         })
     }
+    pub(crate) fn slot_parts(&mut self) -> (&mut JITModule, &mut crate::loops::Cache) {
+        (&mut self.module, &mut self.slots)
+    }
+
     fn compile(&mut self, item: &Item) -> Result<Kernel> {
         let m = &mut self.module;
         let mut ctx = m.make_context();
