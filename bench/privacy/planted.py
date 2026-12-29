@@ -99,7 +99,8 @@ def measure(binary):
                 program=sys.executable, args=["-I", "-B", str(Path(__file__).resolve()), "--peer", str(stamp)],
                 moduleHash=info["module"]["hash"], protocolVersion="2026-07-28",
                 tools={"search": "search_issues"})))
-            (root / name).write_text("visible\n" + content + "\n")
+            # Write exact bytes. Text mode would add carriage returns on Windows.
+            (root / name).write_bytes(("visible\n" + content + "\n").encode())
             # Check the first boundary independently. A later refusal to write
             # or forward a value must never conceal an earlier disclosure.
             direct = subprocess.run([binary, "eval", f"repo.read({json.dumps(name)})",
