@@ -1,0 +1,8 @@
+type Sample = { team: string, value: int }
+task grouped(xs: Sample[]) {
+  let totals: Map<string, int> = {}
+  for x in xs {
+    totals[x.team] = (totals.get(x.team) ?? 0) + x.value
+  }
+  return totals
+}

@@ -344,10 +344,10 @@ pub fn reduction(
         arithmetic: bool,
     ) -> bool {
         match e {
-            Var(n) if n == it => true,
-            Var(n) if names.get(n) == Some(&Ty::Float) => {
-                if !params.iter().any(|(k, _)| k == n) {
-                    params.push((n.clone(), Ty::Float));
+            Var(n) if n.as_str() == it => true,
+            Var(n) if names.get(n.as_str()) == Some(&Ty::Float) => {
+                if !params.iter().any(|(k, _)| k == n.as_str()) {
+                    params.push((n.to_string(), Ty::Float));
                 }
                 true
             }
@@ -361,7 +361,7 @@ pub fn reduction(
     }
     let mut params = vec![("$input".into(), Ty::Array)];
     let value = match kind {
-        Reduction::Count if matches!(body,Var(n) if n==it) => Num(1.0),
+        Reduction::Count if matches!(body,Var(n) if n.as_str()==it) => Num(1.0),
         Reduction::Sum if scalar(body, it, names, &mut params, true) => body.clone(),
         _ => return None,
     };
@@ -383,6 +383,7 @@ pub fn reduction(
         add
     };
     Some(Item {
+        slots: Default::default(),
         task: false,
         returns: Some(Ty::Float),
         throws: Default::default(),

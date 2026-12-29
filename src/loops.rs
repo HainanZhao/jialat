@@ -1,6 +1,7 @@
 // Lower pure, checked integer and boolean loop bodies to a small slot machine.
 // Reject the entire plan before taking a step if anything needs the evaluator.
 mod native;
+mod text;
 pub(crate) use native::Cache;
 #[cfg(test)]
 pub(crate) fn native_calls() -> usize {
@@ -133,11 +134,27 @@ struct Plan<'a, 'env> {
     columns: Vec<(usize, Slot, Source<'a>)>,
     changed: HashMap<&'a str, Slot>,
     names: HashMap<&'a str, Slot>,
-    captures: &'env HashMap<String, Data>,
+    capture: &'env dyn Fn(&str) -> Option<(Kind, i64)>,
     item: &'a str,
 }
 
-impl<'a> Plan<'a, '_> {
+impl<'a, 'env> Plan<'a, 'env> {
+    fn new(
+        item: &'a str,
+        input: Input<'a>,
+        capture: &'env dyn Fn(&str) -> Option<(Kind, i64)>,
+    ) -> Self {
+        Self {
+            input,
+            slots: vec![],
+            columns: vec![],
+            changed: HashMap::new(),
+            names: HashMap::new(),
+            capture,
+            item,
+        }
+    }
+
     fn slot(&mut self, kind: Kind, value: i64) -> Slot {
         let index = self.slots.len();
         self.slots.push(value);
@@ -164,10 +181,7 @@ impl<'a> Plan<'a, '_> {
             }
             return self.column(0);
         }
-        let Data::Val(value) = self.captures.get(name)? else {
-            return None;
-        };
-        let (kind, n) = scalar(value)?;
+        let (kind, n) = (self.capture)(name)?;
         let slot = self.slot(kind, n);
         self.names.insert(name, slot);
         Some(slot)
@@ -179,7 +193,7 @@ impl<'a> Plan<'a, '_> {
             Var(name) => self.resolve(name),
             Int(n) => Some(self.slot(Kind::Int, *n)),
             Bool(b) => Some(self.slot(Kind::Bool, *b as i64)),
-            Field(row, key) if matches!(row.as_ref(), Var(n) if n == self.item) => {
+            Field(row, key) if matches!(row.as_ref(), Var(n) if n.as_str() == self.item) => {
                 let Input::Table(table) = self.input else {
                     return None;
                 };
@@ -257,7 +271,7 @@ impl<'a> Plan<'a, '_> {
                     if src.kind != dst.kind {
                         return None;
                     }
-                    if self.captures.contains_key(name) {
+                    if (self.capture)(name).is_some() {
                         self.changed.insert(name, dst);
                     }
                     code.push(Step::Copy(dst.index, src.index));
@@ -331,23 +345,61 @@ fn execute(code: &[Step], slots: &mut [i64]) -> Result<()> {
     Ok(())
 }
 
+// Inspection has types but no argument lengths or storage. Lower against
+// empty columns using the actual planner; never claim an invocation compiled.
+pub(crate) fn mode(
+    item: &str,
+    body: &[Stmt],
+    names: &std::collections::BTreeMap<String, Ty>,
+    records: &crate::syntax::Records,
+) -> Option<&'static str> {
+    let ty = names.get(item)?;
+    let (column, table);
+    let input = match ty {
+        Ty::String => {
+            return text::plan(item, body).map(|_| "specialized");
+        }
+        Ty::Int | Ty::Bool => {
+            column = Column::new(ty, 0)?;
+            Input::Packed(&column)
+        }
+        Ty::Record(name) if name != "Run" => {
+            table = Rows::new(records.get(name)?, 0)?;
+            if let Some(plan) = text::plan(item, body) {
+                return plan.supports(&table).then_some("specialized");
+            }
+            Input::Table(&table)
+        }
+        _ => return None,
+    };
+    let capture = |name: &str| match names.get(name)? {
+        Ty::Int => Some((Kind::Int, 0)),
+        Ty::Bool => Some((Kind::Bool, 0)),
+        _ => None,
+    };
+    let mut plan = Plan::new(item, input, &capture);
+    plan.block(body)?;
+    native::supported(&plan).then_some("adaptive")
+}
+
 pub fn try_run(
     item: &str,
     data: &Data,
     body: &[Stmt],
-    env: &mut HashMap<String, Data>,
+    env: &mut crate::runtime::Frame<'_>,
     remaining: &mut usize,
     engine: &mut Option<crate::jit::Engine>,
 ) -> Option<Result<()>> {
-    let mut plan = Plan {
-        input: Input::prepare(data)?,
-        slots: vec![],
-        columns: vec![],
-        changed: HashMap::new(),
-        names: HashMap::new(),
-        captures: env,
-        item,
+    if let Some(plan) = text::plan(item, body) {
+        return plan.run(data, env, remaining);
+    }
+    let capture = |name: &str| {
+        let Data::Val(value) = env.get(name)? else {
+            return None;
+        };
+        scalar(value)
     };
+    let mut plan = Plan::new(item, Input::prepare(data)?, &capture);
     let code = plan.block(body)?;
     // A JSON-backed list can be nullable. Check the reachable elements
     // before committing to a slot kind. Never scan beyond the step budget

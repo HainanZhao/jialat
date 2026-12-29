@@ -41,12 +41,33 @@ def squares(xs):
     return total
 
 
-CASES = {"int": positive, "bool": count_true, "record": selected, "float": squares}
+def count_errors(xs):
+    total = 0
+    for x in xs:
+        if "ERROR" in x:
+            total += 1
+    return total
+
+
+def grouped(xs):
+    totals = {}
+    for x in xs:
+        team = x["team"]
+        totals[team] = totals.get(team, 0) + x["value"]
+    return totals
+
+
+CASES = {"int": positive, "bool": count_true, "record": selected, "float": squares,
+         "lines": count_errors, "group": grouped}
 SIZES = (0, 1000, 1_000_000)
 
 
 def inputs(kind, n):
     values = (i % 100 - 50 for i in range(n))
+    if kind == "lines":
+        return [f"worker {i % 100} " + ("ERROR" if i % 5 == 0 else "ok") for i in range(n)]
+    if kind == "group":
+        return [dict(team=f"team{i % 10}", value=x) for i, x in enumerate(values)]
     if kind == "record":
         return [dict(keep=x % 2 == 0, value=x) for x in values]
     if kind == "bool":

@@ -263,3 +263,125 @@ fn unsupported_indexed_access_keeps_bounds_and_order() {
     crate::loops::force_native(false);
     assert_eq!(crate::loops::native_calls(), count);
 }
+
+fn compare_text(source: &str, input: Value, table: bool) {
+    let slow = source.replace("for x in xs {", "for x in xs { if false { break }\n");
+    let fast = source.replace("for x in xs {", "for x in xs {\n");
+    assert_ne!(slow, fast);
+    for budget in 0..=input.as_array().unwrap().len() + 1 {
+        assert_eq!(
+            task(&fast, &input, budget, table),
+            task(&slow, &input, budget, table),
+            "source={source}, input={input}, budget={budget}"
+        );
+    }
+}
+
+#[test]
+fn text_predicates_match_reference_including_overflow_order() {
+    let lines = include_str!("lines.jlt");
+    let input = json!(["", "ERROR", "πERROR", "π", "ERRORπ", "eRRor"]);
+    for predicate in [
+        r#"x.contains("ERROR")"#,
+        r#"x.contains("")"#,
+        r#"x.contains("π")"#,
+        r#"x.startsWith("ERROR")"#,
+        r#"x.endsWith("π")"#,
+        r#"x == "π""#,
+        r#"x != "π""#,
+    ] {
+        let source = lines.replace(r#"x.contains("ERROR")"#, predicate);
+        compare_text(&source, input.clone(), false);
+        let fields = format!(
+            "type Sample = {{ message: string }}\n{}",
+            source
+                .replace("string[]", "Sample[]")
+                .replace(predicate, &predicate.replace('x', "x.message"))
+        );
+        let rows = input
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| json!({"message":m}))
+            .collect();
+        compare_text(&fields, Value::Array(rows), true);
+    }
+    compare_text(
+        &lines.replace("total = 0", "total = 9223372036854775807"),
+        input,
+        false,
+    );
+    compare_text(lines, json!([]), false);
+}
+
+#[test]
+fn grouping_preserves_aliases_checked_arithmetic_and_budget_order() {
+    let source = include_str!("group.jlt");
+    let data = json!([{"team":"π","value":-4},{"team":"","value":10},{"team":"π","value":7}]);
+    compare_text(source, data.clone(), true);
+    let seeded = source
+        .replace(
+            "= {}",
+            r#"= {"π": 30}
+  let copy = totals"#,
+        )
+        .replace("?? 0", "?? 17")
+        .replace("return totals", "return {totals,copy}");
+    compare_text(&seeded, data, true);
+    compare_text(source, json!([]), true);
+    compare_text(
+        source,
+        json!([{"team":"z","value":i64::MAX},{"team":"z","value":1},{"team":"z","value":-1}]),
+        true,
+    );
+}
+
+#[test]
+fn fallback_keeps_original_columns_and_disjoint_bindings() {
+    let src = r#"type Sample = { team:string, value:int }
+        task test(xs:Sample[]) {
+            let source = xs
+            let log = ""
+            for row in source {
+                source = xs.take(1)
+                if row.value == 0 { continue }
+                if row.value > 0 {
+                    let tmp = row.team
+                    log = log + tmp
+                } else {
+                    let tmp = row.value
+                    log = log + "{tmp}"
+                }
+            }
+            return {log, size: source.count()}
+        }"#;
+    let input = json!([{"team":"a","value":1},{"team":"b","value":0},{"team":"c","value":-3},{"team":"d","value":4}]);
+    assert_eq!(
+        task(src, &input, 4, true).unwrap(),
+        json!({"log":"a-3d","size":1})
+    );
+    assert!(task(src, &input, 3, true)
+        .unwrap_err()
+        .contains("iteration budget"));
+}
+
+#[test]
+fn line_arguments_validate_each_element_and_screen_before_filtering() {
+    let source = include_str!("lines.jlt");
+    let mut program = syntax::parse(source, false).unwrap();
+    check::builtins(&mut program.records).unwrap();
+    let (entry, _, _) = check::check(&program).unwrap();
+    for (input, reason) in [
+        (r#"{"xs":["ERROR",false,"ok"]}"#, "xs[1]: expected string"),
+        (
+            r#"{"xs":["ok","contact@example.com"]}"#,
+            "sensitive data blocked",
+        ),
+        (r#"{"xs":["ERROR",null]}"#, "xs[1]: expected string"),
+    ] {
+        let err = runtime::arguments(&program, entry, input)
+            .err()
+            .expect("invalid or sensitive input");
+        assert!(format!("{err:#}").contains(reason), "{err:#}");
+    }
+}
