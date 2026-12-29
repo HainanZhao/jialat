@@ -516,6 +516,12 @@ impl Checker<'_, '_> {
     }
     fn method(&mut self, name: &str, op: &str, args: &[Expr]) -> Result<Ty> {
         let pure = matches!(name, "json" | "text");
+        if let (false, Some(ty)) = (pure, self.names.get(name)) {
+            match crate::catalog::text_method(op) {
+                Some(count) => bail!("{op} expects {count} argument(s), got {}", args.len()),
+                None => bail!("{} has no method '{op}'", ty.name()),
+            }
+        }
         let kind = if pure {
             name
         } else {

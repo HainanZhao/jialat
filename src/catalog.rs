@@ -222,6 +222,12 @@ pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
     methods
 });
 
+// Every text function takes its subject first, so `s.split(",")` is another
+// spelling of `text.split(s, ",")`. Return the count of remaining arguments.
+pub fn text_method(name: &str) -> Option<usize> {
+    find("text", name).map(|m| m.args.len() - 1)
+}
+
 pub fn find(owner: &str, name: &str) -> Option<&'static Method> {
     METHODS.iter().find(|m| m.owner == owner && m.name == name)
 }

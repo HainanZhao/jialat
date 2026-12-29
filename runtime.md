@@ -199,6 +199,8 @@ Use `jialat tools` for all runtime signatures. Filter with `jialat tools git`, `
 | `text` | Built-in | lines, split, join, trim, length, replace, contains, startsWith, endsWith | None |
 | `json` | Built-in | decode, encode, at, stringify | None |
 
+Each `text` function is also a method on its first argument, so `line.split(",")` equals `text.split(line, ",")` and `names.join(", ")` equals `text.join(names, ", ")`. Methods chain, as in `line.trim().split(",")`. Method arguments are positional. The receiver must have the exact type, so call them on a nullable value only after a null check. `contains`, `split` and `replace` match literal text, never patterns.
+
 ### Discover and read
 
 ```sh

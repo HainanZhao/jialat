@@ -3129,3 +3129,6 @@ mod maps;
 
 #[path = "cli/arrays.rs"]
 mod arrays;
+
+#[path = "cli/strings.rs"]
+mod strings;
