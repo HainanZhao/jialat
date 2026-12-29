@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Keep an explicit distribution list. A stray local file in examples/
 # must never end up in a release archive.
 FILES = (
-    "runtime.md", "tools/check_local.py", "tools/local_ssh.py",
+    "LICENSE", "runtime.md", "tools/check_local.py", "tools/local_ssh.py",
     "examples/issues.jlt", "modules/issues.json", "tools/issues_server.py",
     "examples/build.jlt", "examples/changed.jlt", "examples/cleanup.jlt",
     "examples/compute.jlt", "examples/cron.jlt", "examples/diagnostics.jlt",
@@ -75,6 +75,8 @@ def unpack(path, digest, executable, expected, destination):
     with ZipFile(path) as package:
         if package.namelist() != sorted(expected):
             raise ValueError("archive members differ from manifest")
+        if not expected.get("LICENSE"):
+            raise ValueError("missing or empty LICENSE")
         for name, original in expected.items():
             data = package.read(name)
             if data != original:

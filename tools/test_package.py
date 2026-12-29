@@ -12,10 +12,20 @@ class PackagingTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.folder = Path(temp.name)
         self.package = self.folder / "example.zip"
-        self.payload = {"jialat": b"bin", "examples/run.jlt": b"return 1"}
+        self.payload = {"LICENSE": (ROOT / "LICENSE").read_bytes(), "jialat": b"bin", "examples/run.jlt": b"return 1"}
         archive(self.package, "jialat", self.payload)
         self.data = self.package.read_bytes()
         self.digest = hashlib.sha256(self.data).hexdigest()
+
+    def test_license_required_even_if_omitted_from_manifest(self):
+        self.assertIn("LICENSE", FILES)
+        self.assertIn(b"MIT License", self.payload["LICENSE"])
+        del self.payload["LICENSE"]
+        archive(self.package, "jialat", self.payload)
+        digest = hashlib.sha256(self.package.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "LICENSE"):
+            unpack(self.package, digest, "jialat", self.payload, self.folder)
+        self.assertFalse((self.folder / "jialat").exists())
 
     def test_all_runnable_examples_are_packaged(self):
         expected = {"examples/" + p.name for p in (ROOT / "examples").glob("*.jlt")}

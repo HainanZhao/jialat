@@ -235,3 +235,7 @@ Median milliseconds across 11 fresh launches after warm-up, including startup an
 - [Language proposal](language.md) · [Toolkit catalog](toolkit.md) · [Modules and MCP](modules.md)
 
 JIALAT 0.2 is experimental. Run trusted scripts only. See the [production checklist](ROADMAP.md#production-checklist). [Native checks](https://github.com/HainanZhao/jialat/actions/workflows/check.yml) run on Linux, Windows and macOS.
+
+## License
+
+JIALAT is available under the [MIT License](LICENSE).
