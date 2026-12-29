@@ -38,7 +38,13 @@ pub struct Grants {
 
 #[derive(Clone)]
 pub enum Data {
+    // Scalars live in the frame itself, so evaluating one never allocates.
     Float(f64),
+    Int(i64),
+    Bool(bool),
+    // Text borrowed from the array or the column that holds it.
+    Line(Rc<Value>, usize),
+    Cell(Rc<Rows>, u32, usize),
     Array(Rc<Vec<f64>>),
     Val(Rc<Value>),
     Hits(Rc<toolkit::Search>),
@@ -48,7 +54,14 @@ pub enum Data {
 }
 impl From<Value> for Data {
     fn from(v: Value) -> Self {
-        Self::Val(Rc::new(v))
+        match v {
+            Value::Bool(b) => Self::Bool(b),
+            Value::Number(ref n) => match n.as_i64() {
+                Some(n) => Self::Int(n),
+                None => Self::Val(Rc::new(v)),
+            },
+            v => Self::Val(Rc::new(v)),
+        }
     }
 }
 impl Data {
@@ -57,20 +70,36 @@ impl Data {
         v
     }
     fn text(&self) -> &str {
-        self.val().as_str().unwrap()
+        self.str().unwrap()
+    }
+    pub(crate) fn str(&self) -> Option<&str> {
+        match self {
+            Self::Val(v) => v.as_str(),
+            Self::Line(items, i) => items[*i].as_str(),
+            Self::Cell(rows, col, i) => match rows.data(*col as usize) {
+                Column::Text(xs) => Some(&xs[*i]),
+                _ => None,
+            },
+            _ => None,
+        }
     }
     fn truth(&self) -> bool {
-        self.val().as_bool().unwrap()
+        let Self::Bool(b) = self else { unreachable!() };
+        *b
     }
     fn int(&self) -> i64 {
-        self.val().as_i64().unwrap()
+        let Self::Int(n) = self else { unreachable!() };
+        *n
     }
     pub(crate) fn float(&self) -> f64 {
-        if let Self::Float(f) = self {
-            *f
-        } else {
-            self.val().as_f64().unwrap()
+        match self {
+            Self::Float(f) => *f,
+            Self::Int(n) => *n as f64,
+            _ => self.val().as_f64().unwrap(),
         }
+    }
+    fn is_null(&self) -> bool {
+        matches!(self, Self::Val(v) if v.is_null())
     }
     fn map_key(self) -> String {
         match self.value() {
@@ -95,6 +124,7 @@ impl Data {
             Self::Packed(xs) => xs.get(i).into(),
             Self::Table(rows) => Self::Row(rows.clone(), i),
             Self::Array(a) => Self::Float(a[i]),
+            Self::Val(v) if v[i].is_string() => Self::Line(v.clone(), i),
             _ => self.val()[i].clone().into(),
         })
     }
@@ -103,6 +133,9 @@ impl Data {
             Self::Val(v) => Rc::unwrap_or_clone(v),
             Self::Array(a) => json!(*a),
             Self::Float(f) => json!(f),
+            Self::Int(n) => n.into(),
+            Self::Bool(b) => b.into(),
+            Self::Line(..) | Self::Cell(..) => self.text().into(),
             Self::Packed(xs) => Value::Array((0..xs.len()).map(|i| xs.get(i)).collect()),
             Self::Table(rows) => Value::Array((0..rows.len()).map(|i| rows.object(i)).collect()),
             Self::Row(rows, i) => rows.object(i),
@@ -247,7 +280,7 @@ fn numeric_reduce(value: Data, kind: Reduction, integer: bool) -> Result<Data> {
                 Reduction::Max => values.max(),
                 Reduction::Count => unreachable!(),
             };
-            Ok(json!(n).into())
+            Ok(n.map_or_else(|| Value::Null.into(), Data::Int))
         }
         if let Data::Packed(xs) = &value {
             let Column::Int(nums) = xs.as_ref() else {
@@ -381,25 +414,45 @@ fn parts<'a>(items: impl Iterator<Item = &'a str>) -> Result<Value> {
     Ok(Value::Array(values))
 }
 
-fn binary(op: &str, a: Value, b: Value) -> Result<Value> {
+fn text_test(op: &str) -> Option<fn(&str, &str) -> bool> {
+    Some(match op {
+        "contains" => |a, b| a.contains(b),
+        "startsWith" => |a, b| a.starts_with(b),
+        "endsWith" => |a, b| a.ends_with(b),
+        _ => return None,
+    })
+}
+
+fn equal(a: Data, b: Data) -> bool {
+    match (&a, &b) {
+        (Data::Int(a), Data::Int(b)) => a == b,
+        (Data::Bool(a), Data::Bool(b)) => a == b,
+        _ => match (a.str(), b.str()) {
+            (Some(a), Some(b)) => a == b,
+            _ => a.value() == b.value(),
+        },
+    }
+}
+
+fn binary(op: &str, a: Data, b: Data) -> Result<Data> {
     macro_rules! compare {
         ($a:expr,$b:expr) => {
             match op {
-                "<" => json!($a < $b),
-                ">" => json!($a > $b),
-                "<=" => json!($a <= $b),
-                ">=" => json!($a >= $b),
+                "<" => Data::Bool($a < $b),
+                ">" => Data::Bool($a > $b),
+                "<=" => Data::Bool($a <= $b),
+                ">=" => Data::Bool($a >= $b),
                 _ => unreachable!(),
             }
         };
     }
     Ok(match op {
-        "==" => json!(a == b),
-        "!=" => json!(a != b),
+        "==" => Data::Bool(equal(a, b)),
+        "!=" => Data::Bool(!equal(a, b)),
         "and" | "or" => b,
-        "+" if a.is_string() => join([a.as_str().unwrap(), b.as_str().unwrap()], "")?,
-        _ if a.is_i64() => {
-            let (x, y) = (a.as_i64().unwrap(), b.as_i64().unwrap());
+        "+" if a.str().is_some() => join([a.text(), b.text()], "")?.into(),
+        _ if matches!(a, Data::Int(_)) => {
+            let (x, y) = (a.int(), b.int());
             let z = match op {
                 "+" => x.checked_add(y),
                 "-" => x.checked_sub(y),
@@ -408,10 +461,10 @@ fn binary(op: &str, a: Value, b: Value) -> Result<Value> {
                 _ => return Ok(compare!(x, y)),
             }
             .context("integer overflow or division by zero")?;
-            json!(z)
+            Data::Int(z)
         }
         _ => {
-            let (x, y) = (a.as_f64().unwrap(), b.as_f64().unwrap());
+            let (x, y) = (a.float(), b.float());
             let z = match op {
                 "+" => x + y,
                 "-" => x - y,
@@ -420,7 +473,7 @@ fn binary(op: &str, a: Value, b: Value) -> Result<Value> {
                 _ => return Ok(compare!(x, y)),
             };
             ensure!(z.is_finite(), "non-finite float64");
-            json!(z)
+            Data::Float(z)
         }
     })
 }
@@ -648,9 +701,6 @@ impl<'a> Host<'a> {
             let value = || args[0].text();
             let param = || args[1].text();
             return Ok(match op {
-                "contains" => json!(value().contains(param())),
-                "startsWith" => json!(value().starts_with(param())),
-                "endsWith" => json!(value().ends_with(param())),
                 "lines" => parts(value().lines())?,
                 "split" => parts(value().split(param()))?,
                 "join" => join(
@@ -663,7 +713,6 @@ impl<'a> Host<'a> {
                     param(),
                 )?,
                 "trim" => json!(value().trim()),
-                "length" => json!(value().chars().count()),
                 "replace" => join(value().split(param()), args[2].text())?,
                 _ => unreachable!(),
             }
@@ -868,17 +917,19 @@ impl<'a> Host<'a> {
         Ok(match e {
             Var(n) => self.env.values[n.slot()].as_ref().unwrap().clone(),
             Num(f) => Data::Float(*f),
-            Int(i) => json!(i).into(),
-            Bool(b) => json!(b).into(),
+            Int(i) => Data::Int(*i),
+            Bool(b) => Data::Bool(*b),
             Str(s) => json!(s).into(),
             Null => Value::Null.into(),
             Interpolate(parts) => {
                 let mut text = String::new();
                 for x in parts {
-                    match self.eval(x)?.value() {
-                        Value::String(s) => append(&mut text, &s)?,
-                        v => {
-                            let piece = crate::json::bounded(&v, MAX_TEXT - text.len())?;
+                    let part = self.eval(x)?;
+                    match part.str() {
+                        Some(s) => append(&mut text, s)?,
+                        None => {
+                            let limit = MAX_TEXT - text.len();
+                            let piece = crate::json::bounded(&part.value(), limit)?;
                             append(&mut text, &piece)?;
                         }
                     }
@@ -928,28 +979,25 @@ impl<'a> Host<'a> {
                     result?
                 }
             },
-            Neg(x) => {
-                let v = self.eval(x)?.value();
-                if let Some(n) = v.as_i64() {
-                    json!(n.checked_neg().context("integer overflow")?).into()
-                } else {
-                    Data::Float(-v.as_f64().unwrap())
-                }
-            }
-            Not(x) => json!(!self.eval(x)?.truth()).into(),
+            Neg(x) => match self.eval(x)? {
+                Data::Int(n) => Data::Int(n.checked_neg().context("integer overflow")?),
+                v => Data::Float(-v.float()),
+            },
+            Not(x) => Data::Bool(!self.eval(x)?.truth()),
             Binary(op, l, r) => {
                 let a = self.eval(l)?;
                 if op == "??" {
-                    return if matches!(&a,Data::Val(v) if v.is_null()) {
-                        self.eval(r)
-                    } else {
-                        Ok(a)
-                    };
+                    return if a.is_null() { self.eval(r) } else { Ok(a) };
                 }
                 if (op == "and" && !a.truth()) || (op == "or" && a.truth()) {
                     return Ok(a);
                 }
-                binary(op, a.value(), self.eval(r)?.value())?.into()
+                if let Str(text) = r.as_ref() {
+                    if let (Some(a), "==" | "!=") = (a.str(), op.as_str()) {
+                        return Ok(Data::Bool((a == text) == (op == "==")));
+                    }
+                }
+                binary(op, a, self.eval(r)?)?
             }
             Call(name, args) => self.invoke(name, args)?,
             Try(x) => self.eval(x)?,
@@ -994,6 +1042,19 @@ impl<'a> Host<'a> {
                 result.into()
             }
             Method(n, m, args) => {
+                if n == "text" {
+                    if let ([value], "length") = (args.as_slice(), m.as_str()) {
+                        let value = self.eval(value)?;
+                        return Ok(Data::Int(i64::try_from(value.text().chars().count())?));
+                    }
+                    if let ([value, param], Some(test)) = (args.as_slice(), text_test(m)) {
+                        let value = self.eval(value)?;
+                        if let Str(param) = param {
+                            return Ok(Data::Bool(test(value.text(), param)));
+                        }
+                        return Ok(Data::Bool(test(value.text(), self.eval(param)?.text())));
+                    }
+                }
                 let inputs = args.iter().map(|x| self.eval(x)).collect::<Result<_>>()?;
                 if !matches!(n.as_str(), "text" | "json") {
                     self.charge_call()?;
@@ -1100,7 +1161,13 @@ impl<'a> Host<'a> {
             Field(x, k) | OptionalField(x, k) => {
                 let object = self.eval(x)?;
                 if let Data::Row(rows, i) = object {
-                    return Ok(rows.data(rows.column(k)).get(i).into());
+                    let col = rows.column(k);
+                    return Ok(match rows.data(col) {
+                        Column::Int(xs) => Data::Int(xs[i]),
+                        Column::Bool(xs) => Data::Bool(xs[i] != 0),
+                        Column::Float(xs) => Data::Float(xs[i]),
+                        Column::Text(_) => Data::Cell(rows, u32::try_from(col)?, i),
+                    });
                 }
                 let Data::Val(mut obj) = object else {
                     unreachable!()
@@ -1180,8 +1247,12 @@ impl<'a> Host<'a> {
                 let input = self.items(x)?;
                 if let Data::Val(ref obj) = input {
                     if obj.is_object() {
-                        let key = self.eval(i)?.map_key();
-                        return Ok(obj.get(key).cloned().unwrap_or(Value::Null).into());
+                        let key = self.eval(i)?;
+                        let found = match key.str() {
+                            Some(key) => obj.get(key),
+                            None => obj.get(key.map_key()),
+                        };
+                        return Ok(found.cloned().unwrap_or(Value::Null).into());
                     }
                 }
                 match usize::try_from(self.eval(i)?.int()) {
@@ -1268,15 +1339,19 @@ impl<'a> Host<'a> {
                 self.env.values[n.slot()] = Some(v);
             }
             Put(name, key, value) => {
-                let k = self.eval(key)?.map_key();
+                let k = self.eval(key)?;
                 let v = self.eval(value)?.value();
                 let Some(Data::Val(map)) = self.env.values[name.slot()].as_mut() else {
                     bail!("missing map")
                 };
-                Rc::make_mut(map)
-                    .as_object_mut()
-                    .context("expected map")?
-                    .insert(k, v);
+                let entries = Rc::make_mut(map).as_object_mut().context("expected map")?;
+                // Copy the key only when it is new.
+                match k.str().and_then(|k| entries.get_mut(k)) {
+                    Some(old) => *old = v,
+                    None => {
+                        entries.insert(k.map_key(), v);
+                    }
+                }
             }
             Push(name, value) => {
                 let value = self.eval(value)?;
@@ -1294,7 +1369,7 @@ impl<'a> Host<'a> {
                         *array = Data::Array(Rc::new(vec![*f]));
                         return Ok(Flow::Next);
                     }
-                    (Data::Packed(items), Data::Val(v)) if items.accepts(v) => {
+                    (Data::Packed(items), _) if !value.is_null() => {
                         Rc::make_mut(items)
                             .push(value.value())
                             .context("mixed array storage")?;

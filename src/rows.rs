@@ -39,14 +39,6 @@ impl Column {
             Self::Text(xs) => xs[i].clone().into(),
         }
     }
-    pub fn accepts(&self, value: &Value) -> bool {
-        match self {
-            Self::Int(_) => value.is_i64(),
-            Self::Bool(_) => value.is_boolean(),
-            Self::Float(_) => value.is_f64(),
-            Self::Text(_) => value.is_string(),
-        }
-    }
     pub fn push(&mut self, value: Value) -> Option<()> {
         match self {
             Self::Int(xs) => xs.push(value.as_i64()?),

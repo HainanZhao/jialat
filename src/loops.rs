@@ -393,11 +393,10 @@ pub fn try_run(
     if let Some(plan) = text::plan(item, body) {
         return plan.run(data, env, remaining);
     }
-    let capture = |name: &str| {
-        let Data::Val(value) = env.get(name)? else {
-            return None;
-        };
-        scalar(value)
+    let capture = |name: &str| match env.get(name)? {
+        Data::Int(n) => Some((Kind::Int, *n)),
+        Data::Bool(b) => Some((Kind::Bool, i64::from(*b))),
+        _ => None,
     };
     let mut plan = Plan::new(item, Input::prepare(data)?, &capture);
     let code = plan.block(body)?;
@@ -427,10 +426,10 @@ pub fn try_run(
     for (name, slot) in changed {
         let n = slots[slot.index];
         let value = match slot.kind {
-            Kind::Bool => Value::Bool(n != 0),
-            Kind::Int => Value::from(n),
+            Kind::Bool => Data::Bool(n != 0),
+            Kind::Int => Data::Int(n),
         };
-        *env.get_mut(name).unwrap() = value.into();
+        *env.get_mut(name).unwrap() = value;
     }
     Some(Ok(()))
 }

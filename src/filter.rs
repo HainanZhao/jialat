@@ -62,6 +62,46 @@ pub fn predicate<'a>(
             };
             Some(Box::new(move |i| values[i] != 0))
         }
+        Method(handle, op, args) if handle == "text" => {
+            let [subject, Str(needle)] = args.as_slice() else {
+                return None;
+            };
+            let read = text(subject, name, values)?;
+            Some(match op.as_str() {
+                "contains" => {
+                    let finder = memchr::memmem::Finder::new(needle);
+                    Box::new(move |i| finder.find(read(i).as_bytes()).is_some())
+                }
+                "startsWith" => Box::new(move |i| read(i).starts_with(needle.as_str())),
+                "endsWith" => Box::new(move |i| read(i).ends_with(needle.as_str())),
+                _ => return None,
+            })
+        }
+        _ => None,
+    }
+}
+
+// Read the item itself, or one of its text fields, without copying it.
+fn text<'a>(
+    expr: &Expr,
+    name: &str,
+    values: &'a Data,
+) -> Option<Box<dyn Fn(usize) -> &'a str + 'a>> {
+    match (expr, values) {
+        (Expr::Var(n), Data::Val(v)) if n.as_str() == name => {
+            let xs = v.as_array()?;
+            if !xs.iter().all(serde_json::Value::is_string) {
+                return None;
+            }
+            Some(Box::new(move |i| xs[i].as_str().unwrap()))
+        }
+        (Expr::Field(row, key), Data::Table(rows)) if matches!(row.as_ref(), Expr::Var(n) if n.as_str() == name) =>
+        {
+            let Column::Text(xs) = rows.data(rows.column(key)) else {
+                return None;
+            };
+            Some(Box::new(move |i| xs[i].as_str()))
+        }
         _ => None,
     }
 }
