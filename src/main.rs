@@ -44,6 +44,7 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --git-client PATH --git-root DIR grants Git inspection.
 --tool PATH [--tool-args JSON_ARRAY] [--tool-env NAMES] [--tool-cwd DIR] [--timeout-ms N] grants a fixed program.
 --test-program PATH --project-root DIR [--test-args JSON_ARRAY] [--test-env NAMES] [--test-files GLOB] grants tests.
+--max-steps N limits loop iterations and helper calls (default 1000000).
 --compact renders repeated records as a table.
 --os enables local telemetry [--os-root DIR] [--temperature-file PATH].
 --cron-program PATH enables planning [--install-cron SCHEDULE --crontab PATH].
@@ -91,16 +92,21 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             "invalid {cmd} option {key}"
         );
         ensure!(
-            cmd != "ask" || matches!(key.as_str(), "--args" | "--reviewed" | "--allow" | "--root"),
+            cmd != "ask"
+                || matches!(
+                    key.as_str(),
+                    "--max-steps" | "--args" | "--reviewed" | "--allow" | "--root"
+                ),
             "invalid ask option"
         );
         let value = match key.as_str() {
             "--require-permissions" | "--os" | "--compact" | "--allow-create" => String::new(),
-            "--tool-env" | "--test-env" | "--test-program" | "--test-args" | "--project-root"
-            | "--test-files" | "--reviewed" | "--git-client" | "--git-root" | "--tool"
-            | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron" | "--args"
-            | "--allow" | "--root" | "--write-root" | "--os-root" | "--temperature-file"
-            | "--cron-program" | "--crontab" | "--ssh-client" | "--ssh-host" => args
+            "--max-steps" | "--tool-env" | "--test-env" | "--test-program" | "--test-args"
+            | "--project-root" | "--test-files" | "--reviewed" | "--git-client" | "--git-root"
+            | "--tool" | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron"
+            | "--args" | "--allow" | "--root" | "--write-root" | "--os-root"
+            | "--temperature-file" | "--cron-program" | "--crontab" | "--ssh-client"
+            | "--ssh-host" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
                 .with_context(|| format!("missing value for {key}"))?,
@@ -200,7 +206,10 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     *phase = "authorize";
     let get = |k: &str| opts.get(k).map(String::as_str);
     let require = |k: &str| get(k).with_context(|| format!("missing grant {k}"));
+    let max_steps: usize = get("--max-steps").unwrap_or("1000000").parse()?;
+    ensure!(max_steps > 0, "--max-steps must be positive");
     let mut grants = runtime::Grants {
+        max_steps,
         answer_only: cmd == "ask",
         ..Default::default()
     };

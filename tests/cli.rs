@@ -2057,3 +2057,52 @@ fn conflicting_runner_counts_never_establish_success() {
     ]);
     assert_eq!(result["status"], "unknown");
 }
+
+#[test]
+fn native_and_interpreted_arithmetic_reject_nonfinite_intermediates() {
+    for (expr, arg) in [("1.0 / x", "0"), ("x * x", "1e200")] {
+        for header in ["function f(x: float64): float64", "task f(x: float64)"] {
+            let src = format!("{header} {{ let bad = {expr}\n return 1.0 / bad }}");
+            let args = format!(r#"{{"x":{arg}}}"#);
+            assert_eq!(
+                invoke(&["run", "-", "--args", &args], &src, false)["phase"],
+                "execute"
+            );
+        }
+    }
+    let src = "task f(xs: float64[]) { return [v for v in xs if 1.0 / v > 0.0].sum() }";
+    assert_eq!(
+        invoke(&["run", "-", "--args", r#"{"xs":[0]}"#], src, false)["phase"],
+        "execute"
+    );
+}
+
+#[test]
+fn native_loops_and_fused_reductions_share_the_host_budget() {
+    let src = "function two(xs: float64[]): float64 {
+        let total = 0.0
+        for x in xs { total += x }
+        if total > 0.0 { for v in xs { total += v } }
+        return total
+    }";
+    let run = |source, args, steps, ok| {
+        invoke(
+            &["run", "-", "--args", args, "--max-steps", steps],
+            source,
+            ok,
+        )
+    };
+    let args = r#"{"xs":[1,2]}"#;
+    assert_eq!(run(src, args, "3", false)["phase"], "execute");
+    assert_eq!(run(src, args, "4", true), 6.0);
+    assert_eq!(run(src, r#"{"xs":[-1,-2]}"#, "2", true), -3.0);
+    let mixed = format!(
+        "{src}\ntask f(xs: float64[]) {{
+        let first = two(xs)
+        return first + [v * v for v in xs].sum()
+    }}"
+    );
+    assert_eq!(run(&mixed, args, "5", false)["phase"], "execute");
+    assert_eq!(run(&mixed, args, "6", true), 11.0);
+    invoke(&["eval", "1", "--max-steps", "0"], "", false);
+}

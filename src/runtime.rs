@@ -15,6 +15,7 @@ use std::{collections::HashMap, path::Path, rc::Rc};
 #[derive(Default)]
 pub struct Grants {
     pub answer_only: bool,
+    pub max_steps: usize,
     pub git: crate::git::Git,
     pub tool: crate::process::Tool,
     pub project: Option<crate::project::Project>,
@@ -271,10 +272,17 @@ impl<'a> Host<'a> {
         if self.jit.is_none() {
             self.jit = Some(Engine::new()?);
         }
-        Ok(Data::Float(self.jit.as_mut().unwrap().call(f, &inputs)?))
+        Ok(Data::Float(self.jit.as_mut().unwrap().call(
+            f,
+            &inputs,
+            &mut self.remaining,
+        )?))
     }
     fn invoke(&mut self, name: &str, args: &crate::syntax::Arguments) -> Result<Data> {
-        self.tick()?;
+        let native = self.contract.kernels.contains(name);
+        if !native {
+            self.tick()?;
+        }
         ensure!(self.depth < 32, "function nesting exceeds 32");
         if let Some((_, fields)) = self.program.records.constructor(name) {
             let mut obj = json!({"kind":name});
@@ -318,8 +326,13 @@ impl<'a> Host<'a> {
                 v
             });
         }
-        if self.contract.kernels.contains(name) {
-            return self.call(f, inputs);
+        if native {
+            let before = self.remaining;
+            let value = self.call(f, inputs)?;
+            if self.remaining == before {
+                self.tick()?;
+            }
+            return Ok(value);
         }
         let saved = std::mem::take(&mut self.env);
         let caller = std::mem::replace(&mut self.entry, f);
@@ -631,10 +644,6 @@ impl<'a> Host<'a> {
                         unreachable!()
                     };
                     let input = self.eval(source)?;
-                    self.remaining = self
-                        .remaining
-                        .checked_sub(input.len())
-                        .context("task iteration budget exhausted")?;
                     let mut args = vec![input];
                     for (name, _) in &kernel.params[1..] {
                         args.push(self.env[name].clone());
@@ -817,11 +826,11 @@ pub fn run(
         program,
         entry,
         depth: 0,
+        remaining: grants.max_steps,
         grants,
         env: HashMap::new(),
         jit: None,
         preview: result == Ty::Hits,
-        remaining: 1_000_000,
     };
     if contract.kernels.contains(&entry.name) {
         return host.call(entry, inputs)?.output(compact);

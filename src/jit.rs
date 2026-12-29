@@ -1,4 +1,4 @@
-// The only native boundary is a read-only slice of argument slots.
+// The native ABI accepts read-only slots and one writable step counter.
 // Generated loops get their bounds from the same slot as their data pointer.
 use crate::{
     runtime::Data,
@@ -19,10 +19,11 @@ struct Slot {
     ptr: *const f64,
     len: usize,
 }
-type Kernel = unsafe extern "C" fn(*const Slot) -> f64;
+type Kernel = unsafe extern "C" fn(*const Slot, *mut usize) -> f64;
 
 struct Lower<'a, 'b> {
     b: FunctionBuilder<'a>,
+    budget: Value,
     vars: HashMap<&'b str, Variable>,
     arrays: HashMap<&'b str, (Value, Value)>,
 }
@@ -31,6 +32,20 @@ impl<'a, 'b> Lower<'a, 'b> {
         let var = self.b.declare_var(types::F64);
         self.b.def_var(var, v);
         self.vars.insert(n, var);
+    }
+    // A native trap would take down the host. Return a reserved non-finite
+    // value immediately, before any later expression can hide the failure.
+    fn guard(&mut self, ok: Value, failure: f64) {
+        let next = self.b.create_block();
+        let error = self.b.create_block();
+        self.b.set_cold_block(error);
+        self.b.ins().brif(ok, next, &[], error, &[]);
+        self.b.switch_to_block(error);
+        self.b.seal_block(error);
+        let code = self.b.ins().f64const(failure);
+        self.b.ins().return_(&[code]);
+        self.b.switch_to_block(next);
+        self.b.seal_block(next);
     }
     fn expr(&mut self, expr: &Expr) -> Value {
         match expr {
@@ -45,7 +60,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let a = self.expr(l);
                 let b = self.expr(r);
                 let ins = self.b.ins();
-                match op.as_str() {
+                let result = match op.as_str() {
                     "+" => ins.fadd(a, b),
                     "-" => ins.fsub(a, b),
                     "*" => ins.fmul(a, b),
@@ -57,7 +72,14 @@ impl<'a, 'b> Lower<'a, 'b> {
                     "==" => ins.fcmp(FloatCC::Equal, a, b),
                     "!=" => ins.fcmp(FloatCC::NotEqual, a, b),
                     _ => unreachable!(),
+                };
+                if matches!(op.as_str(), "+" | "-" | "*" | "/") {
+                    let abs = self.b.ins().fabs(result);
+                    let max = self.b.ins().f64const(f64::MAX);
+                    let ok = self.b.ins().fcmp(FloatCC::LessThanOrEqual, abs, max);
+                    self.guard(ok, f64::NAN);
                 }
+                result
             }
             _ => unreachable!("type checker rejected non-numeric expression"),
         }
@@ -98,6 +120,21 @@ impl<'a, 'b> Lower<'a, 'b> {
                 | Statement::Effect(_) => unreachable!(),
                 Statement::Loop(it, source, body) => {
                     let (ptr, len) = self.arrays[source.as_str()];
+                    // Kernel loops have fixed trip counts and no early exits.
+                    // Reserve once on the executed branch, outside the hot loop.
+                    let before = self
+                        .b
+                        .ins()
+                        .load(types::I64, MemFlagsData::new(), self.budget, 0);
+                    let enough = self
+                        .b
+                        .ins()
+                        .icmp(IntCC::UnsignedGreaterThanOrEqual, before, len);
+                    self.guard(enough, f64::INFINITY);
+                    let after = self.b.ins().isub(before, len);
+                    self.b
+                        .ins()
+                        .store(MemFlagsData::new(), after, self.budget, 0);
                     let head = self.b.create_block();
                     let work = self.b.create_block();
                     let end = self.b.create_block();
@@ -181,6 +218,7 @@ impl Engine {
         let m = &mut self.module;
         let mut ctx = m.make_context();
         ctx.func.signature.params.push(AbiParam::new(types::I64));
+        ctx.func.signature.params.push(AbiParam::new(types::I64));
         ctx.func.signature.returns.push(AbiParam::new(types::F64));
         let id = m.declare_function(
             &format!("jia_{}", item.name),
@@ -189,16 +227,19 @@ impl Engine {
         )?;
         ctx.func.name = cranelift::codegen::ir::UserFuncName::user(0, id.as_u32());
         let mut fctx = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut ctx.func, &mut fctx);
+        let entry = b.create_block();
+        b.append_block_params_for_function_params(entry);
+        b.switch_to_block(entry);
+        b.seal_block(entry);
+        let base = b.block_params(entry)[0];
+        let budget = b.block_params(entry)[1];
         let mut lower = Lower {
-            b: FunctionBuilder::new(&mut ctx.func, &mut fctx),
+            b,
+            budget,
             vars: HashMap::new(),
             arrays: HashMap::new(),
         };
-        let entry = lower.b.create_block();
-        lower.b.append_block_params_for_function_params(entry);
-        lower.b.switch_to_block(entry);
-        lower.b.seal_block(entry);
-        let base = lower.b.block_params(entry)[0];
         for (index, (name, ty)) in item.params.iter().enumerate() {
             let mut load = |t, offset| {
                 lower.b.ins().load(
@@ -227,11 +268,11 @@ impl Engine {
         lower.b.finalize(m.target_config());
         m.define_function(id, &mut ctx)?;
         m.finalize_definitions()?;
-        // SAFETY: the declared signature uses the platform C ABI with a single
-        // pointer-sized argument and one f64 result. Code lives in self.module.
+        // SAFETY: the declared signature uses the platform C ABI with two
+        // pointer-sized arguments and one f64 result. Code lives in self.module.
         Ok(unsafe { std::mem::transmute::<*const u8, Kernel>(m.get_finalized_function(id)) })
     }
-    pub fn call(&mut self, item: &Item, args: &[Data]) -> Result<f64> {
+    pub fn call(&mut self, item: &Item, args: &[Data], remaining: &mut usize) -> Result<f64> {
         ensure!(args.len() == item.params.len(), "invalid kernel arity");
         let mut slots = Vec::with_capacity(args.len());
         for ((_, ty), arg) in item.params.iter().zip(args) {
@@ -259,7 +300,10 @@ impl Engine {
         };
         // SAFETY: slots and the owning arguments outlive this synchronous call.
         // Generated code only loads array elements under the unsigned bounds test.
-        let result = unsafe { fun(slots.as_ptr()) };
+        // The second argument is an exclusive, aligned 64-bit counter valid
+        // for this call. Generated code only accesses offset zero of it.
+        let result = unsafe { fun(slots.as_ptr(), remaining) };
+        ensure!(result != f64::INFINITY, "task iteration budget exhausted");
         ensure!(
             result.is_finite(),
             "non-finite result cannot be represented in JSON"
