@@ -332,6 +332,9 @@ pub fn matches(query: &str, names: &[&str]) -> bool {
 }
 
 pub fn discover(filter: Option<&str>) -> Result<Value> {
+    let mut records = crate::syntax::Records::default();
+    crate::check::builtins(&mut records)?;
+    let mut named = vec![];
     let mut out = json!({});
     let mut used = vec![];
     for m in METHODS.iter() {
@@ -401,7 +404,13 @@ pub fn discover(filter: Option<&str>) -> Result<Value> {
                     .iter()
                     .any(|h| part == *h || part.strip_prefix(h) == Some(&format!(".{}", m.name)))
             }) || matches!(part, "repo.json" | "ReadDir.json" | "json.decode");
-            ensure!(known, "unknown toolkit query '{part}'");
+            if !known {
+                ensure!(
+                    records.contains_key(part) || records.variants.contains_key(part),
+                    "unknown toolkit query '{part}'"
+                );
+                named.push(Ty::Record(part.to_owned()));
+            }
         }
     }
     if filter.is_none() {
@@ -409,11 +418,27 @@ pub fn discover(filter: Option<&str>) -> Result<Value> {
         out["types"] = json!("run `jialat tools NAME,...` to list record fields");
         return Ok(out);
     }
-    let mut records = crate::syntax::Records::default();
-    crate::check::builtins(&mut records)?;
+    used.extend(&named);
     let types = types(&records, used);
     if types != json!({}) {
         out["types"] = types;
     }
     Ok(out)
+}
+
+pub fn index(filter: Option<&str>) -> Result<Value> {
+    let mut data = discover(filter)?;
+    let groups = data.as_object_mut().unwrap();
+    groups.remove("types");
+    ensure!(!groups.is_empty(), "use tools NAME for record fields");
+    for methods in groups.values_mut() {
+        let names = methods
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>();
+        *methods = Value::String(names.join(" "));
+    }
+    Ok(data)
 }

@@ -74,6 +74,7 @@ pub fn protected(name: &str) -> bool {
     let name = lower.as_str();
     if name.starts_with(".jialat-stage-")
         || name.starts_with(".jialat-result-")
+        || name.starts_with(".jialat-receipt-")
         || name.contains(".env.")
         || name.starts_with(".env~")
     {

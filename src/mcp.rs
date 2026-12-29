@@ -19,7 +19,8 @@ const VERSION: &str = "2026-07-28";
 const MAX_FRAME: usize = 1024 * 1024;
 
 pub struct Binding {
-    program: String,
+    pub(crate) program: String,
+    pub(crate) binding_hash: String,
     args: Vec<String>,
     tools: BTreeMap<String, String>,
     timeout: u64,
@@ -28,7 +29,7 @@ pub struct Binding {
 impl Binding {
     pub fn load(contract: &Module, path: &str, required: &Policy, timeout: u64) -> Result<Self> {
         ensure!((1..=600000).contains(&timeout), "invalid MCP timeout");
-        let (v, _) = module::read(path)?;
+        let (v, binding_hash) = module::read(path)?;
         module::closed(
             &v,
             &["moduleHash", "program", "args", "tools", "protocolVersion"],
@@ -69,6 +70,7 @@ impl Binding {
             );
         }
         Ok(Self {
+            binding_hash,
             program,
             args,
             tools,

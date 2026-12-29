@@ -1,10 +1,12 @@
 mod adapters;
 mod catalog;
 mod check;
+mod control;
 mod diagnostic;
 mod explain;
 mod filter;
 mod git;
+mod isolate;
 mod jit;
 mod json;
 mod limits;
@@ -20,6 +22,7 @@ mod retained;
 mod rows;
 mod runtime;
 mod schema;
+mod server;
 mod syntax;
 mod system;
 mod toolkit;
@@ -35,7 +38,13 @@ use std::{
 };
 
 const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
-  jialat tools [HANDLE[.METHOD],...]   names also list record fields
+  jialat tools --index [HANDLE,...]    list method names only
+  jialat mcp --root DIR --allow LIST   serve isolated reads over stdio
+  jialat tools [HANDLE[.METHOD],...]   use a type name for its fields
+  jialat plan FILE --allow LIST [--journal DIR] [run options]
+  jialat receipt ID --journal DIR      read outcome and tool call counts
+  jialat resume ID --journal DIR       retrieve a saved answer without execution
+  Use --request-id NAME in place of ID to recover by the host's request key.
   jialat info
   jialat schema FILE [--require-permissions] [--allow LIST]
   jialat wait PATH --root DIR [--contains TEXT | --min-bytes N] [--wait-ms N] [--allow LIST]
@@ -52,6 +61,10 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --root grants read-only workspace access. --allow limits all toolkit handles.
 --allow none permits only pure computation. --require-permissions requires an exact header.
 --reviewed sha256:HEX pins the source bytes returned by inspect.
+--approve-plan ID pins source, arguments, host options and the approved scope.
+--journal DIR reserves an approved invocation in a private Unix directory.
+--isolated requires --allow and confines execution to pure code and repository reads.
+--max-output-bytes N caps the encoded answer (1 to 4096 bytes).
 --write-root DIR grants new JSON files. Add --allow-create for other new text files.
 --git-client PATH --git-root DIR grants Git inspection.
 Git edits require explicit --allow. Use git.plan before --approve-edit ID
@@ -116,7 +129,7 @@ fn wait_command(path: &str, opts: &BTreeMap<String, String>) -> Result<bool> {
     )
 }
 
-fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
+fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<Option<Value>> {
     let mut args = std::env::args_os()
         .skip(1)
         .map(|arg| {
@@ -135,14 +148,47 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             println!("jialat {}", env!("CARGO_PKG_VERSION"));
             return Ok(None);
         }
+        "mcp" => {
+            server::serve(&args.collect::<Vec<_>>())?;
+            return Ok(None);
+        }
+        "receipt" | "resume" => {
+            let rest: Vec<_> = args.collect();
+            let (id, path, by_request) = match rest.as_slice() {
+                [id, flag, path] if flag == "--journal" => (id, path, false),
+                [key, id, flag, path] if key == "--request-id" && flag == "--journal" => {
+                    (id, path, true)
+                }
+                _ => bail!("expected ID or --request-id NAME followed by --journal DIR"),
+            };
+            return Ok(Some(control::retrieve(
+                path,
+                id,
+                by_request,
+                first == "resume",
+            )?));
+        }
         "tools" => {
             let rest: Vec<_> = args.collect();
-            let (filter, rest) = match rest.as_slice() {
+            let index = rest.first().is_some_and(|s| s == "--index");
+            let (filter, rest) = match &rest[usize::from(index)..] {
                 [query, tail @ ..] if !query.starts_with("--") => (Some(query.as_str()), tail),
                 other => (None, other),
             };
             return Ok(Some(match rest {
+                [] if index => catalog::index(filter)?,
                 [] => catalog::discover(filter)?,
+                [flag, path] if flag == "--module" && index => {
+                    let m = module::load(path)?;
+                    let data = m.discover(filter)?;
+                    let names = data["methods"]
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .map(|key| key.split_once('.').unwrap().1)
+                        .collect::<Vec<_>>();
+                    json!({(m.alias.as_str()):names.join(" ")})
+                }
                 [flag, path] if flag == "--module" => module::load(path)?.discover(filter)?,
                 _ => bail!("expected tools [query] [--module FILE]"),
             }));
@@ -151,7 +197,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             ensure!(args.next().is_none(), "info accepts no arguments");
             return Ok(Some(system::info()?));
         }
-        cmd @ ("run" | "eval" | "explain" | "inspect" | "ask" | "schema" | "wait") => {
+        cmd @ ("run" | "eval" | "plan" | "explain" | "inspect" | "ask" | "schema" | "wait") => {
             (cmd, args.next().context("missing source")?)
         }
         path if path.ends_with(".jlt") && !path.starts_with('-') => ("run", first),
@@ -214,8 +260,11 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 .next()
                 .filter(|v| !v.starts_with("--"))
                 .context("missing wait value")?,
-            "--require-permissions" | "--os" | "--compact" | "--allow-create" => String::new(),
-            "--apply-edit" | "--undo-edit" | "--result-store" | "--result-session"
+            "--require-permissions" | "--os" | "--compact" | "--allow-create" | "--isolated" => {
+                String::new()
+            }
+            "--approve-plan" | "--max-output-bytes" | "--journal" | "--request-id"
+            | "--apply-edit" | "--undo-edit" | "--result-store" | "--result-session"
             | "--result-scope" | "--read-result" | "--module" | "--mcp" | "--approve-edit"
             | "--withdraw-edit" | "--deadline-ms" | "--max-memory-mib" | "--max-calls"
             | "--max-processes" | "--wait-ms" | "--max-steps" | "--tool-env" | "--test-env"
@@ -234,6 +283,39 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             opts.insert(key.clone(), value).is_none(),
             "duplicate option {key}"
         );
+    }
+    let isolated = opts.contains_key("--isolated");
+    ensure!(
+        !opts.contains_key("--request-id") || opts.contains_key("--journal"),
+        "--request-id requires --journal"
+    );
+    if isolated {
+        ensure!(opts.contains_key("--allow"), "isolation requires --allow");
+        ensure!(
+            !opts.contains_key("--module")
+                && !opts.contains_key("--mcp")
+                && !opts.contains_key("--journal"),
+            "isolated execution cannot mount modules or journals"
+        );
+        for (k, v) in [
+            ("--deadline-ms", "30000"),
+            ("--max-memory-mib", "256"),
+            ("--max-processes", "0"),
+        ] {
+            opts.entry(k.into()).or_insert_with(|| v.into());
+        }
+        ensure!(
+            opts["--max-processes"] == "0",
+            "isolated execution cannot launch processes"
+        );
+    }
+    let bytes = opts
+        .get("--max-output-bytes")
+        .map_or("4096", String::as_str)
+        .parse::<usize>()?;
+    ensure!((1..=4096).contains(&bytes), "invalid --max-output-bytes");
+    if cmd != "plan" {
+        session.bytes = bytes;
     }
     limits::configure(
         cmd,
@@ -299,6 +381,10 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     )?;
     *phase = "authorize";
     permissions::check_host(opts.get("--allow").map(String::as_str), &required)?;
+    ensure!(
+        !isolated || required.iter().all(|k| k.starts_with("repo.")),
+        "isolation allows only repository reads"
+    );
     if cmd == "ask" {
         ensure!(result == syntax::Ty::Bool, "ask requires a boolean result");
         ensure!(
@@ -558,6 +644,45 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             _ => unreachable!(),
         }
     }
+    if cmd == "plan"
+        || opts.contains_key("--approve-plan")
+        || opts.contains_key("--journal")
+        || opts.contains_key("--request-id")
+    {
+        ensure!(
+            matches!(cmd, "run" | "plan"),
+            "plans require a file or stdin"
+        );
+        require("--allow")?;
+        let plan = control::Plan::build(
+            &src,
+            inputs.as_deref().unwrap_or("{}"),
+            &opts,
+            &required,
+            extension.map(|m| m.info()),
+            &grants,
+            bytes,
+        )?;
+        if cmd == "plan" {
+            ensure!(
+                get("--approve-plan").is_none(),
+                "cannot approve while planning"
+            );
+            return Ok(Some(plan.report));
+        }
+        ensure!(
+            require("--approve-plan")? == plan.id,
+            "invocation differs from approved plan"
+        );
+        if get("--journal").is_some() {
+            session.reserve(plan, &required)?;
+            grants.audit = session.audit.clone();
+        }
+    }
+    if isolated {
+        *phase = "isolate";
+        isolate::enter(grants.root.as_ref(), get("--root"))?;
+    }
     if !grants.git.client.is_empty() {
         grants.git.validate()?;
     }
@@ -579,7 +704,8 @@ fn main() -> ExitCode {
     let answer_only = command.as_deref() == Some(std::ffi::OsStr::new("ask"));
     let wait_only = command.as_deref() == Some(std::ffi::OsStr::new("wait"));
     let mut phase = "cli";
-    let outcome = execute(&mut phase).and_then(|result| {
+    let mut session = control::Session::default();
+    let outcome = execute(&mut phase, &mut session).and_then(|result| {
         if let Some(value) = result {
             if wait_only {
                 return Ok(if value.as_bool().context("expected boolean")? {
@@ -595,8 +721,9 @@ fn main() -> ExitCode {
             }
             phase = "output";
             ensure!(!answer_only || value.is_boolean(), "expected boolean");
-            let line = json::bounded(&value, 4096)?;
+            let line = json::bounded(&value, session.bytes)?;
             limits::finish();
+            session.complete(&value, &line)?;
             writeln!(std::io::stdout().lock(), "{line}")?;
         }
         Ok(ExitCode::SUCCESS)
@@ -606,6 +733,7 @@ fn main() -> ExitCode {
         Ok(code) => return code,
         Err(error) => error,
     };
+    session.failed(phase);
     if answer_only || wait_only {
         let operation = if wait_only { "wait" } else { "ask" };
         eprintln!("{}", json!({"phase":operation,"error":"no answer"}));

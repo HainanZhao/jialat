@@ -31,7 +31,7 @@ fn now() -> Result<u64> {
 }
 
 #[cfg(unix)]
-fn identity(meta: &std::fs::Metadata, private: bool) -> Result<(u64, u64, u32)> {
+pub(crate) fn identity(meta: &std::fs::Metadata, private: bool) -> Result<(u64, u64, u32)> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: geteuid has no arguments or pointer preconditions.
     let uid = unsafe { libc::geteuid() };
@@ -44,7 +44,7 @@ fn identity(meta: &std::fs::Metadata, private: bool) -> Result<(u64, u64, u32)> 
     Ok((meta.dev(), meta.ino(), uid))
 }
 #[cfg(not(unix))]
-fn identity(_: &std::fs::Metadata, _: bool) -> Result<(u64, u64, u32)> {
+pub(crate) fn identity(_: &std::fs::Metadata, _: bool) -> Result<(u64, u64, u32)> {
     anyhow::bail!("private output storage requires Unix ownership checks")
 }
 

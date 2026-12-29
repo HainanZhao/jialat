@@ -10,6 +10,16 @@ programs. Keep untrusted scripts and multi-tenant execution out of scope
 until there is separate OS isolation. Treat cron installation and remote
 SSH as experimental until their integration tests pass on disposable hosts.
 
+### Agent execution and recovery
+
+- [x] Discover methods by group, then load a signature or type on demand. Ship a [short agent guide](integrations/agent.md).
+- [x] Bind host approval to an invocation and conservatively report reachable operations. Record attempt counts and recover completed answers by request ID on Unix.
+- [x] Add an opt-in, read-only OS isolation mode and a [stdio server](integrations/README.md) for Codex, Claude Code and other MCP clients.
+- [ ] Extend static plans with checked previews of concrete destinations and input preconditions where feasible. Mark unknown targets explicitly.
+- [ ] Add a host retention and quota policy that preserves reservations after answer expiry. Validate journal ownership and durability on Windows.
+- [ ] Test containment under a wider kernel matrix and implement a Windows backend before offering isolation on all hosts.
+- [ ] Complete the [prepared CLI comparison](bench/competition/README.md) when a verified Husk release and task programs are available. Measure discovery and recovery in independent whole-agent trials.
+
 ### Completed safeguards
 
 - [x] Reject duplicate JSON keys before projection. Check intermediate floating-point results and charge native loops against the same iteration budget as tasks.

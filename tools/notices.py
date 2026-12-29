@@ -15,6 +15,7 @@ MIT_OPTIONS = {
 }
 # These crates offer Apache 2.0 and do not ship standalone license files.
 APACHE_OPTIONS = {
+    "seccompiler": "Apache-2.0 OR BSD-3-Clause",
     "objc2-core-foundation": "Zlib OR Apache-2.0 OR MIT",
     "objc2-io-kit": "Zlib OR Apache-2.0 OR MIT",
     "r-efi": "MIT OR Apache-2.0 OR LGPL-2.1-or-later",

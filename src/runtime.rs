@@ -15,6 +15,7 @@ use std::{collections::BTreeMap, path::Path, rc::Rc};
 
 #[derive(Default)]
 pub struct Grants {
+    pub audit: Option<crate::control::Audit>,
     pub answer_only: bool,
     pub max_steps: usize,
     pub calls_left: usize,
@@ -1266,6 +1267,7 @@ impl<'a> Host<'a> {
                     inputs[name] = v;
                 }
                 self.charge_call()?;
+                crate::control::note(&self.grants.audit, &self.entry.needs[n], op);
                 Trace::fields(origins).value(&inputs)?;
                 let mut result = self
                     .grants
@@ -1308,6 +1310,7 @@ impl<'a> Host<'a> {
                 let inputs = args.iter().map(|x| self.eval(x)).collect::<Result<_>>()?;
                 if !matches!(n.as_str(), "text" | "json") {
                     self.charge_call()?;
+                    crate::control::note(&self.grants.audit, &self.entry.needs[n], m);
                 }
                 self.method(n, m, inputs).map_err(|mut error| {
                     // A capture may have launched even if the transport failed.

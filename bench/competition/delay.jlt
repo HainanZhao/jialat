@@ -1,0 +1,6 @@
+let total = 0
+for line in repo.read("times.txt").text.lines() {
+  let ms = json.decode<int>(line)
+  if ms > 100 { total += ms - 100 }
+}
+return total

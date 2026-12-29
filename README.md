@@ -2,13 +2,33 @@
 
 **Just-In-Time Agent Language and Toolkit**
 
-JIALAT is a statically typed scripting language for AI agents. A script is checked before it runs, uses only the tools you grant, and returns only the answer the agent needs.
+**An execution layer for AI agents.** The agent writes a typed task. The host decides what it may do. JIALAT checks the task before the first tool call and can keep a receipt that survives the conversation.
 
-> **Status: 0.2, experimental.** Run trusted scripts only. JIALAT is not an OS sandbox. Its privacy checks are still being improved and can miss secrets, so keep sensitive files outside the folders you grant.
+> **0.2 is experimental.** Run trusted scripts only. Keep sensitive files outside granted folders. [Read-only OS isolation](runtime.md#isolate-a-read-only-task) is opt-in and platform dependent.
 
 ## The problems it solves
 
-### 1. Your agent reads a file, and your password goes to the LLM
+### 1. The agent lost the reply. Did the task run?
+
+Your agent writes a list of failed tests for a worker to retry. The connection drops. The worker may already have picked up the file and removed it. A second agent sees an empty folder. If it runs the script again, the tests could run twice.
+
+**The journal gives agents execution memory.** It keeps a record of the job independently of any chat history. The host gives the job a request ID and approves a plan that binds the script, arguments, grants and limits. JIALAT reserves that ID before execution and records the outcome before replying.
+
+```sh
+jialat receipt --request-id build-42 --journal ./journal
+```
+
+| Receipt | What the next agent should do |
+| --- | --- |
+| `completed` with `next: resume` | Recover the saved answer with `jialat resume --request-id build-42 --journal ./journal`. No tool runs again. |
+| `completed` with `next: done` | The task finished. No answer was retained for replay. |
+| `failed` or `unknown` | Check the worker or the affected system. An effect may already have happened. JIALAT blocks reuse of the request ID. |
+
+This is why JIALAT puts permissions, typed results and recovery in the same runtime. With shell scripts or Python, the host typically has to build those checks and keep the records itself. A faster loop helps a job finish sooner. **A verifiable outcome lets another agent safely take over.**
+
+[Try the journaled workflow](runtime.md#approve-and-recover-a-task) on macOS or Linux. The host must enforce this workflow and keep the journal private. A plan describes possible operations. It cannot guarantee exactly-once delivery to another system.
+
+### 2. Your agent reads a file, and your password goes to the LLM
 
 You ask an agent to look at a config file. It contains your database password, or the folder holds an SSH private key. Whatever the agent reads is sent to the model.
 
@@ -22,7 +42,7 @@ You ask an agent to look at a config file. It contains your database password, o
 
 Folders such as `.ssh` are off limits. JIALAT checks for private keys and known token formats in every file. Pattern matching can miss secrets, so keep sensitive files outside the folders you grant.
 
-### 2. Your agent writes a 1,000-line shell script and asks you to approve it
+### 3. Your agent writes a 1,000-line shell script and asks you to approve it
 
 You can't tell what it will really do, or what access it needs. So you approve it and hope.
 
@@ -45,7 +65,7 @@ It cannot change or create files, run your programs or tests or contact another 
 
 It also gives you the options that allow exactly this version of the script. If one character changes, the approval no longer applies.
 
-### 3. Your agent fills its context with long scripts and longer logs
+### 4. Your agent fills its context with long scripts and longer logs
 
 It writes long shell scripts, then reads thousands of lines of output to find one error. That uses up tokens and leaves less room for the real work.
 
@@ -54,6 +74,8 @@ It writes long shell scripts, then reads thousands of lines of output to find on
 ```json
 {"code":1,"errors":["error: missing semicolon at a.c:7"]}
 ```
+
+The agent can also start small. `jialat tools --index` lists method names in **102 tokens**. `jialat tools repo.read` adds **29** for its signature and return fields. The full catalog costs **877**. These are [discovery output counts using o200k_base](bench/competition/README.md). [Connect Codex or Claude Code](integrations/README.md) to expose only the repository methods the host allows.
 
 ### Also built in
 
@@ -124,10 +146,13 @@ The last command returns `55.0`, the total milliseconds over the limit. On Windo
 | `jialat FILE.jlt` | Run a script |
 | `jialat explain FILE` | Say in plain words what a script can do, without running it |
 | `jialat inspect FILE` | Check a script and list the permissions it needs, without running it |
+| `jialat plan FILE --allow LIST …` | Bind review to a specific invocation and show its possible effects |
+| `jialat receipt ID --journal DIR` | Check a journaled outcome and call counts |
+| `jialat resume ID --journal DIR` | Retrieve the saved answer without running the task |
 | `jialat eval EXPR` | Run one expression |
 | `jialat ask FILE` | Run a script that may only answer `true` or `false` |
 | `jialat wait PATH` | Wait for a file to be ready, with no output |
-| `jialat tools` | List the available tools |
+| `jialat tools --index` | List the available methods by group |
 
 ## What agents can do with it
 

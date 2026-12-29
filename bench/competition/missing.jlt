@@ -1,0 +1,1 @@
+return [p for p in repo.read("manifest.txt").text.lines() if not repo.exists(p)].count()

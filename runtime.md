@@ -71,6 +71,55 @@ Use the canonical names from [the toolkit](#agent-toolkit), even when a task ren
 - `--allow` limits all resource methods, including tools, Git, writes, scheduling and SSH. The older spelling `--allow files` means `--allow repo.files`. The list rejects wildcards, duplicate and unknown operations. Without this flag the resource grants determine the available methods, except that Git edits, `project.verify` and external module calls always require an explicit allowlist.
 - A method name never supplies a resource. For example, `--allow out.create` still requires both `--write-root` and `--allow-create`. Search can reveal matching content, paths may be sensitive and external tools can act with the host’s privileges. Use a separate OS boundary for untrusted workloads.
 
+## Approve and recover a task
+
+Use this workflow when another agent may take over, or when losing a reply could cause a duplicate action. The host owns the runner, directories, grants and request ID. The agent must have no way to invoke a less restricted command or modify the journal.
+
+For a local example, create fresh sibling directories for reports and the journal. On macOS or Linux, use an owner-only journal on a trusted local filesystem supporting hard links and directory sync.
+
+```sh
+mkdir reports
+mkdir -m 700 journal
+jialat plan examples/report.jlt --root examples --write-root reports --allow repo.files,out.writeJson --journal journal --request-id build-42
+```
+
+Review the source, arguments, host options and plan. It should list `repo.files` as `read` and `out.writeJson` as `change`. Set `PLAN_ID` to the approved `planId`. Use the same flags and working directory.
+
+```sh
+jialat examples/report.jlt --root examples --write-root reports --allow repo.files,out.writeJson --journal journal --request-id build-42 --approve-plan "$PLAN_ID"
+jialat receipt --request-id build-42 --journal journal
+jialat resume --request-id build-42 --journal journal
+```
+
+The first command creates `reports/large.json`. The second returns metadata and charged call counts. A count includes a call that failed and can be zero for a branch the script skipped. The last command retrieves the same screened JSON answer without executing any code from the task. Either lookup also accepts the plan ID in place of `--request-id NAME`.
+
+| Field | How the host should use it |
+| --- | --- |
+| `status: completed`, `next: resume` | Read the answer. The runner checks its digest and screens it again. |
+| `status: completed`, `next: done` | The script finished, but the journal withheld the answer under its storage privacy policy. |
+| `status: failed`, `next: reconcile` | Check the phase, call counts and provider completion if present. Earlier effects can persist. |
+| `status: unknown`, `next: reconcile` | The job may still be running, interrupted or awaiting confirmation. Check the affected system. A missing or unreadable receipt also gives no proof of completion. |
+
+**What approval covers.** `plan` checks the same program, argument types, required grants and budgets as `run`. It reads host configuration and fingerprints the runtime, script, argument bytes, host options, directory paths, selected environment and configured programs. Unix directory identities participate in approval. The effects map covers reachable methods, including helper calls, branches, Git and cron changes, external programs and provider calls. Planning never executes a task statement or calls the provider. Operation-specific approvals such as `--approve-edit` still apply.
+
+This is a static plan. File contents and external state can change. Dynamic paths, loop counts and the behavior of external programs are outside that prediction. Protect the runner, executable paths, bindings, environment, directories and their parents against replacement. An ID checks for a mismatch. The host makes the authorization decision. A host that only wants to pin an invocation can omit the journal and supply `--approve-plan` on its own. Such invocations can be repeated. Ordinary direct execution remains available.
+
+**Recovery boundary.** A journaled run requires explicit `--allow` and `--approve-plan`. The host can supply a stable, non-secret `--request-id` of 1 to 256 bytes. Its reservation also blocks a revised plan under the same key. Without it the plan ID is the only key. JIALAT publishes a reservation before execution and completion before stdout. It never automatically replays a failed step. Split workflows into separately approved tasks for independent checkpoints. This prevents duplicate starts in one intact journal. A script can still deliberately perform multiple operations within that run.
+
+The journal keeps private local records and eligible answers until the host removes them. Keep it outside all granted roots, restrict access by account, budget disk space and preserve reservations for the entire retry window. Deletion or rollback loses replay protection. Records are unsigned. A process with the same account's access can alter them. Windows lacks the required journal ownership checks and fails closed.
+
+## Isolate a read-only task
+
+```sh
+jialat examples/latency.jlt --isolated --root examples --allow repo.read --args '{"path":"latency.json","limitMs":100}'
+```
+
+`--isolated` accepts pure computation or repository methods with an explicit allow list. It excludes modules, journals and child processes. After validation and before task execution, macOS applies a deny-by-default sandbox profile. Linux on x86-64 and AArch64 requires Landlock filesystem ABI 3 and a seccomp filter on the execution thread. An unavailable backend fails execution, including on Windows. Planning alone does not exercise the kernel backend.
+
+Defaults in this mode are 30 seconds, 256 MiB peak resident memory, one million steps, 10,000 calls, zero child processes and a 4,096-byte encoded answer. Use `--deadline-ms`, `--max-memory-mib`, `--max-steps`, `--max-calls` and `--max-output-bytes` to configure budgets. The answer limit works on ordinary runs too, from 1 through 4,096 bytes. Oversize answers fail without truncation. Diagnostics have their own limit. Memory monitoring can overshoot between checks.
+
+Treat this mode as experimental defense in depth. The host processes source and opens grants before entering isolation. Kernel restrictions cover the granted directory as a whole. Language checks still enforce individual methods and privacy. Keep secrets outside that directory. Use a separate restricted account or container for hostile workloads.
+
 ## Privacy
 
 The CLI applies its privacy policy automatically. A method grant cannot disable it.
@@ -229,7 +278,7 @@ The [CI example](https://github.com/HainanZhao/jialat/blob/main/bench/tasks/work
 
 ## Agent toolkit
 
-Use `jialat tools` for all runtime signatures. Pass names as in `--allow`, such as `jialat tools git,repo.lines`, or a handle type such as `ReadDir`. Scripts and eval use the aliases in the first column. Named tasks declare handles explicitly with `needs`. With names, the `types` entry lists the fields of every record those signatures use. Pass optional arguments by position or by label, in signature order. Once one argument has a label, every later one needs it. No access is granted by discovery.
+Start with `jialat tools --index` for names, `jialat tools repo.search` for a signature or `jialat tools Hit` for fields. Use `jialat tools --index --module modules/issues.json` to list a module's methods. Use `jialat tools` for all built-in signatures. Pass names as in `--allow`, such as `jialat tools git,repo.lines`, or a handle type such as `ReadDir`. Scripts and eval use the aliases in the first column. Named tasks declare handles explicitly with `needs`. With names, the `types` entry lists the fields of every record those signatures use. Pass optional arguments by position or by label, in signature order. Once one argument has a label, every later one needs it. No access is granted by discovery.
 
 | Alias | Type | Available operations | Host flags |
 | --- | --- | --- | --- |

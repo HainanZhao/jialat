@@ -63,6 +63,15 @@ fn describe(permission: &str) -> Option<(Kind, &'static str)> {
     })
 }
 
+pub fn effect(permission: &str) -> &'static str {
+    match describe(permission).map(|(kind, _)| kind) {
+        Some(Read) => "read",
+        Some(Change) => "change",
+        Some(Run) => "run",
+        Some(Contact) | None => "contact",
+    }
+}
+
 /// `service` is the handle of the loaded module, if there is one.
 pub fn text(
     required: &Policy,
