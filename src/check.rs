@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct Contract {
     pub interpreted: BTreeSet<String>,
     pub reductions: BTreeMap<usize, Item>,
+    pub integer_reductions: BTreeSet<usize>,
     pub uses: BTreeMap<String, BTreeSet<String>>,
     pub errors: BTreeSet<&'static str>,
     pub kernels: BTreeSet<String>,
@@ -367,6 +368,7 @@ struct Analysis {
     done: BTreeMap<String, Summary>,
     active: BTreeSet<String>,
     reductions: BTreeMap<usize, Item>,
+    integer_reductions: BTreeSet<usize>,
 }
 fn accepts(expected: &Ty, actual: &Ty) -> bool {
     expected == actual
@@ -852,9 +854,21 @@ impl Checker<'_, '_> {
                 } else {
                     self.expr(x, false)?
                 };
-                if *kind == Reduction::Sum {
-                    ensure!(t == Ty::Array, "sum() expects float64[]");
-                    return Ok(Ty::Float);
+                if *kind != Reduction::Count {
+                    let element = t.element()?;
+                    ensure!(
+                        matches!(element, Ty::Float | Ty::Int),
+                        "numeric reduction expects int[] or float64[], got {}",
+                        t.name()
+                    );
+                    if element == Ty::Int {
+                        self.analysis.integer_reductions.insert(*id);
+                    }
+                    return Ok(if *kind == Reduction::Sum {
+                        element
+                    } else {
+                        optional(element)
+                    });
                 }
                 ensure!(
                     matches!(t, Ty::Hits | Ty::List(_) | Ty::Array | Ty::Map(..)),
@@ -882,6 +896,12 @@ impl Checker<'_, '_> {
                 domain.get_or_init(|| *key == Ty::Int);
                 key.list()
             }
+            Take(x, n) => {
+                let input = self.expr(x, false)?;
+                input.element()?;
+                self.expect(n, &Ty::Int)?;
+                input
+            }
             Get(x, i) => {
                 let input = self.expr(x, false)?;
                 if let Ty::Map(key, value) = input {
@@ -896,6 +916,21 @@ impl Checker<'_, '_> {
                 let ty = self.expr(x, false)?.element()?;
                 self.expect(i, &Ty::Int)?;
                 ty
+            }
+            SortBy(source, name, body, descending) => {
+                let t = self.expr(source, false)?;
+                let element = t.element()?;
+                self.expect(descending, &Ty::Bool)?;
+                self.bind(name, element)?;
+                let key = self.expr(body, false)?;
+                self.names.remove(name);
+                ensure!(
+                    matches!(key, Ty::Int | Ty::Float | Ty::String)
+                        || self.program.records.literal_type(&key).is_some(),
+                    "sortBy expects a string or numeric key, got {}",
+                    key.name()
+                );
+                t
             }
             Collect(..) => self.collection(e, None)?,
             Output(fields) => {
@@ -1253,6 +1288,7 @@ pub fn check(program: &Program) -> Result<(&Item, Ty, Contract)> {
             kernels: summary.kernels,
             interpreted: summary.interpreted,
             reductions: analysis.reductions,
+            integer_reductions: analysis.integer_reductions,
         },
     ))
 }

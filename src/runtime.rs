@@ -217,6 +217,66 @@ fn omit_streams(value: &mut Value, ty: &Ty, records: &crate::syntax::Records) {
     }
 }
 
+fn compare_keys(a: &Value, b: &Value) -> std::cmp::Ordering {
+    if let (Some(left), Some(right)) = (a.as_str(), b.as_str()) {
+        left.cmp(right)
+    } else if let (Some(left), Some(right)) = (a.as_i64(), b.as_i64()) {
+        left.cmp(&right)
+    } else {
+        a.as_f64()
+            .unwrap()
+            .partial_cmp(&b.as_f64().unwrap())
+            .expect("finite sort keys")
+    }
+}
+
+fn numeric_reduce(value: Data, kind: Reduction, integer: bool) -> Result<Data> {
+    if integer {
+        let mut values = value
+            .val()
+            .as_array()
+            .context("expected integer array")?
+            .iter()
+            .map(|v| v.as_i64().unwrap());
+        let n = match kind {
+            Reduction::Sum => Some(
+                values
+                    .try_fold(0i64, i64::checked_add)
+                    .context("integer overflow in sum")?,
+            ),
+            Reduction::Min => values.min(),
+            Reduction::Max => values.max(),
+            Reduction::Count => unreachable!(),
+        };
+        return Ok(json!(n).into());
+    }
+    fn reduce(mut iter: impl Iterator<Item = f64>, kind: Reduction) -> Result<Data> {
+        let n = match kind {
+            Reduction::Sum => Some(iter.try_fold(0.0, |a, b| {
+                let n = a + b;
+                ensure!(n.is_finite(), "non-finite sum");
+                Ok::<_, anyhow::Error>(n)
+            })?),
+            Reduction::Min => iter.reduce(f64::min),
+            Reduction::Max => iter.reduce(f64::max),
+            Reduction::Count => unreachable!(),
+        };
+        Ok(n.map_or_else(|| Value::Null.into(), Data::Float))
+    }
+    match value {
+        Data::Array(values) => reduce(values.iter().copied(), kind),
+        _ => reduce(
+            value
+                .val()
+                .as_array()
+                .context("expected float64 array")?
+                .iter()
+                .map(|v| v.as_f64().unwrap()),
+            kind,
+        ),
+    }
+}
+
 fn trim(rows: &mut Vec<Value>) -> Result<()> {
     while !rows.is_empty() && crate::json::bounded(rows, 3800).is_err() {
         rows.pop();
@@ -678,6 +738,32 @@ impl<'a> Host<'a> {
         }
         Ok(result.into())
     }
+    fn collect(
+        &mut self,
+        values: Data,
+        body: &Expr,
+        name: &str,
+        guard: Option<&Expr>,
+    ) -> Result<Data> {
+        let mut rows = vec![];
+        let fast = guard.and_then(|test| crate::filter::predicate(test, name, &values, &self.env));
+        for i in 0..values.len() {
+            self.tick()?;
+            if fast.as_ref().is_some_and(|f| !f(i)) {
+                continue;
+            }
+
+            self.env.insert(name.to_owned(), values.at(i)?);
+            if let (None, Some(test)) = (&fast, guard) {
+                if !self.eval(test)?.truth() {
+                    continue;
+                }
+            }
+            rows.push(self.eval(body)?.value());
+        }
+        self.env.remove(name);
+        Ok(Value::Array(rows).into())
+    }
     fn eval(&mut self, e: &Expr) -> Result<Data> {
         use Expr::*;
         Ok(match e {
@@ -874,35 +960,35 @@ impl<'a> Host<'a> {
                 .map_err(|e| recoverable("DecodeError", e))?
             }
             Reduce(kind, id, x) => {
-                if let Some(kernel) = self.contract.reductions.get(id) {
-                    let Collect(_, _, source, _) = x.as_ref() else {
+                let value = if let Some(kernel) = self.contract.reductions.get(id) {
+                    let Collect(body, name, source, guard) = x.as_ref() else {
                         unreachable!()
                     };
                     let input = self.eval(source)?;
-                    let mut args = vec![input];
-                    for (name, _) in &kernel.params[1..] {
-                        args.push(self.env[name].clone());
+                    if self.remaining >= input.len() {
+                        let mut args = vec![input];
+                        for (name, _) in &kernel.params[1..] {
+                            args.push(self.env[name].clone());
+                        }
+                        let result = self.call(kernel, args)?;
+                        return Ok(if *kind == Reduction::Count {
+                            json!(result.float() as i64).into()
+                        } else {
+                            result
+                        });
                     }
-                    let result = self.call(kernel, args)?;
-                    return Ok(if *kind == Reduction::Count {
-                        json!(result.float() as i64).into()
-                    } else {
-                        result
-                    });
-                }
-                let value = self.eval(x)?;
-                if *kind == Reduction::Sum {
-                    let sum = match value {
-                        Data::Array(v) => v.iter().copied().fold(0.0, |a, b| a + b),
-                        _ => value
-                            .val()
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .fold(0.0, |a, b| a + b.as_f64().unwrap()),
-                    };
-                    ensure!(sum.is_finite(), "non-finite sum");
-                    return Ok(Data::Float(sum));
+                    // A failed up-front reservation could hide an earlier
+                    // projection error. Reuse the input on the checked path.
+                    self.collect(input, body, name, guard.as_deref())?
+                } else {
+                    self.eval(x)?
+                };
+                if *kind != Reduction::Count {
+                    return numeric_reduce(
+                        value,
+                        *kind,
+                        self.contract.integer_reductions.contains(id),
+                    );
                 }
                 let count = if let Data::Hits(h) = value {
                     ensure!(
@@ -959,6 +1045,24 @@ impl<'a> Host<'a> {
                     json!(values).into()
                 }
             }
+            Take(x, n) => {
+                let input = self.eval(x)?;
+                let n = self.eval(n)?.int();
+                ensure!(n >= 0, "take expects a nonnegative count");
+                let len = input.len().min(usize::try_from(n).unwrap_or(usize::MAX));
+                if len == input.len() {
+                    input
+                } else {
+                    match input {
+                        Data::Array(a) => Data::Array(Rc::new(a[..len].to_vec())),
+                        Data::Table(rows) => {
+                            Value::Array((0..len).map(|i| rows.object(i)).collect()).into()
+                        }
+                        Data::Val(v) => Value::Array(v.as_array().unwrap()[..len].to_vec()).into(),
+                        _ => unreachable!("checked array"),
+                    }
+                }
+            }
             Get(x, i) => {
                 let input = self.eval(x)?;
                 if let Data::Val(ref obj) = input {
@@ -984,26 +1088,35 @@ impl<'a> Host<'a> {
             .into(),
             Collect(body, name, source, guard) => {
                 let values = self.eval(source)?;
-                let mut rows = vec![];
-                let fast = guard
-                    .as_deref()
-                    .and_then(|test| crate::filter::predicate(test, name, &values, &self.env));
+                self.collect(values, body, name, guard.as_deref())?
+            }
+            SortBy(source, name, body, descending) => {
+                let values = self.eval(source)?;
+                let reverse = self.eval(descending)?.truth();
+                // A key expression may itself call a granted operation.
+                // Compute exactly once per item in source order, never inside a comparison.
+                let mut order = Vec::new();
                 for i in 0..values.len() {
                     self.tick()?;
-                    if fast.as_ref().is_some_and(|f| !f(i)) {
-                        continue;
-                    }
-
                     self.env.insert(name.clone(), values.at(i)?);
-                    if let (None, Some(test)) = (&fast, guard) {
-                        if !self.eval(test)?.truth() {
-                            continue;
-                        }
-                    }
-                    rows.push(self.eval(body)?.value());
+                    order.push((self.eval(body)?.value(), i));
                 }
                 self.env.remove(name);
-                Value::Array(rows).into()
+                order.sort_by(|(a, _), (b, _)| {
+                    let cmp = compare_keys(a, b);
+                    if reverse {
+                        cmp.reverse()
+                    } else {
+                        cmp
+                    }
+                });
+                Value::Array(
+                    order
+                        .into_iter()
+                        .map(|(_, i)| values.at(i).map(Data::value))
+                        .collect::<Result<Vec<_>>>()?,
+                )
+                .into()
             }
             Record(_, fields) | Output(fields) => {
                 let mut obj = json!({});

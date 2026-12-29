@@ -1,0 +1,8 @@
+[
+  {"service": "search", "ms": 70},
+  {"service": "web", "ms": 10},
+  {"service": "billing", "ms": 120},
+  {"service": "api", "ms": 50},
+  {"service": "search", "ms": 50},
+  {"service": "api", "ms": 100}
+]

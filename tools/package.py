@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # must never end up in a release archive.
 FILES = (
     "LICENSE", "runtime.md", "tools/check_local.py", "tools/local_ssh.py",
+    "examples/rank.jlt", "examples/events.json",
     "examples/triage.jlt", "examples/owners.json", "examples/checks.json",
     "examples/issues.jlt", "modules/issues.json", "tools/issues_server.py",
     "examples/build.jlt", "examples/changed.jlt", "examples/cleanup.jlt",

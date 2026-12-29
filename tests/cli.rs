@@ -3121,3 +3121,6 @@ mod narrowing;
 
 #[path = "cli/maps.rs"]
 mod maps;
+
+#[path = "cli/arrays.rs"]
+mod arrays;

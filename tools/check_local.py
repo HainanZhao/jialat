@@ -58,6 +58,14 @@ def check(binary, node, root):
     issues = script("issues", "--module", EXAMPLES.parent / "modules/issues.json",
                     "--mcp", binding, "--allow", "issues.search", args={"query": "parser"})
     require(issues == ["Parser rejects tabs", "Parser accepts trailing bytes"], "MCP titles")
+    require(script("rank", "--root", EXAMPLES) == [
+        {"service": "api", "total": 150}, {"service": "billing", "total": 120},
+        {"service": "search", "total": 120}
+    ], "service ranking and alphabetical ties")
+    (repo / "events.json").write_text('[{"service":"web","ms":0}]', encoding="utf-8")
+    require(script("rank", "--root", repo) == [{"service": "web", "total": 0}],
+            "preserve zero totals in a short ranking")
+    (repo / "events.json").unlink()
     require(script("triage", "--root", EXAMPLES) == [
         {"id": 2, "team": "frontend"}, {"id": 3, "team": None}
     ], "typed map join")

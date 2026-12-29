@@ -1,0 +1,11 @@
+permissions { repo.read }
+
+type Event = { service: string, ms: int }
+
+let events = repo.json<Event[]>("events.json")
+let totals: Map<string, int> = {}
+for event in events {
+  totals[event.service] = (totals.get(event.service) ?? 0) + event.ms
+}
+let rows = totals.keys().map(service => { service, total: totals.get(service) ?? 0 })
+return rows.sortBy(row => row.total, descending: true).take(3)

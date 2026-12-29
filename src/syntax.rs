@@ -162,6 +162,8 @@ pub struct Program {
 pub enum Reduction {
     Count,
     Sum,
+    Min,
+    Max,
 }
 
 #[derive(Debug, Clone)]
@@ -177,6 +179,7 @@ pub enum Expr {
     Call(String, Arguments),
     Null,
     Get(Box<Expr>, Box<Expr>),
+    Take(Box<Expr>, Box<Expr>),
     Map(Vec<(Expr, Expr)>),
     // The checker records the key domain for decoding the JSON object keys.
     Keys(Box<Expr>, std::sync::OnceLock<bool>),
@@ -193,6 +196,7 @@ pub enum Expr {
     List(Vec<Expr>),
     Index(Box<Expr>, Box<Expr>),
     Collect(Box<Expr>, String, Box<Expr>, Option<Box<Expr>>),
+    SortBy(Box<Expr>, String, Box<Expr>, Box<Expr>),
     Record(String, Vec<(String, Expr)>),
     Output(Vec<(String, Expr)>),
 }
@@ -233,6 +237,7 @@ struct Parser<'a> {
     handles: BTreeMap<String, String>,
     i: usize,
     depth: usize,
+    reductions: usize,
 }
 fn lex(src: &str) -> Result<Vec<Token<'_>>> {
     ensure!(src.len() <= 256 * 1024, "source exceeds 256 KiB");
@@ -505,17 +510,13 @@ impl<'a> Parser<'a> {
         let line = self.line();
         self.want("return")?;
         ensure!(self.line() == line, "return needs a value on this line");
-        let expr = if self.peek() == "{"
-            && self.tokens.get(self.i + 1).is_some_and(|t| {
-                t.text == "}"
-                    || t.text
-                        .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-            }) {
-            self.want("{")?;
-            Expr::Output(self.field_values()?)
-        } else {
-            self.expr(0)?
-        };
+        let expr =
+            if self.peek() == "{" && self.tokens.get(self.i + 1).is_some_and(|t| t.text == "}") {
+                self.want("{")?;
+                Expr::Output(self.field_values()?)
+            } else {
+                self.expr(0)?
+            };
         Ok((line, expr))
     }
     fn script(&mut self) -> Result<Item> {
@@ -842,7 +843,7 @@ impl<'a> Parser<'a> {
         }
         Ok(args)
     }
-    fn string(&self, text: String) -> Result<Expr> {
+    fn string(&mut self, text: String) -> Result<Expr> {
         if !text.contains(['{', '}']) {
             return Ok(Expr::Str(text));
         }
@@ -869,10 +870,14 @@ impl<'a> Parser<'a> {
                 tokens: lex(&rest[1..end])?,
                 i: 0,
                 depth: self.depth,
+                reductions: self.reductions,
                 handles: self.handles.clone(),
             };
             let expr = p.expr(0)?;
             ensure!(p.peek().is_empty(), "invalid interpolation");
+            // Each interpolation has its own token offsets, but shares the
+            // program's reduction metadata with every other expression.
+            self.reductions = p.reductions;
             parts.push(expr);
             rest = &rest[end + 1..];
         }
@@ -927,6 +932,14 @@ impl<'a> Parser<'a> {
             let v = self.expr(0)?;
             self.want(")")?;
             v
+        } else if self.peek() == "{"
+            && self.tokens.get(self.i + 1).is_some_and(|t| {
+                t.text
+                    .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            })
+        {
+            self.want("{")?;
+            Output(self.field_values()?)
         } else if self.eat("{") {
             let mut items = Vec::new();
             while !self.eat("}") {
@@ -998,7 +1011,16 @@ impl<'a> Parser<'a> {
                     .is_some_and(|t| matches!(t.text, "(" | "<"))
                 && !matches!(
                     self.tokens[self.i + 1].text,
-                    "count" | "sum" | "get" | "keys"
+                    "count"
+                        | "sum"
+                        | "min"
+                        | "max"
+                        | "get"
+                        | "take"
+                        | "keys"
+                        | "map"
+                        | "filter"
+                        | "sortBy"
                 )
                 && (self.tokens[self.i + 2].text == "("
                     || matches!(self.tokens[self.i + 1].text, "decode" | "json"))
@@ -1052,18 +1074,47 @@ impl<'a> Parser<'a> {
                 if field == "keys" && self.eat("(") {
                     self.want(")")?;
                     Keys(Box::new(e), Default::default())
-                } else if field == "get" && self.eat("(") {
+                } else if matches!(field.as_str(), "get" | "take") && self.eat("(") {
                     let index = self.expr(0)?;
                     self.want(")")?;
-                    Get(Box::new(e), Box::new(index))
-                } else if matches!(field.as_str(), "count" | "sum") && self.eat("(") {
-                    self.want(")")?;
-                    let kind = if field == "sum" {
-                        Reduction::Sum
+                    if field == "take" {
+                        Take(Box::new(e), Box::new(index))
                     } else {
-                        Reduction::Count
+                        Get(Box::new(e), Box::new(index))
+                    }
+                } else if matches!(field.as_str(), "map" | "filter" | "sortBy") && self.eat("(") {
+                    let name = self.ident()?;
+                    self.want("=>")?;
+                    let body = Box::new(self.expr(0)?);
+                    let result = match field.as_str() {
+                        "map" => Collect(body, name, Box::new(e), None),
+                        "filter" => {
+                            Collect(Box::new(Var(name.clone())), name, Box::new(e), Some(body))
+                        }
+                        _ => {
+                            let descending = if self.eat(",") {
+                                self.want("descending")?;
+                                self.want(":")?;
+                                self.expr(0)?
+                            } else {
+                                Bool(false)
+                            };
+                            SortBy(Box::new(e), name, body, Box::new(descending))
+                        }
                     };
-                    Reduce(kind, self.i, Box::new(e))
+                    self.want(")")?;
+                    result
+                } else if matches!(field.as_str(), "count" | "sum" | "min" | "max") && self.eat("(")
+                {
+                    self.want(")")?;
+                    let kind = match field.as_str() {
+                        "sum" => Reduction::Sum,
+                        "min" => Reduction::Min,
+                        "max" => Reduction::Max,
+                        _ => Reduction::Count,
+                    };
+                    self.reductions += 1;
+                    Reduce(kind, self.reductions, Box::new(e))
                 } else {
                     Field(Box::new(e), field)
                 }
@@ -1108,6 +1159,7 @@ pub fn parse(src: &str, inline: bool) -> Result<Program> {
         handles: crate::catalog::bindings(),
         i: 0,
         depth: 0,
+        reductions: 0,
     };
     let result = (|| -> Result<Program> {
         let permissions = if !inline

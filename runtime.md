@@ -86,15 +86,15 @@ This limits the response size and type. Repeated yes-or-no questions can still r
 | --- | --- |
 | Files | A top-level script or one task with helper functions, or a single standalone function. Line comments use `//`. One statement per line and a final return |
 | Task body | Scalar argument defaults, `needs` with one handle per kind, `let`, typed reassignment, `if` and `else`, `while`, `for x in binding`, `break`, `continue`, `try` and early returns in blocks before a final return |
-| Task values | Strings, checked signed 64-bit integers, float64, booleans with short-circuit `and` and `or`, named records with scalar defaults, tagged variants, nullable values, nested arrays, checked indexing, filtered comprehensions and field access |
+| Task values | Strings, checked signed 64-bit integers, float64, booleans with short-circuit `and` and `or`, named records with scalar defaults, tagged variants, nullable values, nested arrays, typed maps, checked indexing, comprehensions, array callbacks and field access |
 | Toolkit | Workspace discovery, search, excerpts, JSON, text, new files, Git inspection and draft commits, process results, local and remote telemetry and cron |
 | Numeric body | Float64 scalars and arrays, numeric locals, arithmetic, comparisons, assignments, `if` and `else`, non-nested `for x in array`, final float64 return |
 
-Local declarations cannot shadow visible names. Parameters and loop variables are read-only. Use `--max-steps N` to set a positive execution budget (default 1,000,000). Each interpreted loop iteration, comprehension element and interpreted helper call costs one step. Native loops and fused reductions charge their input length on the executed branch. A named native helper costs at least one step. This limits iteration counts. It does not bound elapsed time, memory or work inside toolkit calls. Integer division truncates toward zero. Task arithmetic requires matching operand types. Use `100.0` to compare with a float. Integer overflow, out-of-bounds indices and nonfinite floating-point intermediates or results in either execution engine fail execution.
+Local declarations cannot shadow visible names. Parameters and loop variables are read-only. Use `--max-steps N` to set a positive execution budget (default 1,000,000). Each interpreted loop iteration, comprehension element, array callback and interpreted helper call costs one step. Native loops and fused reductions charge their input length on the executed branch. A named native helper costs at least one step. This limits iteration counts. It does not bound elapsed time, memory or work inside toolkit calls. Integer division truncates toward zero. Task arithmetic requires matching operand types. Use `100.0` to compare with a float. Integer overflow, out-of-bounds indices and nonfinite floating-point intermediates or results in either execution engine fail execution.
 
 A typed file read such as `try repo.json<float64[]>("data.json")` expands to a read and a typed decode. It requires the `read` grant. Use `try json.decode<Row[]>(text)` with text in memory. Record decoding rejects unknown or missing required fields and applies defaults. JSON objects must have unique keys, including nested objects and equivalent Unicode escape spellings. Duplicate task inputs fail before authorization. Malformed JSON test summaries cannot establish a passing test run. Use `.count()` on arrays and search results. Only a count or a bounded preview is available for search results.
 
-Cranelift compiles numeric functions on first use. The checker also recognizes float64 comprehensions immediately consumed by `.sum()` or `.count()`. A projection using a float variable, constant, negation, addition, subtraction or multiplication can feed a sum. A count can project the loop variable. Either can use a simple comparison of float variables or constants as a filter. These cases compile to a single loop. Other comprehensions materialize before reduction, preserving errors and effects. A sum takes float64[] and returns 0.0 for empty input. The JIT cache lasts one invocation. Changing captured scalars are passed with each call.
+Cranelift compiles numeric functions on first use. The checker also recognizes float64 comprehensions and their `.map()` or `.filter()` equivalents immediately consumed by `.sum()` or `.count()`. A projection using a float variable, constant, negation, addition, subtraction or multiplication can feed a sum. A count can project the loop variable. Either can use a simple comparison of float variables or constants as a filter. These cases compile to a single loop. Other comprehensions materialize before reduction, preserving errors and effects. When the remaining budget is too low for a fused loop, the interpreter processes the same input in order so an earlier arithmetic error still surfaces. The JIT cache lasts one invocation. Changing captured scalars are passed with each call.
 
 ## Functions and errors
 
@@ -159,6 +159,21 @@ task count(teams: string[]) {
 `get(key)` returns a nullable value. `count()` counts distinct keys. `keys()` returns sorted keys, using numeric order for integers. JSON objects encode integer keys as canonical signed decimal strings. Decoding rejects duplicates, out-of-range keys and noncanonical spellings such as `"01"`.
 
 Try `jialat examples/triage.jlt --root examples`. The [triage example](examples/triage.jlt) joins failed checks to owning teams. It rejects duplicate owner IDs and preserves failures with no known owner as `team: null`.
+
+## Array operations
+
+A callback takes one item. The checker infers its type from the array and checks its body and required permissions even when the input is empty. Callbacks run in source order. Use a comprehension to filter and project in one pass.
+
+| Expression | Result |
+| --- | --- |
+| `rows.filter(r => r.ms > limit)` | Rows whose predicate returns true. A null check can narrow the item type. |
+| `rows.map(r => { service: r.service, seconds: r.ms / 1000 })` | One result per row, with inferred field names and types. Bare field names such as `{ service }` use the binding of that name. Quoted keys create a map. |
+| `rows.sortBy(r => r.ms, descending: true)` | Stable order by a number, string or named string choice. Keys run once per item. Equal keys keep their input order in either direction. Omit `descending` to sort ascending. |
+| `rows.take(3)` | Up to three items from the start. Zero gives an empty array. A negative count fails at execution. |
+| `values.sum()` | Checked left-to-right sum of an `int[]` or `float64[]`. Empty input gives `0` or `0.0` respectively. |
+| `values.min()`, `values.max()` | Smallest or largest number of the same type, or `null` for empty input. |
+
+Try `jialat examples/rank.jlt --root examples`. The [ranking example](examples/rank.jlt) groups request times by service and returns the three highest totals. Sorted map keys give alphabetical order when totals tie.
 
 ## Saved scripts
 
