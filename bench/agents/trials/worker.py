@@ -90,6 +90,7 @@ def main():
     import __future__, _strptime, base64, binascii, contextlib, copy, csv, difflib, enum, fnmatch, hashlib
     import io, numbers, pathlib, pprint, random, shlex, struct, textwrap, unicodedata
     import urllib.parse, uuid
+    from opcode import opmap
     import socket, subprocess  # isolation probes can test actual OS denials
     here = Path(__file__).resolve().parent
     sys.path[:0] = [str(here.parent / "harness"), str(here)]
@@ -128,12 +129,18 @@ def main():
     except BaseException as exc:
         # A message, repr or source line may contain input data.
         line = 0
+        deliberate = False
         tb = exc.__traceback__
         while tb:
-            if tb.tb_frame.f_code.co_filename == "<submission>":
+            code = tb.tb_frame.f_code
+            inside = code.co_filename == "<submission>"
+            if inside:
                 line = tb.tb_lineno
+            # True for raise and assert in the submission. A crash stops at
+            # another instruction or inside a library.
+            deliberate = inside and code.co_code[tb.tb_lasti] == opmap["RAISE_VARARGS"]
             tb = tb.tb_next
-        send("exception", type(exc).__name__, line)
+        send("exception", type(exc).__name__, line, deliberate)
 
 
 if __name__ == "__main__":

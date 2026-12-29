@@ -162,9 +162,13 @@ def exchange(channel, host, source, inputs, inspect, limit):
             result = failure(f"invalid syntax at line {bounded_line(msg[1])}", phase="parse")
         elif inspect and msg == ["checked"]:
             result = Result(0, b"")
-        elif tag == "exception" and not inspect and len(msg) == 3 and type(msg[1]) is str:
+        elif (tag == "exception" and not inspect and len(msg) == 4 and type(msg[1]) is str
+              and type(msg[3]) is bool):
             kind = msg[1] if msg[1] in EXCEPTIONS else "Python error"
-            result = failure(f"{kind} at line {bounded_line(msg[2])}")
+            detail = dict(phase="execute", error=f"{kind} at line {bounded_line(msg[2])}")
+            if msg[3]:
+                detail["deliberate"] = True
+            result = Result(1, b"", encode(detail))
         elif tag == "result" and not inspect and len(msg) == 2:
             raw = encode(msg[1]) + b"\n"
             result = Result(0, raw) if len(raw) <= 4096 else failure("output limit exceeded")

@@ -235,8 +235,16 @@ return { name: r.name, retries: n }"""
         coerced = """def solve(c, args):
     r = c.json("report.json", dict)
     return dict(r, retries=int(r["retries"]))"""
-        for language, source, expected in [("python", python, True), ("jialat", script, True),
-                                           ("python", coerced, False)]:
+        # Neither program checks the type. Each one only fails on the string.
+        crash = """def solve(c, args):
+    r = c.json("report.json", dict)
+    r["retries"] + 1
+    return r"""
+        library = crash.replace('r["retries"] + 1', "import math; math.sqrt(r['retries'])")
+        bounds = script.replace('throw DecodeError("bad")', "let xs: int[] = []\nlet x = xs[3]")
+        for language, source, expected in [
+                ("python", python, True), ("jialat", script, True), ("python", coerced, False),
+                ("python", crash, False), ("python", library, False), ("jialat", bounds, False)]:
             with self.subTest(language=language, source=source):
                 attempt, _, _ = evaluate(BINARY, "D12", language, source)
                 self.assertEqual([r["correct"] for r in attempt["runs"]], [True, expected])
