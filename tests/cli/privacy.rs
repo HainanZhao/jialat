@@ -762,3 +762,33 @@ fn an_author_address_does_not_hide_the_whole_document() {
     let page = run(&["eval", "repo.read(\"Demo.toml\").text", "--root", ws.path()]);
     assert_eq!(page, text.replace("ann@example.org", "[redacted]"));
 }
+
+#[test]
+fn version_pins_and_variables_in_code_are_not_secrets() {
+    let ws = Workspace::new();
+    for (file, text, ok) in [
+        ("requirements.txt", "tiktoken==0.14.0\n", true),
+        ("notes.md", "Install `tiktoken==0.14.0` first.", true),
+        (
+            "run.py",
+            "meta = dict(n=1, token=token.version, m=2)\n",
+            true,
+        ),
+        ("run.py", "if password == saved:\n    pass\n", true),
+        ("requirements.txt", "password==hunter22\n", false),
+        ("requirements.txt", "password=0.14.0\n", false),
+        ("requirements.txt", "password==0.14.0x9\n", false),
+        ("run.py", "# token=abcdefgh, old\n", false),
+        ("run.py", "x = \"n=1, token=abcdefgh, m\"\n", false),
+        ("app.conf", "n=1, token=abcdefgh, m=2\n", false),
+    ] {
+        ws.write(file, text);
+        let expr = format!("repo.read({}).text", json!(file));
+        let got = invoke(&["eval", &expr, "--root", ws.path()], "", ok);
+        assert_eq!(
+            if ok { got } else { got["phase"].clone() },
+            if ok { text } else { "privacy" },
+            "{text}"
+        );
+    }
+}

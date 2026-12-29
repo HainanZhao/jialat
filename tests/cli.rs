@@ -3133,3 +3133,6 @@ mod strings;
 
 #[path = "cli/growth.rs"]
 mod growth;
+
+#[path = "cli/search.rs"]
+mod search;

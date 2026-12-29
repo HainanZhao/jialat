@@ -133,3 +133,14 @@ Add source spans, stable diagnostic codes, machine-readable fixes, a formatter, 
 ## Checks for every milestone
 
 Run Rust formatting, warning-free Clippy, release integration tests with an empty PATH, the Python design tests and the packaged acceptance driver. Record which architectures were executed separately from which were built. Preserve the single declaration keyword, inspectability before effects, deterministic semantics and refusal to silently widen permissions.
+
+## Found by using JIALAT ourselves
+
+[tools/prepush.jlt](tools/prepush.jlt) checks documents and scripts for local paths and broken links. Writing it showed these gaps.
+
+- [x] Visit every search match in a loop. Before, a search could only be counted or returned.
+- [x] Name the skipped files when a search is incomplete.
+- [x] Read files that pin `tiktoken` or compare and pass variables with secret-like names.
+- [ ] Accept inline code in Markdown that assigns a secret-like name from a call.
+- [ ] Look up a type by name with `jialat tools Hit`.
+- [ ] Copy or join arrays without `map(x => x)`.

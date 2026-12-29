@@ -9,6 +9,7 @@ pub struct Contract {
     pub interpreted: BTreeSet<String>,
     pub reductions: BTreeMap<usize, Item>,
     pub integer_reductions: BTreeSet<usize>,
+    pub complete_search: bool,
     pub uses: BTreeMap<String, BTreeSet<String>>,
     pub errors: BTreeSet<&'static str>,
     pub kernels: BTreeSet<String>,
@@ -48,6 +49,15 @@ pub fn builtins(records: &mut Records) -> Result<()> {
         (
             "FileStat",
             vec![("path", String), ("bytes", Int), ("directory", Bool)],
+        ),
+        (
+            "Hit",
+            vec![
+                ("path", String),
+                ("line", Int),
+                ("column", Int),
+                ("text", String),
+            ],
         ),
         ("LogLine", vec![("line", Int), ("text", String)]),
         (
@@ -369,6 +379,7 @@ struct Analysis {
     active: BTreeSet<String>,
     reductions: BTreeMap<usize, Item>,
     integer_reductions: BTreeSet<usize>,
+    complete_search: bool,
 }
 fn accepts(expected: &Ty, actual: &Ty) -> bool {
     expected == actual
@@ -622,11 +633,24 @@ impl Checker<'_, '_> {
         self.info.errors.insert("IOError");
         Ok(spec.result.clone())
     }
+    // Visiting a search needs all of its matches. Anything skipped fails the
+    // run, so a script never treats a partial list as complete.
+    fn visited(&mut self, ty: Ty) -> Ty {
+        if ty != Ty::Hits {
+            return ty;
+        }
+        self.analysis.complete_search = true;
+        Ty::Record("Hit".into()).list()
+    }
+    fn items(&mut self, source: &Expr) -> Result<Ty> {
+        let ty = self.expr(source, false)?;
+        Ok(self.visited(ty))
+    }
     fn collection(&mut self, e: &Expr, reduce: Option<(Reduction, usize)>) -> Result<Ty> {
         let Expr::Collect(body, name, source, guard) = e else {
             unreachable!()
         };
-        let ty = self.expr(source, false)?.element()?;
+        let ty = self.items(source)?.element()?;
         self.bind(name, ty.clone())?;
         let out = if let Some(pred) = guard {
             self.expect(pred, &Ty::Bool)?;
@@ -638,7 +662,7 @@ impl Checker<'_, '_> {
         } else {
             self.expr(body, false)?
         };
-        ensure!(out != Ty::Hits, "use count() on search results");
+        ensure!(out != Ty::Hits, "loop over the search, or use count()");
         self.names.remove(name);
         if let Some((kind, id)) = reduce {
             if ty == Ty::Float && !self.in_text {
@@ -946,7 +970,7 @@ impl Checker<'_, '_> {
                     .first()
                     .context("empty array requires a type annotation")?;
                 let ty = self.expr(first, false)?;
-                ensure!(ty != Ty::Hits, "use count() on search results");
+                ensure!(ty != Ty::Hits, "loop over the search, or use count()");
                 for value in &values[1..] {
                     self.expect(value, &ty)?;
                 }
@@ -968,13 +992,13 @@ impl Checker<'_, '_> {
                 key.list()
             }
             Take(x, n) => {
-                let input = self.expr(x, false)?;
+                let input = self.items(x)?;
                 input.element()?;
                 self.expect(n, &Ty::Int)?;
                 input
             }
             Get(x, i) => {
-                let input = self.expr(x, false)?;
+                let input = self.items(x)?;
                 if let Ty::Map(key, value) = input {
                     self.expect(i, &key)?;
                     optional(*value)
@@ -984,12 +1008,12 @@ impl Checker<'_, '_> {
                 }
             }
             Index(x, i) => {
-                let ty = self.expr(x, false)?.element()?;
+                let ty = self.items(x)?.element()?;
                 self.expect(i, &Ty::Int)?;
                 ty
             }
             SortBy(source, name, body, descending) => {
-                let t = self.expr(source, false)?;
+                let t = self.items(source)?;
                 let element = t.element()?;
                 self.expect(descending, &Ty::Bool)?;
                 self.bind(name, element)?;
@@ -1008,7 +1032,7 @@ impl Checker<'_, '_> {
                 let mut types = BTreeMap::new();
                 for (key, value) in fields {
                     let t = self.expr(value, false)?;
-                    ensure!(t != Ty::Hits, "use count() on search results");
+                    ensure!(t != Ty::Hits, "loop over the search, or use count()");
                     ensure!(
                         types.insert(key.clone(), t).is_none(),
                         "duplicate field {key}"
@@ -1154,7 +1178,8 @@ impl Checker<'_, '_> {
                     .names
                     .get(source)
                     .with_context(|| format!("unknown binding '{source}'"))?
-                    .element()?;
+                    .clone();
+                let t = self.visited(t).element()?;
                 self.forget_writes(body);
                 self.bind(it, t)?;
                 self.block(body, true, None)?;
@@ -1380,6 +1405,7 @@ pub fn check(program: &Program) -> Result<(&Item, Ty, Contract)> {
             interpreted: summary.interpreted,
             reductions: analysis.reductions,
             integer_reductions: analysis.integer_reductions,
+            complete_search: analysis.complete_search,
         },
     ))
 }

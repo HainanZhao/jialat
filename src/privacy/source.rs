@@ -21,6 +21,10 @@ static CALL: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
+// A pinned package version, such as tiktoken==0.14.0.
+static PIN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^==[ \t]*[0-9]{1,4}(?:\.[0-9]{1,5}){1,3}[ \t]*(?:$|[\r\n"'`;,) ])"#).unwrap()
+});
 static IDENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*|\w+\[\d+:\])[ \t]*(?:$|[;,)}])").unwrap()
 });
@@ -66,6 +70,16 @@ impl<'a> Context<'a> {
             if !lexer.code_at(hit.start()) {
                 return false;
             }
+            // In code, a bare word after a label names a variable.
+            let line = self.text[hit.end()..].split(['\n', '\r']).next();
+            let line = line.unwrap_or("").trim_end();
+            let line = line.strip_prefix('=').unwrap_or(line);
+            if IDENT.is_match(line.trim_end_matches([':', '{', ' ']).trim_start()) {
+                return true;
+            }
+        }
+        if PIN.is_match(&self.text[hit.end() - 1..]) {
+            return true;
         }
         declaration(self.text, hit, self.origin != Origin::External)
     }
@@ -100,6 +114,12 @@ fn declaration(s: &str, hit: Match<'_>, code: bool) -> bool {
         rhs
     };
     let quoted = rhs.contains(['"', '\'', '\x60']);
+    // Comparing two variables in code.
+    if let Some(other) = rhs.strip_prefix('=').filter(|_| code && !colon) {
+        if IDENT.is_match(other.trim_end_matches([':', '{', ' ']).trim_start()) {
+            return true;
+        }
+    }
     if code && colon && TYPE.is_match(rhs) {
         return true;
     }
@@ -159,7 +179,8 @@ fn declaration(s: &str, hit: Match<'_>, code: bool) -> bool {
             return true;
         }
     }
-    (binding || rhs.contains('[') || prefix.ends_with('(')) && IDENT.is_match(rhs)
+    (binding || rhs.contains('[') || prefix.ends_with('(') || prefix.ends_with(", "))
+        && IDENT.is_match(rhs)
 }
 
 pub struct View {

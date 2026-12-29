@@ -458,6 +458,31 @@ enum Flow {
     Break,
     Continue,
 }
+fn complete(h: &toolkit::Search) -> Result<()> {
+    let files = if h.skipped.is_empty() {
+        String::new()
+    } else {
+        format!(" Skipped files include {}.", h.skipped.join(", "))
+    };
+    ensure!(
+        h.protected == 0 && h.binary == 0 && h.redactions == 0,
+        "incomplete search (sensitiveSkipped={}, binarySkipped={}, redactions={}).{files} Narrow inFiles, or return the search result directly for partial matches",
+        h.protected, h.binary, h.redactions
+    );
+    Ok(())
+}
+fn visited(data: Data) -> Result<Data> {
+    let Data::Hits(h) = &data else {
+        return Ok(data);
+    };
+    complete(h)?;
+    ensure!(
+        !h.overflow(),
+        "search has {} matches, too many to visit. Narrow inFiles, or use count()",
+        h.total
+    );
+    Ok(Data::Val(h.all.clone()))
+}
 struct Host<'a> {
     program: &'a Program,
     contract: &'a check::Contract,
@@ -691,6 +716,7 @@ impl<'a> Host<'a> {
                     args.get(1).map_or("**/*", Data::text),
                     args[2].truth(),
                     self.preview,
+                    self.contract.complete_search,
                 )?;
                 if g.answer_only
                     && (hits.protected != 0 || hits.binary != 0 || hits.redactions != 0)
@@ -777,6 +803,10 @@ impl<'a> Host<'a> {
             return typed(self.program, ty, result, "Git status");
         }
         Ok(result.into())
+    }
+    // Every match of a search, or the values of any other array.
+    fn items(&mut self, x: &Expr) -> Result<Data> {
+        visited(self.eval(x)?)
     }
     fn collect(
         &mut self,
@@ -1004,7 +1034,7 @@ impl<'a> Host<'a> {
                     let Collect(body, name, source, guard) = x.as_ref() else {
                         unreachable!()
                     };
-                    let input = self.eval(source)?;
+                    let input = self.items(source)?;
                     if self.remaining >= input.len() {
                         let mut args = vec![input];
                         for (name, _) in &kernel.params[1..] {
@@ -1031,11 +1061,7 @@ impl<'a> Host<'a> {
                     );
                 }
                 let count = if let Data::Hits(h) = value {
-                    ensure!(
-                        h.protected == 0 && h.binary == 0 && h.redactions == 0,
-                        "incomplete search (sensitiveSkipped={}, binarySkipped={}, redactions={}). Return the search result directly for partial matches",
-                        h.protected, h.binary, h.redactions
-                    );
+                    complete(&h)?;
                     i64::try_from(h.total)?
                 } else {
                     i64::try_from(value.len())?
@@ -1101,7 +1127,7 @@ impl<'a> Host<'a> {
                 }
             }
             Take(x, n) => {
-                let input = self.eval(x)?;
+                let input = self.items(x)?;
                 let n = self.eval(n)?.int();
                 ensure!(n >= 0, "take expects a nonnegative count");
                 let len = input.len().min(usize::try_from(n).unwrap_or(usize::MAX));
@@ -1122,7 +1148,7 @@ impl<'a> Host<'a> {
                 }
             }
             Get(x, i) => {
-                let input = self.eval(x)?;
+                let input = self.items(x)?;
                 if let Data::Val(ref obj) = input {
                     if obj.is_object() {
                         let key = self.eval(i)?.map_key();
@@ -1135,7 +1161,7 @@ impl<'a> Host<'a> {
                 }
             }
             Index(x, i) => self
-                .eval(x)?
+                .items(x)?
                 .at(usize::try_from(self.eval(i)?.int()).context("negative index")?)?,
             List(values) => Value::Array(
                 values
@@ -1145,11 +1171,11 @@ impl<'a> Host<'a> {
             )
             .into(),
             Collect(body, name, source, guard) => {
-                let values = self.eval(source)?;
+                let values = self.items(source)?;
                 self.collect(values, body, name, guard.as_deref())?
             }
             SortBy(source, name, body, descending) => {
-                let values = self.eval(source)?;
+                let values = self.items(source)?;
                 let reverse = self.eval(descending)?.truth();
                 // A key expression may itself call a granted operation.
                 // Compute exactly once per item in source order, never inside a comparison.
@@ -1279,7 +1305,7 @@ impl<'a> Host<'a> {
                 }
             }
             Loop(it, source, body) => {
-                let values = self.env[source].clone();
+                let values = visited(self.env[source].clone())?;
                 if let Some(done) = crate::loops::try_run(
                     it,
                     &values,
