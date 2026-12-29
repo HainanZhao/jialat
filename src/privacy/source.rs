@@ -1,7 +1,9 @@
 // Classification is deliberately narrower than a parser. A source extension
 // allows bounded replacement of a literal, never bypassing a hard denial.
+mod lex;
 use super::{file, strict, Blocked, Origin, EMAIL_PATTERN, LABEL};
 use anyhow::Result;
+pub(super) use lex::Language;
 use regex::{Match, Regex};
 use std::{ops::Range, sync::LazyLock};
 
@@ -32,84 +34,54 @@ static LITERAL: LazyLock<Regex> = LazyLock::new(|| {
 
 pub(super) fn origin(path: &str) -> Origin {
     match path.rsplit_once('.').map(|p| p.1) {
-        Some("rs" | "ts" | "go" | "py") => Origin::Source,
+        Some("rs") => Origin::Source(Language::Rust),
+        Some("go") => Origin::Source(Language::Go),
+        Some("ts") => Origin::Source(Language::TypeScript),
+        Some("py") => Origin::Source(Language::Python),
         _ => Origin::External,
     }
 }
 
-// Hits arrive in order, so track docstrings without rescanning the file.
 pub(super) struct Context<'a> {
     text: &'a str,
     origin: Origin,
-    scanned: usize,
-    docstring: Option<&'static str>,
+    lexer: Option<lex::Lexer<'a>>,
 }
+
 impl<'a> Context<'a> {
     pub fn new(text: &'a str, origin: Origin) -> Self {
+        let lexer = match origin {
+            Origin::Source(lang) => Some(lex::Lexer::new(text, lang)),
+            _ => None,
+        };
         Self {
             text,
             origin,
-            scanned: 0,
-            docstring: None,
+            lexer,
         }
     }
 
     pub fn declaration(&mut self, hit: Match<'_>) -> bool {
-        let code = match self.origin {
-            Origin::Released => true,
-            Origin::External => false,
-            Origin::Source => !self.prose(hit.start()),
-        };
-        declaration(self.text, hit, code)
-    }
-
-    // Err toward prose. An address in code can look like a line comment, and
-    // the cost is a refused file, never a disclosed value.
-    fn prose(&mut self, at: usize) -> bool {
-        while let Some((i, quote)) = match self.docstring {
-            Some(q) => self.text[self.scanned..at].find(q).map(|i| (i, q)),
-            None => ["\"\"\"", "'''"]
-                .into_iter()
-                .filter_map(|q| self.text[self.scanned..at].find(q).map(|i| (i, q)))
-                .min(),
-        } {
-            self.scanned += i + quote.len();
-            self.docstring = match self.docstring {
-                Some(_) => None,
-                None => Some(quote),
-            };
+        if let Some(lexer) = &mut self.lexer {
+            if !lexer.code_at(hit.start()) {
+                return false;
+            }
         }
-        // Resume here for the next hit. A delimiter can straddle this one.
-        let resume = self.text.floor_char_boundary(at.saturating_sub(2));
-        self.scanned = self.scanned.max(resume);
-        let window = self.text.ceil_char_boundary(at.saturating_sub(4096));
-        let Some(line) = self.text[window..at]
-            .rfind(['\n', '\r'])
-            .map(|i| &self.text[window + i + 1..at])
-            .or((window == 0).then(|| &self.text[..at]))
-        else {
-            return true; // too long to tell
-        };
-        let start = line.trim_start();
-        self.docstring.is_some()
-            || line.contains("//")
-            || line.contains("/*")
-            || line.contains(" #")
-            || start.starts_with("* ")
-            || (start.starts_with('#') && !start.starts_with("#["))
+        declaration(self.text, hit, self.origin != Origin::External)
     }
 }
 
 fn declaration(s: &str, hit: Match<'_>, code: bool) -> bool {
     let rest = &s[hit.end()..];
     let colon = hit.as_str().ends_with(':');
-    if (colon
-        && rest.starts_with(':')
-        && rest
-            .as_bytes()
-            .get(1)
-            .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'*'))
-        || (!colon && rest.starts_with('>') && s[..hit.start()].ends_with("::"))
+    if code
+        && ((colon
+            && rest.starts_with(':')
+            && rest
+                .as_bytes()
+                .get(1)
+                .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'*'))
+            || (!colon && rest.starts_with('>') && s[..hit.start()].ends_with("::")))
     {
         return true; // Rust paths and match arms
     }
@@ -128,7 +100,7 @@ fn declaration(s: &str, hit: Match<'_>, code: bool) -> bool {
         rhs
     };
     let quoted = rhs.contains(['"', '\'', '\x60']);
-    if colon && TYPE.is_match(rhs) {
+    if code && colon && TYPE.is_match(rhs) {
         return true;
     }
     if CALL.is_match(rhs) && !quoted {
@@ -140,19 +112,10 @@ fn declaration(s: &str, hit: Match<'_>, code: bool) -> bool {
     if !code {
         return false;
     }
-    if hit.as_str().contains('?') && !quoted {
+    if colon && hit.as_str().contains('?') && !quoted && !rhs.contains('=') {
         return true; // optional member with a type
     }
     let start = prefix.trim_start();
-    // Placeholders used to construct dotted module names have no literal value.
-    static FORMAT: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
-        r#"^f['"](?:%s|\{[a-zA-Z_]\w*\})(?:\.(?:%s|\{[a-zA-Z_]\w*\}|__\w+__))*['"](?:\s*%\s*\()?$"#
-    ).unwrap()
-    });
-    if FORMAT.is_match(rhs) {
-        return true;
-    }
     if let Some((signature, _)) = rhs.split_once("=>") {
         if signature.starts_with('(')
             && signature.contains(')')
@@ -161,9 +124,6 @@ fn declaration(s: &str, hit: Match<'_>, code: bool) -> bool {
             return true;
         }
     }
-    if start.starts_with("readonly ") && colon && rhs.ends_with("Token") && IDENT.is_match(rhs) {
-        return true;
-    }
     if prefix.ends_with("type ")
         && (start.starts_with("type ") || start.starts_with("export type "))
         && rhs.contains('|')
@@ -171,14 +131,6 @@ fn declaration(s: &str, hit: Match<'_>, code: bool) -> bool {
         return true;
     }
     if colon && rhs.is_empty() && start.starts_with("case ") && prefix.ends_with('.') {
-        return true;
-    }
-    if rhs == "iota"
-        || (hit.as_str().starts_with("TOKEN")
-            && !prefix.is_empty()
-            && prefix.bytes().all(|b| b.is_ascii_uppercase())
-            && rhs.parse::<u16>().is_ok())
-    {
         return true;
     }
     let binding = prefix.ends_with("let ")
@@ -226,7 +178,7 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
         Err(e) => e,
     };
     if strict()
-        || origin(path) != Origin::Source
+        || !matches!(origin(path), Origin::Source(_))
         || raw.contains('\x1b')
         || raw.contains("\\u00")
         || !error
@@ -245,7 +197,7 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
     let mut spans: Vec<Range<usize>> = Vec::new();
     let mut literals = Vec::new();
     let mut start = 0;
-    let mut context = Context::new(&raw, Origin::Source);
+    let mut context = Context::new(&raw, origin(path));
     for hit in LABEL.find_iter(&raw) {
         if hit.start() < start || context.declaration(hit) {
             continue;

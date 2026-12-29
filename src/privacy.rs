@@ -55,7 +55,7 @@ impl std::error::Error for Blocked {}
 #[derive(Clone, Copy, PartialEq)]
 enum Origin {
     // A file with a supported source extension, including its comments.
-    Source,
+    Source(source::Language),
     // Configuration, logs, child output and provider replies. A bare word
     // after a label is a secret here, never an identifier.
     External,
@@ -291,6 +291,51 @@ pub fn external(s: &str) -> Result<()> {
     check(s, Origin::External)
 }
 
+// A child can split a label across descriptors. Screen both concatenation
+// orders before either stream is projected, excerpted or parsed for display.
+pub fn capture(stdout: &str, stderr: &str) -> Result<()> {
+    captured_text(stdout, false)?;
+    captured_text(stderr, false)?;
+    if !stdout.is_empty() && !stderr.is_empty() {
+        captured_text(&format!("{stdout}{stderr}"), true)?;
+        captured_text(&format!("{stderr}{stdout}"), true)?;
+    }
+    Ok(())
+}
+
+fn captured_text(text: &str, joined: bool) -> Result<()> {
+    external(text)?;
+    if !text.contains('\\') {
+        return Ok(());
+    }
+    // Escaped whitespace can hide the separator in a labelled value. Check
+    // complete reports first, then individual JSON records in mixed logs.
+    let plain = unstyled(text);
+    let body = plain.trim_start();
+    if body.starts_with(['{', '[', '"']) {
+        if let Ok(data) = crate::json::parse(body.as_bytes()) {
+            return external_value(&data);
+        }
+    }
+    for line in body.lines().map(str::trim_start) {
+        if !line.starts_with(['{', '[', '"']) || !line.contains('\\') {
+            continue;
+        }
+        match crate::json::parse(line.as_bytes()) {
+            Ok(data) => external_value(&data)?,
+            // Never release an ambiguous escaped object as a raw tail.
+            // Concatenating two independent streams can itself break JSON.
+            Err(_)
+                if !joined && line.starts_with('{') && line[1..].trim_start().starts_with('"') =>
+            {
+                return Err(Blocked::new("sensitiveData").into());
+            }
+            Err(_) => (),
+        }
+    }
+    Ok(())
+}
+
 pub fn file(path: &str, s: &str) -> Result<()> {
     check(s, source::origin(path))
 }
@@ -343,7 +388,7 @@ fn check_value(data: &Value, origin: Origin) -> Result<()> {
         Value::String(s) => check(s, origin)?,
         Value::Object(map) => {
             for (key, item) in map {
-                if KEY.is_match(key) || sensitive(key) {
+                if KEY.is_match(key) || check(key, origin).is_err() {
                     return Err(Blocked::new("sensitiveField").into());
                 }
                 check_value(item, origin)?;

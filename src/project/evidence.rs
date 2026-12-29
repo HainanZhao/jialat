@@ -16,16 +16,10 @@ fn screened(output: &Output) -> Option<(String, String)> {
     }
     let stdout = std::str::from_utf8(&output.stdout).ok()?;
     let stderr = std::str::from_utf8(&output.stderr).ok()?;
-    for stream in [stdout, stderr] {
-        if stream.contains('\0') {
-            return None;
-        }
-        privacy::external(stream).ok()?;
+    if stdout.contains('\0') || stderr.contains('\0') {
+        return None;
     }
-    if !stdout.is_empty() && !stderr.is_empty() {
-        privacy::external(&format!("{stdout}{stderr}")).ok()?;
-        privacy::external(&format!("{stderr}{stdout}")).ok()?;
-    }
+    privacy::capture(stdout, stderr).ok()?;
     Some((
         privacy::unstyled(stdout).into_owned(),
         privacy::unstyled(stderr).into_owned(),
@@ -231,7 +225,7 @@ pub(super) fn describe(
     }
     report["truncated"] = json!(truncated);
     report["failures"] = Value::Array(items);
-    if privacy::value(&report).is_err() {
+    if privacy::external_value(&report).is_err() {
         report = empty();
         report["recognized"] = json!(counts.is_some());
         report["withheld"] = json!(true);
