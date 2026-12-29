@@ -22,6 +22,7 @@ pub struct Grants {
     pub git: crate::git::Git,
     pub mcp: Option<crate::mcp::Binding>,
     pub tool: crate::process::Tool,
+    pub store: Option<crate::retained::Store>,
     pub project: Option<crate::project::Project>,
     pub proposal: Option<String>,
     pub test_inputs: crate::git::Inputs,
@@ -1006,12 +1007,20 @@ impl<'a> Host<'a> {
                 g.git.edit(edits, op == "propose", &mut trace)?
             }
             ("Git", "withdraw") => g.git.withdraw()?,
+            ("Git", "apply") => g.git.apply()?,
+            ("Git", "undo") => g.git.undo()?,
             ("Git", "branch") => g.git.branch()?,
             ("Git", "status") => g.git.status()?,
             ("Git", "changed") => g.git.changed(args[0].text(), args[1].truth())?,
             ("Git", "diff") => g.git.diff(args[0].text(), args[1].truth(), &mut trace)?,
             ("Git", "log") => g.git.log(args[0].int())?,
             ("Tool", "run") => g.tool.run()?,
+            ("Tool", "capture") => g.store.as_ref().unwrap().capture(&g.tool)?,
+            ("RetainedOutput", "read") => g
+                .store
+                .as_ref()
+                .unwrap()
+                .read(args[0].int(), args[1].int())?,
             ("Project", "verify") => g.project.as_ref().context("missing project")?.verify(
                 &g.git,
                 g.proposal.as_deref().context("missing proposal")?,
@@ -1301,6 +1310,10 @@ impl<'a> Host<'a> {
                     self.charge_call()?;
                 }
                 self.method(n, m, inputs).map_err(|mut error| {
+                    // A capture may have launched even if the transport failed.
+                    if matches!(m.as_str(), "capture" | "apply" | "undo") {
+                        return error;
+                    }
                     if matches!(
                         m.as_str(),
                         "read"

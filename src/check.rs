@@ -19,6 +19,11 @@ pub fn builtins(records: &mut Records) -> Result<()> {
     use Ty::*;
     for (name, values) in [
         (
+            "Retention",
+            &["saved", "unavailable", "withheld", "incomplete"][..],
+        ),
+        ("OutputStream", &["stdout", "stderr"][..]),
+        (
             "SearchSkipReason",
             &[
                 "binary",
@@ -154,8 +159,37 @@ pub fn builtins(records: &mut Records) -> Result<()> {
             vec![("path", String), ("old", String), ("replacement", String)],
         ),
         ("Proposal", vec![("commit", String), ("receipt", String)]),
+        (
+            "AppliedEdit",
+            vec![("branch", String), ("commit", String), ("receipt", String)],
+        ),
         ("Commit", vec![("id", String), ("subject", String)]),
         ("Diff", vec![("paths", String.list()), ("text", String)]),
+        (
+            "Capture",
+            vec![
+                ("exitCode", Int),
+                ("timedOut", Bool),
+                ("complete", Bool),
+                ("retention", Record("Retention".into())),
+                ("stdoutRef", optional(String)),
+                ("stderrRef", optional(String)),
+                ("stdoutTail", optional(String)),
+                ("stderrTail", optional(String)),
+                ("stdoutOmittedBytes", optional(Int)),
+                ("stderrOmittedBytes", optional(Int)),
+            ],
+        ),
+        (
+            "OutputPage",
+            vec![
+                ("stream", Record("OutputStream".into())),
+                ("first", Int),
+                ("text", String),
+                ("more", Bool),
+                ("next", optional(Int)),
+            ],
+        ),
         (
             "Run",
             vec![

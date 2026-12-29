@@ -402,7 +402,7 @@ Use a trusted worktree and Git executable. The Git grant covers the whole reposi
 ### Propose a Git edit
 
 A host can authorize one exact text change against the committed version of a
-file. All three operations require an explicit `--allow` and a trusted local
+file. All edit operations require an explicit `--allow` and a trusted local
 Git worktree. Staged, unstaged and untracked files stay outside the proposal.
 Use a reviewed script for the preview so the agent cannot substitute a
 different description for the edit you approve.
@@ -525,6 +525,26 @@ whole export before tests launch. The limits are 4,096 files, 4 MiB per file,
 components deep including the filename. The verifier removes the temporary
 copy after testing and attempts cleanup on errors and watchdog cancellation.
 An external kill or OS failure can leave temporary files behind.
+
+### Promote or undo a proposal
+
+After reviewing the proposed commit and its test evidence, the host can promote that exact proposal to a fresh local branch. This experimental operation requires its own approval. Verification is a separate action. The host decides whether its result is sufficient.
+
+```sh
+"$J" eval 'git.apply()' --git-client "$client" --git-root "$repo" \
+  --allow git.apply --apply-edit "$receipt"
+```
+
+`git.apply()` checks that the draft has one parent and that HEAD still points to it. One Git ref transaction consumes the proposal and creates a unique `jialat/` branch and a matching receipt marker. The answer contains `branch`, `commit` and a **new** `receipt`. The current checkout, index and active branch are untouched. The host can review, merge or discard the new branch independently.
+
+To undo the promotion, pass its new receipt as `applied`.
+
+```sh
+"$J" eval 'git.undo()' --git-client "$client" --git-root "$repo" \
+  --allow git.undo --undo-edit "$applied"
+```
+
+Undo refuses branches checked out in any worktree. It removes only the JIALAT branch and marker, and only if both still point to the approved commit. It returns the removed branch name. It cannot reverse a merge, restore the draft or erase Git objects. Serialize checkout changes with undo because Git checks worktree use separately from the ref transaction. After an interruption inspect local refs before retrying.
 
 ### Test changed files
 
@@ -656,6 +676,38 @@ When a returned `Run` exceeds the 4,096-byte display budget, JIALAT replaces bot
 ```
 
 The display optimization applies to typed runs, including nested ones. A projected string or unrelated oversized value still has to fit the output limit. No command is relaunched and no stream is stored on disk. The diagnostics example returns `errors: null` on incomplete capture and an empty array when complete output contains no matching lines.
+
+### Read saved command output
+
+Opt in with `tool.capture()` when a second look at a long result would otherwise mean repeating a command. This experimental Unix feature requires a trusted host, a private directory outside every granted workspace and an explicit method grant. The directory must already exist, belong to the current account and deny group and other access. Windows refuses the grant before launch until it can verify equivalent storage permissions. Ordinary `tool.run()` remains stateless.
+
+The host chooses a fresh opaque session ID and a scope ID identifying the authorized command and data. Rotate the scope whenever access changes. In this example, `store` is a dedicated private directory and `repo` is the working directory.
+
+```sh
+"$J" eval 'tool.capture()' --allow tool.capture --tool "$program" --tool-cwd "$repo" \
+  --result-store "$store" --result-session "$session" --result-scope "$scope"
+```
+
+The result reports `exitCode`, `timedOut`, `complete`, a `retention` state, separate stream tails and omitted byte counts. Each preview uses at most 800 bytes of complete trailing lines. A preview can be empty when the last line is long. Counts are null when unknown. Inspect the status before deciding how to proceed.
+
+| State | What the agent can recover |
+| --- | --- |
+| `saved` | The host can grant one of the returned `stdoutRef` or `stderrRef` values. |
+| `withheld` | Invalid UTF-8 or a privacy refusal withheld both streams. |
+| `incomplete` | Timeout or the 128 KiB per-stream capture limit prevented retention. |
+| `unavailable` | The command finished but storage failed. Safe previews remain available. |
+
+To read a page, the host supplies the exact approved reference in `ref`. The script chooses only the one-based first line and a count from 1 to 1,000. This example forbids all process launches.
+
+```sh
+"$J" eval 'output.read(1, 20)' --allow output.read --max-processes 0 \
+  --read-result "$ref" --tool-cwd "$repo" --result-store "$store" \
+  --result-session "$session" --result-scope "$scope"
+```
+
+The answer includes `stream`, `first`, `text`, `more` and nullable `next`. Pages stop at line boundaries to fit the output budget. An oversized first line fails explicitly. Reads neither rerun the program nor extend expiry. A capture can launch only once per invocation.
+
+One private record holds both screened streams so a later read can check them together again. The two references bind the stream name and a digest of the full record. A read requires the original account, workspace identity, store, session, scope, policy version and privacy mode. Expired, foreign or changed records give the same unavailable error. Records expire after eight hours. The store prunes expired records on use and limits encoded records to 16 MiB per session and 64 MiB per store. Use one store per account. Other processes under the same user can read or change these files. Do not enable storage where that is unacceptable.
 
 ### Compact output
 

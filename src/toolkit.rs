@@ -480,7 +480,7 @@ pub fn create(root: &Dir, name: &str, bytes: &[u8], sources: &privacy::Trace) ->
     sources.text(text)?;
     write_bytes(root, name, bytes)
 }
-fn write_bytes(root: &Dir, name: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_bytes(root: &Dir, name: &str, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     publish(root, name, |file| file.write_all(bytes))
 }

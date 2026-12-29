@@ -3311,6 +3311,128 @@ fn proposal_checks_approval_and_withdrawal_without_touching_the_checkout() {
 #[path = "cli/verify.rs"]
 mod verify;
 
+#[test]
+fn apply_and_undo_only_move_the_approved_isolated_branch() {
+    let Some(client) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|p| p.join(if cfg!(windows) { "git.exe" } else { "git" }))
+        .find(|p| p.is_absolute() && p.is_file())
+    else {
+        return;
+    };
+    let ws = Workspace::new();
+    let git = |args: &[&str]| {
+        let output = Command::new(&client)
+            .current_dir(&ws.0)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    ws.write("a.txt", "before\n");
+    git(&["add", "a.txt"]);
+    git(&["commit", "-qm", "base"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    let call = |source: &str, extra: &[&str], ok| {
+        let mut args = vec![
+            "eval",
+            source,
+            "--git-root",
+            ws.path(),
+            "--git-client",
+            client.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        invoke(&args, "", ok)
+    };
+    let plan = call(
+        r#"git.plan("a.txt","before","after")"#,
+        &["--allow", "git.plan"],
+        true,
+    );
+    let propose = || {
+        call(
+            r#"git.propose("a.txt","before","after")"#,
+            &[
+                "--allow",
+                "git.propose",
+                "--approve-edit",
+                plan["id"].as_str().unwrap(),
+            ],
+            true,
+        )
+    };
+    let proposed = propose();
+    let apply = |proposal: &Value, ok| {
+        call(
+            "git.apply()",
+            &[
+                "--allow",
+                "git.apply",
+                "--apply-edit",
+                proposal["receipt"].as_str().unwrap(),
+            ],
+            ok,
+        )
+    };
+    assert_eq!(
+        call("git.apply()", &["--allow", "git.apply"], false)["phase"],
+        "authorize"
+    );
+    ws.write("a.txt", "dirty\n");
+    let applied = apply(&proposed, true);
+    let branch = applied["branch"].as_str().unwrap();
+    assert!(branch.starts_with("jialat/"));
+    let reference = format!("refs/heads/{branch}");
+    assert_eq!(git(&["show", &format!("{reference}:a.txt")]), "after");
+    assert_eq!(git(&["rev-parse", "HEAD"]), base);
+    assert_eq!(fs::read(ws.0.join("a.txt")).unwrap(), b"dirty\n");
+    apply(&proposed, false);
+    let undo = |ok| {
+        call(
+            "git.undo()",
+            &[
+                "--allow",
+                "git.undo",
+                "--undo-edit",
+                applied["receipt"].as_str().unwrap(),
+            ],
+            ok,
+        )
+    };
+    git(&["update-ref", &reference, &base]);
+    undo(false);
+    assert_eq!(git(&["rev-parse", &reference]), base);
+    git(&[
+        "update-ref",
+        &reference,
+        proposed["commit"].as_str().unwrap(),
+    ]);
+    let linked = Workspace::new();
+    git(&["worktree", "add", "-q", linked.path(), branch]);
+    undo(false);
+    git(&["worktree", "remove", linked.path()]);
+    assert_eq!(undo(true), branch);
+    undo(false);
+    assert!(git(&["for-each-ref", &reference]).is_empty());
+    let stale = propose();
+    git(&["commit", "--allow-empty", "-qm", "advance"]);
+    apply(&stale, false);
+    assert!(git(&["for-each-ref", "refs/heads/jialat"]).is_empty());
+}
+
 #[path = "cli/mcp.rs"]
 mod mcp;
 

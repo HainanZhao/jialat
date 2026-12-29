@@ -63,7 +63,7 @@ pub struct Output {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub complete: bool,
-    totals: Option<(u64, u64)>,
+    pub(crate) totals: Option<(u64, u64)>,
 }
 pub fn capture(cmd: Command, timeout_ms: u64, limit: usize) -> Result<Output> {
     capture_input(cmd, None, timeout_ms, limit)
@@ -131,12 +131,15 @@ pub struct Tool {
     pub timeout_ms: u64,
 }
 impl Tool {
-    pub fn run(&self) -> Result<Value> {
+    pub fn execute(&self) -> Result<Output> {
         let mut cmd = command(&self.executable);
         cmd.envs(self.environment.iter().map(|(k, v)| (k, v)))
             .args(&self.args)
             .current_dir(&self.cwd);
-        let output = capture(cmd, self.timeout_ms, 128 * 1024)?;
+        capture(cmd, self.timeout_ms, 128 * 1024)
+    }
+    pub fn run(&self) -> Result<Value> {
+        let output = self.execute()?;
         // A truncated stream can separate a credential from the label that
         // identifies it. Release neither stream unless both are complete.
         if output.complete {

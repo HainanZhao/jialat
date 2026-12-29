@@ -18,7 +18,7 @@ static STRICT: AtomicBool = AtomicBool::new(false);
 pub fn strict_mode() {
     STRICT.store(true, Ordering::Relaxed);
 }
-fn strict() -> bool {
+pub(crate) fn strict() -> bool {
     STRICT.load(Ordering::Relaxed)
 }
 #[derive(Debug)]
@@ -72,7 +72,11 @@ enum Origin {
 pub fn protected(name: &str) -> bool {
     let lower = name.trim_end_matches([' ', '.']).to_ascii_lowercase();
     let name = lower.as_str();
-    if name.starts_with(".jialat-stage-") || name.contains(".env.") || name.starts_with(".env~") {
+    if name.starts_with(".jialat-stage-")
+        || name.starts_with(".jialat-result-")
+        || name.contains(".env.")
+        || name.starts_with(".env~")
+    {
         return true;
     }
     matches!(

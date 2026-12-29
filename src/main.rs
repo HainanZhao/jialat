@@ -16,6 +16,7 @@ mod permissions;
 mod privacy;
 mod process;
 mod project;
+mod retained;
 mod rows;
 mod runtime;
 mod schema;
@@ -55,7 +56,12 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --git-client PATH --git-root DIR grants Git inspection.
 Git edits require explicit --allow. Use git.plan before --approve-edit ID
 for git.propose. Use --withdraw-edit RECEIPT for git.withdraw.
+--apply-edit RECEIPT promotes a draft to a new branch with git.apply.
+--undo-edit RECEIPT removes an unchanged, inactive JIALAT branch with git.undo.
 --tool PATH [--tool-args JSON_ARRAY] [--tool-env NAMES] [--tool-cwd DIR] [--timeout-ms N] grants a fixed program.
+tool.capture and output.read require explicit --allow, --tool-cwd DIR,
+  --result-store DIR --result-session ID --result-scope ID (experimental, Unix).
+  output.read also requires --read-result REF and no program grant.
 --test-program PATH --project-root DIR [--test-args JSON_ARRAY] [--test-env NAMES] [--test-files GLOB] grants tests.
 --test-proposal RECEIPT grants project.verify with --allow project.verify,
   --test-program, --git-client and --git-root. Uses a temporary snapshot.
@@ -209,14 +215,16 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 .filter(|v| !v.starts_with("--"))
                 .context("missing wait value")?,
             "--require-permissions" | "--os" | "--compact" | "--allow-create" => String::new(),
-            "--module" | "--mcp" | "--approve-edit" | "--withdraw-edit" | "--deadline-ms"
-            | "--max-memory-mib" | "--max-calls" | "--max-processes" | "--wait-ms"
-            | "--max-steps" | "--tool-env" | "--test-env" | "--test-program" | "--test-args"
-            | "--project-root" | "--test-inputs" | "--test-proposal" | "--test-files"
-            | "--reviewed" | "--git-client" | "--git-root" | "--tool" | "--tool-args"
-            | "--tool-cwd" | "--timeout-ms" | "--install-cron" | "--args" | "--allow"
-            | "--root" | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
-            | "--crontab" | "--ssh-config" | "--ssh-client" | "--ssh-host" => args
+            "--apply-edit" | "--undo-edit" | "--result-store" | "--result-session"
+            | "--result-scope" | "--read-result" | "--module" | "--mcp" | "--approve-edit"
+            | "--withdraw-edit" | "--deadline-ms" | "--max-memory-mib" | "--max-calls"
+            | "--max-processes" | "--wait-ms" | "--max-steps" | "--tool-env" | "--test-env"
+            | "--test-program" | "--test-args" | "--project-root" | "--test-inputs"
+            | "--test-proposal" | "--test-files" | "--reviewed" | "--git-client" | "--git-root"
+            | "--tool" | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron"
+            | "--args" | "--allow" | "--root" | "--write-root" | "--os-root"
+            | "--temperature-file" | "--cron-program" | "--crontab" | "--ssh-config"
+            | "--ssh-client" | "--ssh-host" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
                 .with_context(|| format!("missing value for {key}"))?,
@@ -389,6 +397,32 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
         ensure!(get("--mcp").is_none(), "unused --mcp binding");
     }
     let verify = required.contains("project.verify");
+    let capture = required.contains("tool.capture");
+    let read = required.contains("output.read");
+    if capture || read {
+        require("--allow")?;
+        let store = retained::Store::open(
+            require("--result-store")?,
+            require("--tool-cwd")?,
+            require("--result-session")?,
+            require("--result-scope")?,
+            if read {
+                Some(require("--read-result")?)
+            } else {
+                None
+            },
+        )?;
+        for key in ["--root", "--write-root", "--git-root", "--project-root"] {
+            if let Some(path) = get(key) {
+                store.separate(path)?;
+            }
+        }
+        grants.store = Some(store);
+    }
+    ensure!(
+        read || get("--read-result").is_none(),
+        "unused --read-result"
+    );
     if verify {
         require("--allow")?;
         ensure!(
@@ -418,6 +452,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     }
     for (name, uses) in &contract.uses {
         match entry.needs[name].as_str() {
+            "RetainedOutput" => (),
             kind if module::for_kind(kind).is_some() => {}
             "ReadDir" => {
                 privacy::path(require("--root")?)?;
@@ -427,10 +462,12 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 )?);
             }
             "Git" => {
-                if uses
-                    .iter()
-                    .any(|m| matches!(m.as_str(), "plan" | "propose" | "withdraw"))
-                {
+                if uses.iter().any(|m| {
+                    matches!(
+                        m.as_str(),
+                        "plan" | "propose" | "withdraw" | "apply" | "undo"
+                    )
+                }) {
                     require("--allow")?;
                     privacy::path(require("--git-root")?)?;
                 }
@@ -439,6 +476,12 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 }
                 if uses.contains("withdraw") {
                     grants.git.withdrawal = Some(require("--withdraw-edit")?.into());
+                }
+                if uses.contains("apply") {
+                    grants.git.apply_receipt = Some(require("--apply-edit")?.into());
+                }
+                if uses.contains("undo") {
+                    grants.git.undo_receipt = Some(require("--undo-edit")?.into());
                 }
             }
             "Project" => {

@@ -9,6 +9,7 @@ pub const HANDLES: &[(&str, &str)] = &[
     ("out", "WriteDir"),
     ("git", "Git"),
     ("tool", "Tool"),
+    ("output", "RetainedOutput"),
     ("project", "Project"),
     ("os", "OS"),
     ("remote", "SSH"),
@@ -149,6 +150,8 @@ pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
         );
     }
     add("Git", "withdraw", vec![], String);
+    add("Git", "apply", vec![], rec("AppliedEdit"));
+    add("Git", "undo", vec![], String);
     add("Git", "status", vec![], rec("Change").list());
     add("Git", "branch", vec![], String);
     add(
@@ -173,6 +176,13 @@ pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
         rec("Commit").list(),
     );
     add("Tool", "run", vec![], rec("Run"));
+    add("Tool", "capture", vec![], rec("Capture"));
+    add(
+        "RetainedOutput",
+        "read",
+        vec![("first", Int, None), ("count", Int, None)],
+        rec("OutputPage"),
+    );
     add(
         "Project",
         "verify",
@@ -356,7 +366,9 @@ pub fn discover(filter: Option<&str>) -> Result<Value> {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let status = if matches!(owner, "SSH" | "Cron") || name == "cpuTemperature" {
+        let status = if matches!(owner, "SSH" | "Cron" | "RetainedOutput")
+            || matches!(name, "cpuTemperature" | "capture" | "apply" | "undo")
+        {
             " [experimental]"
         } else {
             ""

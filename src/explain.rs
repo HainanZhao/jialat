@@ -45,7 +45,11 @@ fn describe(permission: &str) -> Option<(Kind, &'static str)> {
             "save the one edit you approve as a separate Git commit, leaving your files and branch alone",
         ),
         "git.withdraw" => (Change, "remove the one proposed edit you name"),
+        "git.apply" => (Change, "promote the approved proposal to a new local branch without checking it out"),
+        "git.undo" => (Change, "remove the approved JIALAT branch if unchanged and not checked out"),
         "tool.run" => (Run, "the one program you configure. It can do anything you can"),
+        "tool.capture" => (Run, "the configured program and save screened output in the private result store"),
+        "output.read" => (Read, "the saved output stream you authorize, without running the program"),
         "project.test" => (Run, "your test program. It can do anything you can"),
         "project.verify" => (Run, "your test program on a proposed edit. It can do anything you can"),
         "os.info" | "os.disk" | "os.memory" | "os.uptime" | "os.cpuTemperature" => {

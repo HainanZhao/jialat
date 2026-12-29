@@ -2,6 +2,287 @@ use super::{invoke, Workspace};
 use serde_json::{json, Value};
 use std::fs;
 
+#[test]
+fn result_grants_are_checked_before_an_earlier_write() {
+    let ws = Workspace::new();
+    for method in ["tool.capture()", "output.read(1, 2)"] {
+        let source = format!("out.create(\"later\", \"x\")\nreturn {method}");
+        let error = invoke(
+            &["run", "-", "--write-root", ws.path(), "--allow-create"],
+            &source,
+            false,
+        );
+        assert_eq!(error["phase"], "authorize");
+        assert!(!ws.0.join("later").exists());
+    }
+}
+
+#[cfg(not(unix))]
+#[test]
+fn retention_requires_a_supported_private_store() {
+    let ws = Workspace::new();
+    let store = Workspace::new();
+    let result = invoke(
+        &[
+            "eval",
+            "output.read(1,1)",
+            "--allow",
+            "output.read",
+            "--tool-cwd",
+            ws.path(),
+            "--result-store",
+            store.path(),
+            "--result-session",
+            "a",
+            "--result-scope",
+            "b",
+            "--read-result",
+            "unknown",
+        ],
+        "",
+        false,
+    );
+    assert_eq!(result["phase"], "authorize");
+    assert!(result["error"]
+        .as_str()
+        .unwrap()
+        .contains("ownership checks"));
+}
+
+#[cfg(unix)]
+#[test]
+fn retained_streams_require_the_original_scope_without_replaying_the_tool() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = Workspace::new();
+    let store = Workspace::new();
+    fs::set_permissions(&store.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let program = super::fixture(
+        &ws,
+        "printf x >>calls\n/bin/cat lines\nprintf 'error: example\\n' >&2\nexit 1",
+    );
+    ws.write("lines", format!("{}last line\n", "abc\n".repeat(4604)));
+    let capture = |ok| {
+        invoke(
+            &[
+                "eval",
+                "tool.capture()",
+                "--allow",
+                "tool.capture",
+                "--tool",
+                &program,
+                "--tool-cwd",
+                ws.path(),
+                "--result-store",
+                store.path(),
+                "--result-session",
+                "alpha",
+                "--result-scope",
+                "build",
+            ],
+            "",
+            ok,
+        )
+    };
+    let result = capture(true);
+    assert_eq!(result["exitCode"], 1);
+    assert_eq!(result["retention"], "saved");
+    assert_eq!(result["stderrTail"], "error: example\n");
+    let id = result["stdoutRef"].as_str().unwrap();
+    let stderr = result["stderrRef"].as_str().unwrap();
+    let read = |r: &str, session: &str, scope: &str, expr: &str, ok| {
+        invoke(
+            &[
+                "eval",
+                expr,
+                "--allow",
+                "output.read",
+                "--tool-cwd",
+                ws.path(),
+                "--result-store",
+                store.path(),
+                "--result-session",
+                session,
+                "--result-scope",
+                scope,
+                "--read-result",
+                r,
+                "--max-processes",
+                "0",
+            ],
+            "",
+            ok,
+        )
+    };
+    let expr = "output.read(4604, 2)";
+    let page = read(id, "alpha", "build", expr, true);
+    assert_eq!(page["text"], "abc\nlast line\n");
+    assert_eq!(page["more"], false);
+    assert_eq!(page["stream"], "stdout");
+    assert_eq!(
+        read(id, "alpha", "build", "output.read(1,1)", true)["next"],
+        2
+    );
+    assert_eq!(
+        read(stderr, "alpha", "build", "output.read(1,1)", true)["text"],
+        "error: example\n"
+    );
+    let foreign = read(id, "beta", "build", expr, false);
+    assert_eq!(foreign, read(id, "alpha", "test", expr, false));
+    assert!(!foreign.to_string().contains("abc"));
+    for entry in fs::read_dir(&store.0).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            fs::write(entry.path(), "tampered").unwrap();
+        }
+    }
+    assert_eq!(foreign, read(id, "alpha", "build", expr, false));
+    assert_eq!(fs::read_to_string(ws.0.join("calls")).unwrap(), "x");
+    ws.write("lines", vec![b'a'; 4000]);
+    let large = capture(true);
+    let large_id = large["stdoutRef"].as_str().unwrap();
+    assert!(
+        read(large_id, "alpha", "build", "output.read(1,1)", false)["error"]
+            .as_str()
+            .unwrap()
+            .contains("single retained line")
+    );
+    let stored = fs::read_dir(&store.0)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| {
+            p.to_string_lossy()
+                .ends_with(large_id.split(':').next().unwrap())
+        })
+        .unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&stored)
+        .unwrap()
+        .set_len(16 * 1024 * 1024)
+        .unwrap();
+    let full = capture(true);
+    assert_eq!(full["retention"], "unavailable");
+    assert_eq!(full["exitCode"], 1);
+    assert_eq!(full["stderrTail"], "error: example\n");
+    assert!(full["stdoutRef"].is_null());
+    fs::remove_file(stored).unwrap();
+    ws.write("lines", "safe\npassword=synthetic\n");
+    let hidden = capture(true);
+    assert_eq!(hidden["retention"], "withheld");
+    assert_eq!(hidden["exitCode"], 1);
+    assert!(hidden["stdoutRef"].is_null() && hidden["stderrRef"].is_null());
+    assert!(!hidden.to_string().contains("synthetic"));
+    ws.write("lines", vec![b'a'; 140000]);
+    assert_eq!(capture(true)["retention"], "incomplete");
+    fs::set_permissions(&store.0, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(capture(false)["phase"], "authorize");
+    assert_eq!(fs::read_to_string(ws.0.join("calls")).unwrap(), "xxxxx");
+}
+
+#[cfg(unix)]
+#[test]
+fn retained_output_rejects_expiry_changed_workspace_and_unsafe_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let ws = Workspace::new();
+    let store = Workspace::new();
+    fs::set_permissions(&store.0, fs::Permissions::from_mode(0o700)).unwrap();
+    let program = super::fixture(&ws, "printf 'data\\n'");
+    let args = [
+        "--tool-cwd",
+        ws.path(),
+        "--result-store",
+        store.path(),
+        "--result-session",
+        "a",
+        "--result-scope",
+        "b",
+    ];
+    let capture = invoke(
+        &[
+            &[
+                "eval",
+                "tool.capture()",
+                "--allow",
+                "tool.capture",
+                "--tool",
+                &program,
+            ][..],
+            &args,
+        ]
+        .concat(),
+        "",
+        true,
+    );
+    let id = capture["stdoutRef"].as_str().unwrap();
+    let read = |id: &str, ok| {
+        invoke(
+            &[
+                &[
+                    "eval",
+                    "output.read(1, 5)",
+                    "--allow",
+                    "output.read",
+                    "--read-result",
+                    id,
+                ][..],
+                &args,
+            ]
+            .concat(),
+            "",
+            ok,
+        )
+    };
+    assert_eq!(read(id, true)["text"], "data\n");
+    let strict = invoke(
+        &[
+            &[
+                "eval",
+                "output.read(1, 5)",
+                "--strict-privacy",
+                "--allow",
+                "output.read",
+                "--read-result",
+                id,
+            ][..],
+            &args,
+        ]
+        .concat(),
+        "",
+        false,
+    );
+    assert!(strict["error"]
+        .as_str()
+        .unwrap()
+        .contains("result unavailable"));
+    assert_eq!(
+        read(&id.replace(":stdout:", ":stderr:"), false)["phase"],
+        "execute"
+    );
+    let file = fs::read_dir(&store.0)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let hidden = read(id, false);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let old = Workspace::new();
+    fs::rename(&ws.0, old.0.join("backup")).unwrap();
+    fs::create_dir(&ws.0).unwrap();
+    assert_eq!(hidden, read(id, false));
+    let expired = file.with_file_name(
+        file.file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .replace(&id[..16], "0000000000000001"),
+    );
+    fs::rename(&file, &expired).unwrap();
+    assert_eq!(hidden, read(id, false));
+    assert!(!expired.exists());
+}
+
 fn probe(source: &str, mode: &str, ok: bool) -> Value {
     let python = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .map(|p| {

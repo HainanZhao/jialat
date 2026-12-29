@@ -81,7 +81,7 @@ Only choose grouping when it reduces the displayed payload. Keep all detail on t
 
 ## Proposed retained command output
 
-The CLI now preserves process status and omitted byte counts for oversized runs. The following storage and partial-evidence design is a proposal. Before implementation, measure how often the agent evaluation requires omitted output and how often retrieval would prevent repeated commands.
+The CLI preserves process status and omitted byte counts for oversized runs. The [experimental Unix store](runtime.md#read-saved-command-output) implements explicit capture and retrieval for complete screened streams. It stores both streams together, uses separate host-approved references and leaves ordinary commands stateless. The open development fixtures have one command-output task with short captures, so they cannot establish a replay savings rate. The remaining design below covers broader automatic retention and partial evidence. Measure the benefit before changing defaults.
 
 ### Separate completion, capture and display
 

@@ -113,12 +113,14 @@ Nested arrays, bounds checks and nullable lookup are implemented. Extend type ch
 - [x] Workspace discovery, instructions, ranged text, JSON key lookup, regex, read-only Git operations, fixed program execution and grouped JSON output.
 - [x] Enforce method restrictions and source review pins. Block protected credential paths and detected sensitive data before projection or output.
 - [x] Run changed.jlt with a restricted project runner. Skip empty targets and handle spaces, Unicode and leading dashes. Stop timed-out tool process groups on Unix.
-- [ ] Add cancellation, project formatting and retained output. Keep external programs explicit.
+- [x] Capture complete screened command output in an opt-in private Unix store and page it without replay.
+- [ ] Verify equivalent Windows store permissions. Add cancellation and project formatting. Keep external programs explicit.
 
 ## 0.6 · Editing and recovery
 
 - [x] Plan an exact replacement against HEAD, publish it as an isolated Git proposal and withdraw it conditionally. Test concurrent proposals, stale receipts and dirty worktrees.
 - [x] Run a fixed test suite against the proposed commit in a private temporary directory. Check receipts before and after tests, cover withdrawal during execution and exercise timeout cleanup.
+- [x] Promote an approved proposal to a fresh branch without changing the checkout. Guard undo with a separate receipt and refuse active or changed branches.
 - [x] Support explicit test inputs for focused proposal checks. Reject missing inputs, protected files and selections that omit a changed path. Report the exported file count and whether the host narrowed the suite.
 - [ ] Implement versioned documents, patch planning, checked apply, receipts, undo, snapshots and optional language services. Require conditional update support for guarded writes. Test a stale edit, overlap, denied paths and a failed test after writing. Run the full edit and recovery flow in proposals/verify.jlt against a disposable checkout. New-file creation in 0.2 does not imply support for overwrites or transactions.
 

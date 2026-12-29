@@ -13,6 +13,8 @@ pub struct Git {
     pub root: String,
     pub approval: Option<String>,
     pub withdrawal: Option<String>,
+    pub apply_receipt: Option<String>,
+    pub undo_receipt: Option<String>,
 }
 impl Git {
     fn run(&self, args: &[&str]) -> Result<String> {

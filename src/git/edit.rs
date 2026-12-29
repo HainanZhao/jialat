@@ -1,5 +1,5 @@
 // Stage edits as dedicated Git refs. Never open a working file for mutation,
-// use the user's index or move a branch. All input objects come from one commit.
+// use the user's index or advance an existing branch. All input objects come from one commit.
 use super::Git;
 use crate::{privacy, toolkit};
 use anyhow::{ensure, Context, Result};
@@ -282,6 +282,55 @@ impl Git {
         self.invoke(&["update-ref", "--stdin"], Some(tx.into_bytes()), true)
             .context("could not publish proposal, check HEAD and existing proposals")?;
         Ok(proposal)
+    }
+
+    // Promote exactly one proposal. A fresh name keeps stale undo receipts
+    // from targeting a later promotion of the same content.
+    pub fn apply(&self) -> Result<Value> {
+        let approved = self
+            .apply_receipt
+            .as_deref()
+            .context("missing apply receipt")?;
+        let (id, commit) = receipt(approved)?;
+        let parents = self.invoke(&["rev-list", "--parents", "-n", "1", commit], None, true)?;
+        let mut parts = parents.split_whitespace();
+        ensure!(parts.next() == Some(commit), "proposal commit unavailable");
+        let base = oid(parts.next().context("missing proposal parent")?)?;
+        ensure!(parts.next().is_none(), "expected one proposal parent");
+        let nonce = format!("{:032x}{:032x}", toolkit::nonce()?, toolkit::nonce()?);
+        let branch = format!("jialat/{nonce}");
+        let answer = json!({"branch":branch,"commit":commit,"receipt":format!("{nonce}:{commit}")});
+        privacy::value(&answer)?;
+        let tx=format!(
+            "verify HEAD {base}\noption no-deref\ndelete refs/jialat/edits/{id} {commit}\noption no-deref\ncreate refs/jialat/applied/{nonce} {commit}\noption no-deref\ncreate refs/heads/{branch} {commit}\n"
+        );
+        self.invoke(&["update-ref", "--stdin"], Some(tx.into_bytes()), true)
+            .context("could not promote proposal, check receipt, HEAD and local refs")?;
+        Ok(answer)
+    }
+
+    pub fn undo(&self) -> Result<Value> {
+        let (nonce, commit) = receipt(
+            self.undo_receipt
+                .as_deref()
+                .context("missing undo receipt")?,
+        )?;
+        let branch = format!("jialat/{nonce}");
+        let answer = json!(branch);
+        privacy::value(&answer)?;
+        // Other worktrees may have checked out the branch since promotion.
+        let worktrees = self.invoke(&["worktree", "list", "--porcelain", "-z"], None, true)?;
+        let target = format!("branch refs/heads/{branch}");
+        ensure!(
+            worktrees.ends_with('\0') && !worktrees.split('\0').any(|s| s == target),
+            "cannot undo a checked-out branch"
+        );
+        let tx=format!(
+            "option no-deref\ndelete refs/jialat/applied/{nonce} {commit}\noption no-deref\ndelete refs/heads/{branch} {commit}\n"
+        );
+        self.invoke(&["update-ref", "--stdin"], Some(tx.into_bytes()), true)
+            .context("applied branch changed or undo receipt unavailable")?;
+        Ok(answer)
     }
 
     pub fn withdraw(&self) -> Result<Value> {
