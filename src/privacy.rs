@@ -1,4 +1,5 @@
 // Never carry matched text, offsets or provider content into diagnostics.
+mod pairs;
 mod source;
 use anyhow::Result;
 use regex::Regex;
@@ -265,6 +266,9 @@ fn category(text: &str, origin: Origin) -> Option<&'static str> {
             return Some("literalCredential");
         }
     }
+    if pairs::found(text, origin != Origin::External) {
+        return Some("literalCredential");
+    }
     None
 }
 
@@ -387,6 +391,9 @@ fn check_value(data: &Value, origin: Origin) -> Result<()> {
     match data {
         Value::String(s) => check(s, origin)?,
         Value::Object(map) => {
+            if pairs::object(map) {
+                return Err(Blocked::new("sensitiveField").into());
+            }
             for (key, item) in map {
                 if KEY.is_match(key) || check(key, origin).is_err() {
                     return Err(Blocked::new("sensitiveField").into());
