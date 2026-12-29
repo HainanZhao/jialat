@@ -246,3 +246,66 @@ return { words, kept, last, seen, sums, flags, ids, blanks, total, text: "{last}
     .unwrap();
     assert_eq!(ok(src), expected);
 }
+
+#[test]
+fn toolkit_type_aliases_leave_variables_and_wire_names_alone() {
+    let src = r#"type Hit = { id:int }
+        task example(Hit:int) {
+            let row = Hit { id: Hit }
+            return {Hit, row}
+        }"#;
+    let report = invoke(&["inspect", "-"], src, true);
+    assert_eq!(report["inputs"], json!({"Hit":"int"}));
+    assert_eq!(
+        invoke(&["run", "-", "--args", r#"{"Hit":7}"#], src, true),
+        json!({"Hit":7,"row":{"id":7}})
+    );
+    let src = "type Hit = { id:int }\nlet Hit = 5\nreturn {Hit}";
+    assert_eq!(ok(src), json!({"Hit":5}));
+}
+
+#[test]
+fn push_inspection_distinguishes_simple_filters_and_effects() {
+    let src = include_str!("../../bench/loops/push.jlt");
+    assert_eq!(
+        invoke(&["inspect", "-"], src, true)["loops"][0]["mode"],
+        "specialized"
+    );
+    let complex = src.replace("kept.push(x)", "kept.push(x + 1)");
+    assert_eq!(
+        invoke(&["inspect", "-"], &complex, true)["loops"][0]["mode"],
+        "interpreted"
+    );
+    let effect = r#"let logs: string[] = []
+        for name in ["log"] { if false { logs.push(repo.read(name).text) } }
+        return logs"#;
+    let report = invoke(&["inspect", "-"], effect, true);
+    assert_eq!(report["permissions"]["required"], json!(["repo.read"]));
+    invoke(&["run", "-", "--allow", "none"], effect, false);
+}
+
+#[test]
+fn text_filters_can_push_matching_lines() {
+    let src = r#"let xs = ["error a", "ok b", "error c"]
+let copy = xs
+let o: string[] = []
+for x in xs { if x.contains("error") { o.push(x) } }
+for x in xs { if x.contains("error") { xs.push(x) } }
+let maybe: string?[] = [null]
+for x in xs { if x.endsWith("c") { maybe.push(x) } }
+return { o, xs, copy, maybe }
+"#;
+    assert_eq!(
+        ok(src),
+        json!({
+            "o":["error a","error c"],
+            "xs":["error a","ok b","error c","error a","error c"],
+            "copy":["error a","ok b","error c"],
+            "maybe":[null,"error c","error c"]
+        })
+    );
+    let modes = invoke(&["inspect", "-"], src, true)["loops"].clone();
+    for mode in modes.as_array().unwrap() {
+        assert_eq!(mode["mode"], "specialized");
+    }
+}

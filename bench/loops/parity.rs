@@ -264,7 +264,7 @@ fn unsupported_indexed_access_keeps_bounds_and_order() {
     assert_eq!(crate::loops::native_calls(), count);
 }
 
-fn compare_text(source: &str, input: Value, table: bool) {
+fn compare_interpreted(source: &str, input: Value, table: bool) {
     let slow = source.replace("for x in xs {", "for x in xs { if false { break }\n");
     let fast = source.replace("for x in xs {", "for x in xs {\n");
     assert_ne!(slow, fast);
@@ -291,7 +291,7 @@ fn text_predicates_match_reference_including_overflow_order() {
         r#"x != "π""#,
     ] {
         let source = lines.replace(r#"x.contains("ERROR")"#, predicate);
-        compare_text(&source, input.clone(), false);
+        compare_interpreted(&source, input.clone(), false);
         let fields = format!(
             "type Sample = {{ message: string }}\n{}",
             source
@@ -304,21 +304,21 @@ fn text_predicates_match_reference_including_overflow_order() {
             .iter()
             .map(|m| json!({"message":m}))
             .collect();
-        compare_text(&fields, Value::Array(rows), true);
+        compare_interpreted(&fields, Value::Array(rows), true);
     }
-    compare_text(
+    compare_interpreted(
         &lines.replace("total = 0", "total = 9223372036854775807"),
         input,
         false,
     );
-    compare_text(lines, json!([]), false);
+    compare_interpreted(lines, json!([]), false);
 }
 
 #[test]
 fn grouping_preserves_aliases_checked_arithmetic_and_budget_order() {
     let source = include_str!("group.jlt");
     let data = json!([{"team":"π","value":-4},{"team":"","value":10},{"team":"π","value":7}]);
-    compare_text(source, data.clone(), true);
+    compare_interpreted(source, data.clone(), true);
     let seeded = source
         .replace(
             "= {}",
@@ -327,9 +327,9 @@ fn grouping_preserves_aliases_checked_arithmetic_and_budget_order() {
         )
         .replace("?? 0", "?? 17")
         .replace("return totals", "return {totals,copy}");
-    compare_text(&seeded, data, true);
-    compare_text(source, json!([]), true);
-    compare_text(
+    compare_interpreted(&seeded, data, true);
+    compare_interpreted(source, json!([]), true);
+    compare_interpreted(
         source,
         json!([{"team":"z","value":i64::MAX},{"team":"z","value":1},{"team":"z","value":-1}]),
         true,
@@ -384,4 +384,76 @@ fn line_arguments_validate_each_element_and_screen_before_filtering() {
             .expect("invalid or sensitive input");
         assert!(format!("{err:#}").contains(reason), "{err:#}");
     }
+}
+
+#[test]
+fn push_selection_preserves_order_snapshots_and_limits() {
+    let selected = include_str!("push.jlt").replace("kept.sum()", "kept");
+    for input in [json!([]), json!([0, -1]), json!([5, -1, 3, 5, 0, 2])] {
+        compare_interpreted(&selected, input, false);
+    }
+    let mixed = json!([5, -1, 3, 5, 0, 2]);
+    assert_eq!(
+        task(&selected, &mixed, 6, false).unwrap(),
+        json!([5, 3, 5, 2])
+    );
+    let same = r#"task append(xs: int[]) {
+        let data = xs
+        let before = data
+        for x in data { if x > 0 { data.push(x) } }
+        return {before, data}
+    }"#;
+    assert_eq!(
+        task(same, &mixed, 6, false).unwrap(),
+        json!({"before":mixed,"data":[5,-1,3,5,0,2,5,3,5,2]})
+    );
+    assert!(task(same, &mixed, 5, false)
+        .unwrap_err()
+        .contains("iteration budget"));
+    compare_interpreted(
+        "task run(xs:bool[]) {
+        let out:bool[] = []
+        for x in xs { if not x { out.push(x) } }
+        return out
+    }",
+        json!([true, false, true, false]),
+        false,
+    );
+    compare_interpreted(
+        "task run(xs:float64[]) {
+        let out:float64[] = []
+        for x in xs { if x <= 1.5 { out.push(x) } }
+        return out
+    }",
+        json!([1.5, 1.75, -1.0]),
+        false,
+    );
+    compare_interpreted(
+        r#"type Sample = { id:int, name:string, active:bool }
+    task run(xs: Sample[]) {
+        let out: Sample[] = []
+        for x in xs { if x.active and x.id > 0 { out.push(x) } }
+        let copy = out
+        out.push(Sample {id:99,name:"end",active:false})
+        return {out,copy}
+    }"#,
+        json!([{"id":3,"name":"a","active":true},{"id":0,"name":"b","active":true},
+               {"id":7,"name":"c","active":false},{"id":1,"name":"π","active":true}]),
+        true,
+    );
+}
+
+#[test]
+fn push_fallback_keeps_earlier_failure_before_budget_exhaustion() {
+    let source = "task run(xs:int[]) {
+        let out:int[] = []
+        for x in xs { if x > 0 { out.push(10 / (x - 1)) } }
+        return out
+    }";
+    assert!(task(source, &json!([1, 2]), 1, false)
+        .unwrap_err()
+        .contains("division by zero"));
+    assert!(task(source, &json!([2, 1]), 1, false)
+        .unwrap_err()
+        .contains("iteration budget"));
 }

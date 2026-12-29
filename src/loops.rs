@@ -1,6 +1,7 @@
 // Lower pure, checked integer and boolean loop bodies to a small slot machine.
 // Reject the entire plan before taking a step if anything needs the evaluator.
 mod native;
+mod push;
 mod text;
 pub(crate) use native::Cache;
 #[cfg(test)]
@@ -354,21 +355,24 @@ pub(crate) fn mode(
     records: &crate::syntax::Records,
 ) -> Option<&'static str> {
     let ty = names.get(item)?;
-    let (column, table);
-    let input = match ty {
-        Ty::String => {
-            return text::plan(item, body).map(|_| "specialized");
-        }
-        Ty::Int | Ty::Bool => {
-            column = Column::new(ty, 0)?;
-            Input::Packed(&column)
-        }
-        Ty::Record(name) if name != "Run" => {
-            table = Rows::new(records.get(name)?, 0)?;
+    let schema = match ty {
+        Ty::String => Value::Array(Vec::new()).into(),
+        Ty::Float => Data::Array(Default::default()),
+        Ty::Int | Ty::Bool => Data::Packed(Column::new(ty, 0)?.into()),
+        Ty::Record(name) if name != "Run" => Data::Table(Rows::new(records.get(name)?, 0)?.into()),
+        _ => return None,
+    };
+    if push::plan(item, body, &schema).is_some() {
+        return Some("specialized");
+    }
+    let input = match &schema {
+        Data::Val(_) => return text::plan(item, body).map(|_| "specialized"),
+        Data::Packed(column) => Input::Packed(column),
+        Data::Table(table) => {
             if let Some(plan) = text::plan(item, body) {
-                return plan.supports(&table).then_some("specialized");
+                return plan.supports(table).then_some("specialized");
             }
-            Input::Table(&table)
+            Input::Table(table)
         }
         _ => return None,
     };
@@ -390,6 +394,9 @@ pub fn try_run(
     remaining: &mut usize,
     engine: &mut Option<crate::jit::Engine>,
 ) -> Option<Result<()>> {
+    if let Some(plan) = push::plan(item, body, data) {
+        return plan.run(data, env, remaining);
+    }
     if let Some(plan) = text::plan(item, body) {
         return plan.run(data, env, remaining);
     }

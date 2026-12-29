@@ -17,7 +17,7 @@ def main():
     args = parser.parse_args()
     print("type     items    JIALAT ms   Python ms")
     for kind, fn in CASES.items():
-        size = 200_000 if kind in ("record", "group", "lines") else 1_000_000
+        size = 200_000 if kind in ("record", "group", "lines", "pick") else 1_000_000
         values = inputs(kind, size)
         expected = fn(values)
         raw = json.dumps({"xs": values}, separators=(",", ":")).encode()

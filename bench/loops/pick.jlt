@@ -1,0 +1,8 @@
+type Sample = { keep: bool, value: int }
+task selectedRows(xs: Sample[]) {
+  let kept: Sample[] = []
+  for x in xs {
+    if x.keep { kept.push(x) }
+  }
+  return kept.count()
+}

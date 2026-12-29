@@ -112,7 +112,7 @@ For reachable explicit `for` and `while` statements, `inspect` adds a `loops` li
 | --- | --- |
 | `jit` | Part of a compiled numeric function. |
 | `adaptive` | Eligible for Cranelift when the input layout, size and remaining budget permit it. |
-| `specialized` | A built-in Rust loop handles the recognized string operation when the data layout permits it. |
+| `specialized` | A built-in Rust loop handles a recognized string operation or filtered append when the data layout permits it. |
 | `interpreted` | Runs without JIT compilation. |
 
 ```jialat
@@ -184,6 +184,8 @@ A script can declare its own type with the name of a toolkit record, such as `Hi
 ## Array operations
 
 Append to a local array with `rows.push(value)`. It is a statement and returns nothing. The value must match the array's type, and an empty array needs an annotation such as `let rows: string[] = []`. Arrays are values, so an earlier copy never changes, and a loop over an array does not see items pushed inside it. Parameters stay read-only.
+
+A loop such as `for x in xs { if x > 0 { kept.push(x) } }` can filter directly into a typed buffer. This applies to simple comparisons against constants and boolean tests on packed arrays or flat records. The condition is evaluated once per input and selected items keep their original order. Other bodies use the general evaluator, including expressions that can fail or call a tool. Every append still requires a writable local array of the checked element type.
 
 A callback takes one item. The checker infers its type from the array and checks its body and required permissions even when the input is empty. Callbacks run in source order. Use a comprehension to filter and project in one pass.
 

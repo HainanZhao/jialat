@@ -276,6 +276,7 @@ struct Token<'a> {
 }
 struct Parser<'a> {
     tokens: Vec<Token<'a>>,
+    aliases: BTreeMap<String, String>,
     handles: BTreeMap<String, String>,
     i: usize,
     depth: usize,
@@ -368,6 +369,9 @@ impl<'a> Parser<'a> {
         self.i += 1;
         Ok(s.to_owned())
     }
+    fn type_name(&self, name: String) -> String {
+        self.aliases.get(&name).cloned().unwrap_or(name)
+    }
     fn ty(&mut self) -> Result<Ty> {
         self.depth += 1;
         ensure!(self.depth <= 48, "type nested too deeply");
@@ -395,7 +399,7 @@ impl<'a> Parser<'a> {
                     }
                     Ty::Map(Box::new(key), Box::new(value))
                 }
-                name => Ty::Record(name.to_owned()),
+                name => Ty::Record(self.type_name(name.to_owned())),
             }
         };
         for _ in 0..16 {
@@ -452,6 +456,7 @@ impl<'a> Parser<'a> {
     }
     fn record(&mut self, records: &mut Records) -> Result<()> {
         let name = self.ident()?;
+        let name = self.type_name(name);
         ensure!(
             !matches!(name.as_str(), "Json" | "Map"),
             "reserved type {name}"
@@ -939,6 +944,7 @@ impl<'a> Parser<'a> {
             }
             let mut p = Parser {
                 tokens: lex(&rest[1..end])?,
+                aliases: self.aliases.clone(),
                 i: 0,
                 depth: self.depth,
                 reductions: self.reductions,
@@ -1064,7 +1070,7 @@ impl<'a> Parser<'a> {
                 Call(name, self.call_args()?)
             } else if name.starts_with(char::is_uppercase) && self.eat("{") {
                 let fields = self.field_values()?;
-                Record(name, fields)
+                Record(self.type_name(name), fields)
             } else if self.peek() == "."
                 && self
                     .handles
@@ -1261,9 +1267,9 @@ pub fn keyword(s: &str) -> bool {
     )
 }
 
-// Toolkit types keep their meaning when a script declares a type of the same
-// name. Give the script's own type a distinct name before parsing.
-fn rename_shadowed(tokens: &mut [Token]) {
+// Resolve aliases only at declarations, type annotations and record
+// constructors. Variables, parameter names and wire keys stay untouched.
+fn type_aliases(tokens: &[Token]) -> BTreeMap<String, String> {
     static NAMES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
         let mut records = Records::default();
         crate::check::builtins(&mut records).expect("distinct built-in types");
@@ -1274,33 +1280,18 @@ fn rename_shadowed(tokens: &mut [Token]) {
             .map(|n| (n.to_owned(), format!("My{n}")))
             .collect()
     });
-    let declared: Vec<&str> = tokens
+    tokens
         .windows(3)
-        .filter(|t| t[0].text == "type" && t[2].text == "=" && NAMES.contains_key(t[1].text))
-        .map(|t| t[1].text)
-        .collect();
-    for name in declared {
-        let new = NAMES[name].as_str();
-        // Leave the script unchanged if it already uses the new name. The
-        // declaration then reports a duplicate type.
-        if tokens.iter().any(|t| t.text == new) {
-            continue;
-        }
-        for i in 0..tokens.len() {
-            // Field names and labels are part of the output, not types.
-            let label = tokens.get(i + 1).is_some_and(|t| t.text == ":");
-            let member = i > 0 && matches!(tokens[i - 1].text, "." | "?.");
-            if tokens[i].text == name && !label && !member {
-                tokens[i].text = new;
-            }
-        }
-    }
+        .filter(|t| t[0].text == "type" && t[2].text == "=")
+        .filter_map(|t| NAMES.get_key_value(t[1].text))
+        .map(|(name, alias)| (name.clone(), alias.clone()))
+        .collect()
 }
 
 pub fn parse(src: &str, inline: bool) -> Result<Program> {
-    let mut tokens = lex(src)?;
-    rename_shadowed(&mut tokens);
+    let tokens = lex(src)?;
     let mut p = Parser {
+        aliases: type_aliases(&tokens),
         tokens,
         handles: crate::catalog::bindings(),
         i: 0,

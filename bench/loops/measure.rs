@@ -46,9 +46,9 @@ fn input(kind: &str, n: usize) -> String {
         .map(|i| {
             let x = i - 50;
             match kind {
-                "int" => x.to_string(),
+                "int" | "push" => x.to_string(),
                 "bool" => (i % 2 == 0).to_string(),
-                "record" => format!(r#"{{"keep":{},"value":{x}}}"#, i % 2 == 0),
+                "record" | "pick" => format!(r#"{{"keep":{},"value":{x}}}"#, i % 2 == 0),
                 "lines" => format!(
                     r#""worker {i} {}""#,
                     if i % 5 == 0 { "ERROR" } else { "ok" }
@@ -104,6 +104,8 @@ fn prepared() {
         ("float", include_str!("float.jlt"), json!(83350.0)),
         ("lines", include_str!("lines.jlt"), json!(20)),
         ("group", include_str!("group.jlt"), Value::Null),
+        ("push", include_str!("push.jlt"), json!(1225)),
+        ("pick", include_str!("pick.jlt"), json!(50)),
     ] {
         let mut program = syntax::parse(source, false).unwrap();
         check::builtins(&mut program.records).unwrap();
@@ -113,7 +115,7 @@ fn prepared() {
             let raw = input(kind, n);
             let args = format!(r#"{{"xs":{raw}}}"#);
             let start = Instant::now();
-            let inputs = if matches!(kind, "record" | "group") {
+            let inputs = if matches!(kind, "record" | "group" | "pick") {
                 let fields = program.records.get("Sample").unwrap();
                 vec![Data::Table(Rc::new(
                     Rows::decode(fields, &raw).unwrap().unwrap(),
@@ -155,7 +157,10 @@ fn prepared() {
             );
             let native =
                 contract.kernels.contains(&entry.name) || crate::loops::native_calls() > calls;
-            if n == 1_000_000 && usize::BITS == 64 && !matches!(kind, "lines" | "group") {
+            if n == 1_000_000
+                && usize::BITS == 64
+                && !matches!(kind, "lines" | "group" | "push" | "pick")
+            {
                 assert!(native, "{kind} not compiled");
             }
             if n == 1000 {

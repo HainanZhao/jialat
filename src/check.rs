@@ -467,7 +467,7 @@ fn optional(ty: Ty) -> Ty {
 struct Checker<'a, 'b> {
     analysis: &'b mut Analysis,
     kernel: bool,
-    early: Vec<(Expr, Ty)>,
+    early: Vec<(&'a Expr, Ty)>,
     in_text: bool,
     item: &'a Item,
     program: &'a Program,
@@ -478,7 +478,7 @@ struct Checker<'a, 'b> {
     info: Contract,
     inline: bool,
 }
-impl Checker<'_, '_> {
+impl<'a> Checker<'a, '_> {
     fn bind(&mut self, name: &str, ty: Ty) -> Result<()> {
         ensure!(
             name != "json" && !self.item.needs.contains_key(name) && !self.names.contains_key(name),
@@ -1128,7 +1128,7 @@ impl Checker<'_, '_> {
 
     fn block(
         &mut self,
-        stmts: &[Stmt],
+        stmts: &'a [Stmt],
         in_loop: bool,
         edge: Option<(&Expr, bool)>,
     ) -> Result<BTreeMap<String, Ty>> {
@@ -1143,7 +1143,7 @@ impl Checker<'_, '_> {
         self.mutable = saved.1;
         Ok(std::mem::replace(&mut self.names, saved.0))
     }
-    fn statement(&mut self, line: usize, s: &Statement, in_loop: bool) -> Result<()> {
+    fn statement(&mut self, line: usize, s: &'a Statement, in_loop: bool) -> Result<()> {
         use Statement::*;
         match s {
             Let(n, ann, x) => {
@@ -1257,7 +1257,7 @@ impl Checker<'_, '_> {
                     self.expect(expr, ty)?;
                 } else {
                     let ty = self.expr(expr, false)?;
-                    self.early.push((expr.clone(), ty));
+                    self.early.push((expr, ty));
                 }
             }
             Effect(expr) => {
@@ -1351,7 +1351,7 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
                 )
             })?;
         }
-        for (expr, ty) in c.early.iter().chain([&(item.result.clone(), actual)]) {
+        for (expr, ty) in c.early.iter().chain([&(&item.result, actual)]) {
             fits(&program.records, expr, ty, &all)
                 .with_context(|| format!("{} must return {}", item.name, all.name()))?;
         }

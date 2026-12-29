@@ -108,7 +108,7 @@ impl Data {
             _ => unreachable!("checked map key"),
         }
     }
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             Self::Packed(xs) => xs.len(),
             Self::Table(rows) => rows.len(),
@@ -894,7 +894,8 @@ impl<'a> Host<'a> {
     ) -> Result<Data> {
         let mut rows = vec![];
         let slot = self.env.names[name];
-        let fast = guard.and_then(|test| crate::filter::predicate(test, name, &values, &self.env));
+        let fast =
+            guard.and_then(|test| crate::filter::predicate(test, name, &values, Some(&self.env)));
         for i in 0..values.len() {
             self.tick()?;
             if fast.as_ref().is_some_and(|f| !f(i)) {
@@ -1192,35 +1193,33 @@ impl<'a> Host<'a> {
                 }
                 Value::Object(map).into()
             }
-            Values(map, domain) => {
+            Keys(map, domain) | Values(map, domain) => {
                 let input = self.eval(map)?;
-                let mut rows: Vec<_> = input
-                    .val()
-                    .as_object()
-                    .context("expected map")?
-                    .iter()
-                    .collect();
-                if *domain.get().context("missing map key type")? {
-                    rows.sort_unstable_by_key(|(k, _)| k.parse::<i64>().unwrap_or(0));
+                let entries = input.val().as_object().context("expected map")?;
+                let keys = matches!(e, Keys(..));
+                let values = if *domain.get().context("missing map key type")? {
+                    let mut rows = entries
+                        .iter()
+                        .map(|(k, v)| Ok((k.parse::<i64>()?, v)))
+                        .collect::<Result<Vec<_>>>()?;
+                    rows.sort_unstable_by_key(|&(k, _)| k);
+                    rows.into_iter()
+                        .map(|(k, v)| if keys { Value::from(k) } else { v.clone() })
+                        .collect()
                 } else {
-                    rows.sort_unstable_by_key(|(k, _)| *k);
-                }
-                Value::Array(rows.into_iter().map(|(_, v)| v.clone()).collect()).into()
-            }
-            Keys(map, domain) => {
-                let input = self.eval(map)?;
-                let keys = input.val().as_object().context("expected map")?.keys();
-                if *domain.get().context("missing map key type")? {
-                    let mut values = keys
-                        .map(|s| s.parse::<i64>())
-                        .collect::<Result<Vec<_>, _>>()?;
-                    values.sort_unstable();
-                    json!(values).into()
-                } else {
-                    let mut values = keys.collect::<Vec<_>>();
-                    values.sort_unstable();
-                    json!(values).into()
-                }
+                    let mut rows = entries.iter().collect::<Vec<_>>();
+                    rows.sort_unstable_by_key(|&(k, _)| k);
+                    rows.into_iter()
+                        .map(|(k, v)| {
+                            if keys {
+                                Value::String(k.clone())
+                            } else {
+                                v.clone()
+                            }
+                        })
+                        .collect()
+                };
+                Value::Array(values).into()
             }
             Take(x, n) => {
                 let input = self.items(x)?;
@@ -1358,9 +1357,17 @@ impl<'a> Host<'a> {
                 let array = self.env.values[name.slot()]
                     .as_mut()
                     .context("missing array")?;
-                // Append in place when the item fits the compact buffer. Rows
-                // and a null item need ordinary values.
+                // Preserve compact storage when the value fits. A nullable
+                // array may have to switch to general storage on its first null.
                 match (&mut *array, &value) {
+                    (Data::Table(items), Data::Row(rows, index)) => {
+                        Rc::make_mut(items).append_rows(rows, &[*index]);
+                        return Ok(Flow::Next);
+                    }
+                    (Data::Table(items), Data::Val(v)) if items.accepts(v) => {
+                        Rc::make_mut(items).append_object(value.value());
+                        return Ok(Flow::Next);
+                    }
                     (Data::Array(items), Data::Float(f)) => {
                         Rc::make_mut(items).push(*f);
                         return Ok(Flow::Next);
