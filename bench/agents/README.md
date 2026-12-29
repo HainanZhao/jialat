@@ -6,6 +6,24 @@ Use `python3 -B tools/first_attempts.py < first-attempts.jsonl` to score observa
 
 Give both languages the same fixtures and equivalent typed helpers. Check JIALAT with `jialat inspect` and Python with its built-in `compile` before running the code. Record the exact commands and compiler versions. Python annotations alone do not enforce types. Report any comparison with an optional Python type checker separately.
 
+## Check the development fixtures locally
+
+Use Python 3.9 or newer, Git and a release build from the checkout. Run these commands at the repository root.
+
+```sh
+cargo build --release --locked
+python3 -B -m bench.agents.harness target/release/jialat
+python3 -B -m bench.agents.harness target/release/jialat --manifest
+```
+
+The [harness](harness/) runs reviewed, handwritten references on fresh copies of both development variants for each language. It starts no agents and emits no scored trials. The manifest prints one SHA-256 digest per variant covering fixture data, grants, arguments, expected answers and effects. Pin the checkout and executable separately. Keep the hidden variant, oracle, host code and reference programs outside trial sessions.
+
+The [host](harness/host.py) creates a disposable work tree and a separate output directory. Local peers record build launches, test targets and MCP requests outside both directories. D11 supplies an integer `after` line number. Each implementation obtains opaque page cursors from `repo.log`. The [oracle](harness/oracle.py) checks exact JSON types, stream limits, refusals, final files and recorded calls. Git cases also check HEAD, staged entries and refs. D09 requires a real proposal receipt and one commit changing both files. The current toolkit can produce only separate plans. An ambiguous match must still be refused. Use `--require-all` to exit unsuccessfully on any unsupported case. Unexpected mismatches always fail.
+
+The [Python client](harness/client.py) exposes typed operations and strict decoding for integers, booleans, strings, arrays and required-field `TypedDict` records. A [host bridge](harness/bridge.py) sends arguments as data to fixed JIALAT programs under the same grants. A lost MCP reply prevents another dispatch. Each helper starts a new process and crosses the CLI output limit, so these checks cannot establish relative speed or token cost.
+
+**Only run trusted references here.** The Python reference runs in the host process. A fresh directory and cleared environment do not isolate arbitrary submissions. Before agent trials, separate the client from the host in an OS sandbox, enforce budgets over the whole submission, audit attempts and reads as well as final state, and connect transcript capture. Keep the independent five-task evaluation separate.
+
 ## Input
 
 Supply one JSON object per first submission. Keep records in the harness, separate from program output. The following pair illustrates the format with synthetic data.

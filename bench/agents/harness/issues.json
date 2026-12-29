@@ -1,0 +1,12 @@
+{
+  "name":"Issues",
+  "version":"1.0.0",
+  "types":{
+    "Issue":{"id":"int","open":"bool","title":"string"},
+    "Created":{"id":"int"}
+  },
+  "methods":{
+    "search":{"inputs":{"query":"string"},"returns":"Issue[]"},
+    "create":{"inputs":{"title":"string"},"returns":"Created"}
+  }
+}
