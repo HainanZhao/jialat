@@ -1,15 +1,21 @@
 """Build and smoke-test an unsigned native JIALAT candidate. No publishing."""
+import gzip
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import subprocess
+import sys
+import tarfile
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import acceptance
 import notices
+import smoke_install
 
 ROOT = Path(__file__).resolve().parents[1]
 # Keep an explicit distribution list. A stray local file in examples/
@@ -29,6 +35,11 @@ FILES = (
 )
 
 
+def release_tag():
+    ref = os.environ.get("GITHUB_REF", "")
+    return ref[len("refs/tags/"):] if ref.startswith("refs/tags/") else None
+
+
 def build():
     home = Path.home()
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).absolute()
@@ -39,10 +50,26 @@ def build():
     # Last matching prefix takes precedence. Cargo's encoded form allows spaces.
     env = os.environ.copy()
     remap = [f"--remap-path-prefix={path}=/{alias}" for path, alias in paths]
+    args = ["cargo", "build", "--release", "--locked", "--target-dir", target]
+    static = sys.platform == "linux" and (release_tag() is not None or
+                                         os.environ.get("JIALAT_LINUX_MUSL") == "1")
+    if static:
+        arch = platform.machine()
+        if arch not in ("x86_64", "aarch64"):
+            raise ValueError("unsupported Linux release architecture")
+        triple = f"{arch}-unknown-linux-musl"
+        args.extend(["--target", triple])
+        remap.extend(["-C", "target-feature=+crt-static", "-C", "link-self-contained=yes"])
+        env[f"CARGO_TARGET_{triple.upper().replace('-', '_')}_LINKER"] = "rust-lld"
+        target = target / triple
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(remap)
-    subprocess.run(["cargo", "build", "--release", "--locked", "--target-dir", target],
-                   cwd=ROOT, env=env, check=True)
+    subprocess.run(args, cwd=ROOT, env=env, check=True)
     binary = target / "release" / ("jialat.exe" if os.name == "nt" else "jialat")
+    if static:
+        headers = subprocess.check_output(["readelf", "-l", "-d", binary], text=True,
+                                          env=dict(env, LC_ALL="C"))
+        if "INTERP" in headers or "NEEDED" in headers:
+            raise ValueError("Linux release requires a dynamic loader or shared library")
     data = binary.read_bytes()
     if any(os.fsencode(path) in data for path, _ in paths):
         raise ValueError("native binary contains a local build path")
@@ -57,13 +84,30 @@ def candidate_name(binary):
     if f'version = "{version.split()[1]}"' not in manifest.split("[dependencies]")[0].splitlines():
         raise ValueError("executable version differs from Cargo.toml")
     info = json.loads(subprocess.check_output([binary, "info"], timeout=15))
-    name = f"{version.replace(' ', '-')}-{info['platform']}-{info['architecture']}"
-    if not re.fullmatch(r"[a-zA-Z0-9_.-]+", name):
-        raise ValueError("invalid package name")
-    return name + ".zip"
+    return artifact_name(version.split()[1], info["platform"], info["architecture"], release_tag())
+
+
+def artifact_name(version, system, arch, tag=None):
+    if tag is not None and tag != f"v{version}":
+        raise ValueError("release tag differs from executable version")
+    if system not in ("linux", "macos", "windows") or arch not in ("x86_64", "aarch64"):
+        raise ValueError("unsupported package target")
+    extension = "zip" if system == "windows" else "tar.gz"
+    return f"jialat-{version}-{system}-{arch}.{extension}"
 
 
 def archive(path, executable, payload):
+    if path.name.endswith(".tar.gz"):
+        with path.open("wb") as raw, gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as stream:
+            with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as out:
+                for name, data in sorted(payload.items()):
+                    entry = tarfile.TarInfo(name)
+                    entry.size = len(data)
+                    entry.mode = 0o755 if name == executable else 0o644
+                    out.addfile(entry, io.BytesIO(data))
+        return
+    if path.suffix != ".zip":
+        raise ValueError("unsupported archive format")
     with ZipFile(path, "w") as out:
         for name, data in sorted(payload.items()):
             entry = ZipInfo(name)  # Fixed timestamp, independent of the checkout.
@@ -75,23 +119,36 @@ def archive(path, executable, payload):
 def unpack(path, digest, executable, expected, destination):
     if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
         raise ValueError("checksum mismatch")
-    with ZipFile(path) as package:
-        if package.namelist() != sorted(expected):
+    is_zip = path.suffix == ".zip"
+    with (ZipFile(path) if is_zip else tarfile.open(path, "r:gz")) as package:
+        members = package.namelist() if is_zip else package.getnames()
+        if members != sorted(expected) or executable not in expected:
             raise ValueError("archive members differ from manifest")
         for required in ("LICENSE", notices.FILENAME):
             if not expected.get(required):
                 raise ValueError(f"missing or empty {required}")
         for name, original in expected.items():
-            data = package.read(name)
+            mode = 0o755 if name == executable else 0o644
+            if is_zip:
+                entry = package.getinfo(name)
+                if entry.external_attr >> 16 != (0o100000 | mode) or entry.file_size != len(original):
+                    raise ValueError("incorrect ZIP member type, mode or size")
+                data = package.read(name)
+            else:
+                entry = package.getmember(name)
+                if entry.type != tarfile.REGTYPE or entry.mode != mode or entry.size != len(original):
+                    raise ValueError("incorrect tar member type, mode or size")
+                with package.extractfile(entry) as stream:
+                    data = stream.read()
             if data != original:
                 raise ValueError("archive bytes differ from build")
-            output = destination / name
-            output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_bytes(data)
-            if name == executable:
-                if package.getinfo(name).external_attr >> 16 != 0o100755:
-                    raise ValueError("missing executable mode")
-                output.chmod(0o755)
+    # Materialize only the verified, trusted manifest. No archive-directed extraction.
+    for name, data in expected.items():
+        output = destination / name
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(data)
+        if name == executable:
+            output.chmod(0o755)
 
 
 def main():
@@ -105,7 +162,7 @@ def main():
         package = Path(work) / candidate_name(binary)
         archive(package, binary.name, payload)
         digest = hashlib.sha256(package.read_bytes()).hexdigest()
-        checksum = package.with_suffix(".zip.sha256")
+        checksum = package.with_name(package.name + ".sha256")
         checksum.write_bytes(f"{digest}  {package.name}\n".encode("ascii"))
         unpack(package, checksum.read_text().split()[0], binary.name, payload, Path(clean))
         for name in FILES:
@@ -115,6 +172,7 @@ def main():
                                cwd=clean, env=dict(PATH=""), capture_output=True,
                                timeout=15, check=True)
         acceptance.main(Path(clean) / binary.name, Path(clean))
+        smoke_install.check(package, checksum, package.name.split('-')[1])
         package.replace(dist / package.name)
         checksum.replace(dist / checksum.name)
         print("Checked unsigned candidate", package.name)

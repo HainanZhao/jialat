@@ -86,15 +86,7 @@ Declaring a permission does not grant it. The host must also list it in `--allow
 
 ## Install
 
-On macOS and Linux:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/HainanZhao/jialat/main/install.sh | sh
-```
-
-> **Coming with the first release.** There is nothing to download yet, so this command stops with "no release found". Until then, [build from source](#build-from-source).
-
-The [script](install.sh) checks the download before installing it. It installs into your home folder without `sudo` and keeps earlier versions, so you can switch back. You get two names for the same program, `jialat` and the shorter `jlt`.
+Until the first release, build JIALAT from source. The planned installers will provide both `jialat` and the shorter `jlt` and keep earlier versions for rollback.
 
 ### Build from source
 

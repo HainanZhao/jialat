@@ -22,6 +22,8 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
             self.send_header("Location", "/tag/v0.4.0")
             self.end_headers()
         else:
+            if self.path.endswith(".tar.gz") and hasattr(self.server, "before_asset"):
+                self.server.before_asset()
             super().do_GET()
 
     def log_message(self, *args):
@@ -127,6 +129,49 @@ class InstallTest(unittest.TestCase):
             self.assertIn(b"Kept your existing", result.stdout)
             self.assertEqual(self.version(), "jialat 0.4.0")
         self.assertEqual(short.read_text(), "mine")
+
+    def test_program_created_during_download_is_preserved(self):
+        self.link.parent.mkdir(parents=True)
+        self.server.before_asset = lambda: self.link.write_text("another install")
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.link.read_text(), "another install")
+
+    def test_foreign_symlinks_are_preserved_even_when_broken(self):
+        self.link.parent.mkdir(parents=True)
+        foreign = self.home / "0.2.0/jialat"
+        foreign.parent.mkdir(parents=True)
+        self.link.symlink_to(foreign)
+        for exists in (False, True):
+            if exists:
+                foreign.write_text("mine")
+            self.assertNotEqual(self.install().returncode, 0)
+            self.assertEqual(self.link.readlink(), foreign)
+        self.link.unlink()
+        short = self.link.with_name("jlt")
+        short.symlink_to(foreign)
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(short.readlink(), foreign)
+
+    def test_foreign_or_modified_version_is_never_activated(self):
+        self.assertEqual(self.install(JIALAT_VERSION="0.3.0").returncode, 0)
+        program = self.home / "0.4.0/jialat"
+        program.parent.mkdir()
+        program.write_text("#!/bin/sh\necho jialat 0.4.0\n")
+        program.chmod(0o755)
+        self.assertNotEqual(self.install().returncode, 0)
+        program.unlink()
+        program.parent.rmdir()
+        self.assertEqual(self.install().returncode, 0)
+        self.assertEqual(self.install(JIALAT_VERSION="0.3.0").returncode, 0)
+        program.write_text("tampered")
+        self.assertNotEqual(self.install().returncode, 0)
+        self.assertEqual(self.version(), "jialat 0.3.0")
+
+    def test_multiline_version_rejected_before_download(self):
+        result = self.install(JIALAT_VERSION="0.3.0\n/../../x")
+        self.assertIn(b"invalid version", result.stderr)
+        self.assertFalse(self.home.exists())
 
     def test_partial_script_does_nothing(self):
         source = SCRIPT.read_bytes()

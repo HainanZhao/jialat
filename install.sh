@@ -25,9 +25,44 @@ need() {
 # Allow plain HTTP only for a mirror that the user names.
 fetch() {
     if [ -n "${JIALAT_BASE_URL:-}" ]; then
-        curl -fsSL "$@"
+        curl -q -fsSL "$@"
     else
-        curl --proto '=https' --tlsv1.2 -fsSL "$@"
+        curl -q --proto '=https' --tlsv1.2 -fsSL "$@"
+    fi
+}
+
+valid_version() {
+    case $1 in *[!0-9A-Za-z.-]*) return 1 ;; esac
+    printf '%s\n' "$1" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?'
+}
+
+verified_install() {
+    [ -d "$1" ] && [ ! -L "$1" ] &&
+        [ -f "$1/jialat" ] && [ -x "$1/jialat" ] && [ ! -L "$1/jialat" ] &&
+        [ -f "$1/.installed" ] && [ ! -L "$1/.installed" ] || return 1
+    digest=$(sha256 "$1/jialat") || return 1
+    [ "${digest%% *}  ${1##*/}" = "$(cat "$1/.installed")" ]
+}
+
+available() {
+    if [ ! -L "$1" ]; then
+        [ ! -e "$1" ]
+        return
+    fi
+    current=$(readlink "$1") || return 1
+    prior=${current#"$home/"}
+    prior=${prior%/jialat}
+    valid_version "$prior" && [ "$current" = "$home/$prior/jialat" ] &&
+        verified_install "$home/$prior"
+}
+
+activate() {
+    # A different installer may have claimed this name during the download.
+    if [ -L "$1" ]; then
+        available "$1" || return 1
+        ln -sfn "$target/jialat" "$1"
+    else
+        [ ! -e "$1" ] && ln -s "$target/jialat" "$1"
     fi
 }
 
@@ -76,16 +111,15 @@ main() {
     fi
     version=${version#v}
     # The version becomes part of a path and a URL.
-    printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' ||
-        fail "no release found, or invalid version '$version'"
+    valid_version "$version" || fail "no release found, or invalid version"
 
     link=$bin/jialat
-    if [ -e "$link" ] && [ ! -L "$link" ]; then
-        fail "$link exists and was not installed by this script. Move it first"
-    fi
+    available "$link" || fail "$link exists and was not installed by this script or has changed"
 
     target=$home/$version
-    if [ ! -x "$target/jialat" ]; then
+    if [ -e "$target" ] || [ -L "$target" ]; then
+        verified_install "$target" || fail "cannot verify existing version at $target"
+    else
         name=jialat-$version-$os-$arch.tar.gz
         mkdir -p "$home"
         # Stage next to the target, so the final move cannot cross disks.
@@ -103,24 +137,29 @@ main() {
             fail "checksum mismatch for $name. Nothing was installed"
         fi
         mkdir "$stage/files"
+        tar -tvzf "$stage/$name" > "$stage/list"
+        if grep -qv '^-' "$stage/list"; then
+            fail "unexpected non-file archive member"
+        fi
         tar -xzf "$stage/$name" -C "$stage/files"
+        [ -f "$stage/files/jialat" ] && [ ! -L "$stage/files/jialat" ] ||
+            fail "missing executable"
         reported=$("$stage/files/jialat" --version) ||
             fail "the downloaded program does not run on this system"
         [ "$reported" = "jialat $version" ] ||
             fail "expected jialat $version, got $reported"
-        [ ! -e "$target" ] || fail "$target exists but is incomplete. Remove it and try again"
+        digest=$(sha256 "$stage/files/jialat")
+        printf '%s  %s\n' "${digest%% *}" "$version" > "$stage/files/.installed"
+        [ ! -e "$target" ] && [ ! -L "$target" ] || fail "$target already exists"
         mv "$stage/files" "$target"
     fi
 
     mkdir -p "$bin"
-    ln -sfn "$target/jialat" "$link"
+    activate "$link" || fail "could not activate $link. Check the existing command"
     printf 'Installed JIALAT %s at %s\n' "$version" "$link"
     # The short name is optional. Never take it from another program.
     short=$bin/jlt
-    current=$(readlink "$short" 2>/dev/null || true)
-    case $current in "$home"/*/jialat) ours=yes ;; *) ours=no ;; esac
-    if [ "$ours" = yes ] || { [ ! -e "$short" ] && [ ! -L "$short" ]; }; then
-        ln -sfn "$target/jialat" "$short"
+    if activate "$short"; then
         printf 'You can also type jlt\n'
     else
         printf 'Kept your existing %s. Use jialat instead\n' "$short"
