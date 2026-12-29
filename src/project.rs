@@ -86,7 +86,7 @@ impl Project {
         // Logs stay inside the runner. Only recognized counts and status
         // cross the adapter boundary. Never infer success from exit code alone.
         let counts = if result.complete {
-            counts(&result.stdout)
+            reports::counts(&result.stdout, &result.stderr)
         } else {
             None
         };
@@ -106,25 +106,4 @@ impl Project {
     }
 }
 
-fn counts(stdout: &[u8]) -> Option<(u32, u32)> {
-    if stdout.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
-        let data = crate::json::parse(stdout).ok()?;
-        return Some((
-            data["passed"].as_u64()?.try_into().ok()?,
-            data["failed"].as_u64()?.try_into().ok()?,
-        ));
-    }
-    let mut passed = None;
-    let mut failed = None;
-    for line in std::str::from_utf8(stdout).ok()?.lines() {
-        for (label, count) in [("# pass ", &mut passed), ("# fail ", &mut failed)] {
-            if let Some(raw) = line.strip_prefix(label) {
-                if count.is_some() {
-                    return None;
-                }
-                *count = Some(raw.parse().ok()?);
-            }
-        }
-    }
-    Some((passed?, failed?))
-}
+mod reports;

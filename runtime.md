@@ -283,7 +283,16 @@ jialat examples/changed.jlt --require-permissions --allow git.changed,project.te
 
 The host chooses a trusted executable, fixed arguments, directory and maximum duration. Adding `--test-files` restricts the runner to existing regular files matching the glob. Each validated file becomes a separate absolute path argument, including names beginning with a dash. Choose a runner that accepts literal paths. Missing files, links, traversal and unsupported patterns fail before launch. An empty array returns `skipped` and starts no process. Omitting the targets under a restricted grant fails. Omit the flag for a fixed suite with `project.test()`.
 
-The result includes a status, nullable pass and fail counts and optional process metadata. Logs stay local. The adapter recognizes JSON with integer `passed` and `failed` counts or TAP summaries with `# pass` and `# fail`. A timeout takes priority. A nonzero exit or positive failure count means `failed`. A zero exit with no evidence of passing tests means `unknown`. A project grant allows code execution with the host’s privileges. Only grant it for trusted code.
+The result includes a status, nullable pass and fail counts and optional process metadata. Logs stay local. The adapter recognizes JSON with integer `passed` and `failed` counts, TAP summaries with `# pass` and `# fail`, Cargo's default Rust test summaries, and Python unittest summaries on stdout or stderr. It adds up complete Rust suites and excludes ignored, skipped and expected-failure cases from the passing count. Ambiguous or incomplete reports leave the counts unknown. A timeout takes priority. A nonzero exit or positive failure count means `failed`. A zero exit with no evidence of passing tests means `unknown`. A project grant allows code execution with the host’s privileges. Only grant it for trusted code.
+
+To run the current repository’s tests from a trusted checkout, choose the
+runner and arguments on the host. These commands return the counts without
+sending the build or test logs to the caller.
+
+```sh
+jialat eval 'project.test()' --project-root . --test-program "$(command -v cargo)" --test-env PATH,HOME --test-args '["test","--locked","--release","-q"]'
+jialat eval 'project.test()' --project-root . --test-program "$(command -v python3)" --test-args '["-B","-m","unittest","discover","-s","tools"]'
+```
 
 ### Run a host-selected program
 
