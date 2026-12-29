@@ -24,6 +24,20 @@ The [Python client](harness/client.py) exposes typed operations and strict decod
 
 **Only run trusted references here.** The Python reference runs in the host process. A fresh directory and cleared environment do not isolate arbitrary submissions. Before agent trials, separate the client from the host in an OS sandbox, enforce budgets over the whole submission, audit attempts and reads as well as final state, and connect transcript capture. Keep the independent five-task evaluation separate.
 
+## Replay the two development builds
+
+Use the harness checkout containing [the input lock](replay-v1.json). Build the release CLI from each revision in a separate directory with `cargo build --release --locked`. Pass the binary from `621b1ca` first and the binary from `8cbaef7` second. Use only the disposable, synthetic inputs with the old build. It predates privacy fixes.
+
+```sh
+python3 -B -m bench.agents.harness.replay /path/to/before/jialat /path/to/after/jialat > replay.json
+```
+
+Install `tiktoken==0.14.0` in the Python environment used for this command. The replay verifies the prompts, two 215-word guides, scripts, host, helpers, oracle and all 30 fixture digests before execution. It records binary hashes and rejects identical executables. Verify the binary revisions separately. A changed input requires a new comparison with its own lock.
+
+A task passes only when both variants match. The same 15 current scripts passed 10 tasks on the earlier build and 14 on the later one. With [older equivalents](harness/legacy.py) for D05, D07 and D10, the earlier build passed 13. We had no older reference for D06 that guaranteed alphabetical ties. D09 remained unsolved in both languages. Its plan IDs depend on the disposable repository path, so the failed preview can vary in token count between runs. The handwritten Python checks passed 14 tasks against both builds.
+
+For the 13 tasks solved in both versions, `o200k_base` counted **762 → 608 source tokens** and **719 → 719 output tokens**. Count each script once and the CLI stdout and stderr from both variants, including required refusals. D07 accounted for 142 of the 154 source tokens saved. These are measurements of the chosen scripts. They exclude agent interactions, help, inspection and retries. The guides were frozen for future trials and were not consumed during replay.
+
 ## Input
 
 Supply one JSON object per first submission. Keep records in the harness, separate from program output. The following pair illustrates the format with synthetic data.

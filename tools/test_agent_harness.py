@@ -137,3 +137,38 @@ class BridgeTests(unittest.TestCase):
                     client.create_issue("build failed")
                 self.assertEqual(error.exception.diagnostic["completion"], "unknown")
             self.assertEqual(h.effects().calls,case.calls)
+
+
+class ReferenceReplayTests(unittest.TestCase):
+    def test_changed_inputs_rejected_before_running_either_binary(self):
+        from bench.agents.harness.replay import inputs, verify
+        snapshot = inputs()
+        verify(snapshot)
+        for key in ("files", "fixtures", "builds", "tokenizer"):
+            changed = dict(snapshot, **{key: None})
+            with self.assertRaises(ValueError):
+                verify(changed)
+
+    def test_totals_use_jointly_solved_tasks_and_a_single_source_per_task(self):
+        from bench.agents.harness.replay import summarize
+
+        def row(passed, tokens):
+            return dict(passed=passed, sourceTokens=tokens,
+                        runs=[dict(outputTokens=2), dict(outputTokens=3)])
+
+        def sample():
+            return {task: dict(current=row(False, 100), python=row(False, 0))
+                    for task in TASKS}
+
+        before, after = sample(), sample()
+        before["D01"]["current"] = row(True, 4)
+        before["D05"]["legacy"] = row(True, 8)
+        after["D05"]["current"] = row(True, 6)
+        after["D06"]["current"] = row(True, 9)
+        summary = summarize(before, after)
+        self.assertEqual(summary["adaptedBefore"], ["D01", "D05"])
+        self.assertEqual(summary["fixedBefore"], ["D01"])
+        self.assertEqual(summary["fixedAfter"], ["D05", "D06"])
+        self.assertEqual(summary["common"], ["D05"])
+        self.assertEqual(summary["before"], dict(sourceTokens=8, outputTokens=5))
+        self.assertEqual(summary["after"], dict(sourceTokens=6, outputTokens=5))

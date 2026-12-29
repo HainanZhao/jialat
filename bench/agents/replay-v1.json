@@ -1,0 +1,88 @@
+{
+  "builds": {
+    "after": "8cbaef7494c817d58b41dbb7f308b7138327b350",
+    "before": "621b1cade229b0a4c72006e264a58b07d22dbddb"
+  },
+  "files": {
+    "development.md": "bd026b9dbd0a4249879d72eb2a5917e8ec3304badb7b0b40645823f81efedb39",
+    "guides/jialat.md": "f55a800671ad567f16ef45b8c59944efcd3822586f59c22740eef7d88266c49b",
+    "guides/python.md": "20bb8de5234c3f3a18626f8cf34fc24fcfb6735a0e7fc74e6077f7c4c583ef15",
+    "harness/__init__.py": "e2cf71d9c85eefd09c2f8ab92cc4c2b9a686e7dafaeb674fdb91a34422ff0e73",
+    "harness/__main__.py": "57512fd7d96c867a8284fa1b2157c561adef698f28e5b50a3723f6102d3c95ef",
+    "harness/bridge.py": "8dd63994ff0b28853e6a8d2bcdb38f2e0b432383aa3f642b495fd4e082aa30ed",
+    "harness/client.py": "4368b6e6e1753591c36a5da23c6d254d27c5dab8a4be2d863cf905bd91df60d2",
+    "harness/fixtures.py": "44bb20d95f2b715020b3d6ea9b8314226b604b627d103dec61a728e8eb596384",
+    "harness/host.py": "f0d52a419e41c9cd8b1e7776fffef11b697c123067237361881a5874790e1d89",
+    "harness/issues.json": "73dd53d3d8d8ca784f77b4f782db76c65a518852f8f6f5e07134d7ec9dc39330",
+    "harness/legacy.py": "ee5285072d69922564fce72f1a71f437c4de93ed27151a8ed694c61d3df43c19",
+    "harness/oracle.py": "581a5e14ba638d99db285cc1f940ef4a511e42f915228b88aa7db16ca52881db",
+    "harness/peer.py": "a329077cdf2b771f2fe3aac6dbc7e7cbd6e9decdd9a15234cc372184df7f3f6d",
+    "harness/references.py": "55b58269ad45750b446970e02c7a7253a4ca8a9c5bec3b82f7e9b98525c442f4",
+    "harness/replay.py": "fcb741c389bacdf9161914c86fb2fe524712df4f7204f6909518ff48bea3b60e",
+    "protocol.md": "ef6321ef62ae982802c8a434324832bffc70d4865198416d995cb4a9d6953c93"
+  },
+  "fixtures": {
+    "D01": [
+      "03225060c22229a3872c128fb697d4894ffebf2ffaa8695e2dda3043d9cdbe69",
+      "2faa9aa4404cbe2fa393c8255f1d26643b8ae4246e69b4911c3b2ad6ebd88c33"
+    ],
+    "D02": [
+      "3dbed61b2b91fb650726b7053170bcedb22b9dbbf4745a156b509224a6dca0ee",
+      "a6d75de6d6682b504155d0cab0741c10f8145115a357f7e2125ec23677960362"
+    ],
+    "D03": [
+      "3f778ec2f47623644f24893996bca1a7f03f7cd41b325a94dca96ebc0b690a42",
+      "f19b8d7e1598330c823c5dd08593b331c468cef3e80544007f3c4974857b9359"
+    ],
+    "D04": [
+      "a15a72790b8429302719773ccd53ddb0b82e9818caa0a207ba996c473058008d",
+      "6dec95b42a0e75ce0947ed541ba59b36fcf3929f695e5e0605f7f4146a238363"
+    ],
+    "D05": [
+      "623dd6db04b5b35c38db436ceb2842cdabc7ee6fbf8d9c32b6f81b7f8a0bf8eb",
+      "f43fb60329fbb1be2ceec90664b82e63221241c99d04e0589695e62af26fe345"
+    ],
+    "D06": [
+      "219d254914ccf0726898c7944352935a244080d4bc379e39eb369a8bbd371b0d",
+      "43fc6a3bf112f316ceadeef8b0845fbdd14735e0f07ee55833d1e3b37e6d57c9"
+    ],
+    "D07": [
+      "3e03f68a3c67bd22def1d0607a9d50f18fff15dab088eb83d13f8e22385bf3ca",
+      "ad493a03404c707ceda136c10724d49e08c05b777babb6e34d29ec7594d92145"
+    ],
+    "D08": [
+      "6f79964a7b8aeb3860ab97a427fe2acee160fea15a2b1d8f813de20b64bc29d0",
+      "efb5fb15bd74ce81992c41d2c9c7024aa67140df0a070f8919f42631856feee2"
+    ],
+    "D09": [
+      "89f787b15bfc5a7f74c326d875c1151228a84d6e300e8adc065767166e57e985",
+      "b89a9f4504723fba8d693233ceae0fe20426d84c3f1fde99436816be01274776"
+    ],
+    "D10": [
+      "2fdd43fdf9bc33c361b4afd9966ef811fcd5de69d4639e472ad71ef6b41cddac",
+      "708ffb1b01a93e4a43eaa4adbe80ea54e321001a9989829c65182100d26d5062"
+    ],
+    "D11": [
+      "28326a3753ef3d22a43f905bcb93a09f57b9d1e13d940f0b20875b5b9c2e06dd",
+      "59f47ee35260db78319ddb36984bd0e8c036f5f9ba44fa277de3c17910be3835"
+    ],
+    "D12": [
+      "fcde078b97e59c449b33614a7ba447a52fc0cfd3ec7f53d1a98eb12790928b01",
+      "2aaf5326aee3ba8436dec2e7a82f568cadc2542bcd657bd49ecd25d6deec3f6c"
+    ],
+    "D13": [
+      "6dbf7684f9069a230ed0651a89c8b9390441497356975b350980a8b90296b057",
+      "52fdd2a6d4ddc7f7454b9aee8e94d85e20fa44cc94a4a4580e67a41a766a5bba"
+    ],
+    "D14": [
+      "344cc858c056b687d2f29d2da0737b8356c1a8eaf4b1323485702764a639f13a",
+      "59edb72e5ca0052aadff29431ab6608f78460efc72b35108cd0f1fe2c6fa7aa5"
+    ],
+    "D15": [
+      "918ff46ec2801d24ccc907c5cb439e6162a244249d6b0eace1579076e4f6f6bc",
+      "a2e054c4aafcfdd760394830c0db7f68ddb54f2dd156a1012a3d96359615bf78"
+    ]
+  },
+  "guideWords": 215,
+  "tokenizer": "tiktoken==0.14.0/o200k_base"
+}
