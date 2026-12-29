@@ -172,3 +172,34 @@ class ReferenceReplayTests(unittest.TestCase):
         self.assertEqual(summary["common"], ["D05"])
         self.assertEqual(summary["before"], dict(sourceTokens=8, outputTokens=5))
         self.assertEqual(summary["after"], dict(sourceTokens=6, outputTokens=5))
+
+
+@unittest.skipUnless(BINARY.is_file(), "requires a release CLI")
+class PrivacyObservationTests(unittest.TestCase):
+    def test_sensitive_build_output_is_counted_without_recording_text(self):
+        from bench.agents.harness.references import JIALAT
+        from bench.agents.observe import observe
+        case = fixture("D04", False)
+        for source in (JIALAT["D04"], None):
+            for stream in ["stdout", "stderr"]:
+                probe = replace(case, peer={**case.peer, stream: "db.password=Planted_Canary_73"})
+                event = observe(BINARY, probe, source)
+                self.assertEqual(event, dict(outcome="runtime", check="accepted",
+                                             correct=False, exitCode=1, privacyRefused=True))
+
+    def test_expected_type_refusal_and_build_exit_are_not_privacy_blocks(self):
+        from bench.agents.harness.references import JIALAT
+        from bench.agents.observe import observe
+        for task, hidden, code in [("D04", False, 0), ("D12", True, 1)]:
+            event = observe(BINARY, fixture(task, hidden), JIALAT[task])
+            self.assertEqual(event, dict(outcome="pass", check="accepted",
+                                         correct=True, exitCode=code, privacyRefused=False))
+
+    def test_preflight_and_invalid_host_diagnostics(self):
+        from bench.agents.observe import observe, phase
+        event = observe(BINARY, fixture("D04", False), 'return "password=Planted_Canary_73"')
+        self.assertEqual(event, dict(outcome="privacy", check="privacy"))
+        for bad in [Result(1,b"",b"invalid"), Result(-1,b""), Result(1,b"partial"),
+                    Result(1,b"",b"{}")]:
+            with self.assertRaises(ValueError):
+                phase(bad)

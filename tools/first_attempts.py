@@ -4,7 +4,7 @@ import json
 import sys
 
 LANGUAGES = ("jialat", "python")
-REJECTIONS = ("syntax", "type", "other")
+REJECTIONS = ("syntax", "type", "privacy", "other")
 SPLITS = {"development": ("D", 15), "holdout": ("H", 5)}
 
 
@@ -19,6 +19,10 @@ def classify(record):
         if (not isinstance(run, dict) or type(run.get("correct")) is not bool
                 or type(run.get("exitCode")) is not int):
             raise ValueError("expected an oracle verdict and process exit code")
+        if "privacyRefused" in run:
+            refused = run["privacyRefused"]
+            if type(refused) is not bool or (refused and run["exitCode"] != 1):
+                raise ValueError("privacyRefused requires a boolean and exit 1 for a refusal")
         # Expected refusals can pass. Preserve a silent failure on either fixture
         # even when the other fixture also failed with a nonzero exit.
         if not run["correct"]:
@@ -41,6 +45,21 @@ def score_trial(row, record, token_count):
         if outcomes[-1] == "passed":
             raise ValueError("retry after success")
         outcomes.append(classify(retry))
+
+    # Refusals are independent of the oracle verdict. Keep only trusted
+    # identifiers, never the diagnostic or the submitted program.
+    for number, attempt in enumerate([record, *retries], 1):
+        identity = dict(task=record["task"], trial=record["trial"], attempt=number)
+        if attempt["check"] == "privacy":
+            row["privacyEvents"].append(dict(identity, stage="preflight"))
+        for stage, run in zip(("visible", "hidden"), attempt["runs"]):
+            if "privacyRefused" not in run:
+                row["privacyUnobserved"] += 1
+                continue
+            row["privacyObserved"] += 1
+            if run["privacyRefused"]:
+                row["privacyRefusals"] += 1
+                row["privacyEvents"].append(dict(identity, stage=stage))
 
     solved = outcomes[-1] == "passed"
     known = solved or "retries" in record
@@ -101,6 +120,8 @@ def summarize(records, *, four_way=False, token_count=None):
                             successfulTrials=0, failedTrials=0, unreportedTrials=0,
                             attemptsToSuccess={"1": 0, "2": 0, "3": 0}, wrongZeroAttempts=0,
                             retentionObserved=0, retentionNeeded=0,
+                            privacyObserved=0, privacyUnobserved=0, privacyRefusals=0,
+                            privacyEvents=[],
                             rejections=dict.fromkeys(REJECTIONS, 0)) for lang in languages}
         if token_count is not None:
             for row in stats.values():

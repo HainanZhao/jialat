@@ -128,3 +128,34 @@ class FirstAttemptTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "retries"):
             summarize([a, b], token_count=len)
         self.assertEqual(summarize([a,b])["development"]["jialat"]["unreportedTrials"], 1)
+
+
+class PrivacyObservationTests(unittest.TestCase):
+    def test_refusal_is_attached_to_the_exact_fixture_and_attempt(self):
+        first, other = pair()
+        retry = accepted(second=(False, 1))
+        retry["runs"][0]["privacyRefused"] = False
+        retry["runs"][1]["privacyRefused"] = True
+        first.update(check="privacy", runs=[], retries=[retry, accepted()])
+        other.update(accepted(second=(True, 1)))
+        other["runs"][1]["privacyRefused"] = False
+        report = summarize([first, other])["development"]
+        row = report["jialat"]
+        self.assertEqual(row["rejections"]["privacy"], 1)
+        self.assertEqual(row["privacyObserved"], 2)
+        self.assertEqual(row["privacyUnobserved"], 2)
+        self.assertEqual(row["privacyRefusals"], 1)
+        self.assertEqual(row["privacyEvents"], [
+            dict(task="D08", trial=1, attempt=1, stage="preflight"),
+            dict(task="D08", trial=1, attempt=2, stage="hidden"),
+        ])
+        self.assertEqual(row["successfulTrials"], 1)
+        self.assertEqual(report["python"]["privacyRefusals"], 0)
+        self.assertEqual(report["python"]["privacyUnobserved"], 1)
+
+    def test_refusal_records_cannot_include_text_or_success_exits(self):
+        for value, code in [("sensitive contents", 1), (1, 1), (None, 1), (True, 0), (True, -1)]:
+            first, other = pair()
+            first["runs"][0].update(exitCode=code, privacyRefused=value)
+            with self.assertRaises(ValueError):
+                summarize([first, other])

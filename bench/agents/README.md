@@ -53,7 +53,7 @@ Pair trials 1–3 for each of D01–D15 and H01–H05. Exclude infrastructure fa
 
 | Outcome | Evidence |
 | --- | --- |
-| `beforeRun` | Preflight rejected the script. Record `syntax`, `type` or `other` (including authorization) with no runs. |
+| `beforeRun` | Preflight rejected the script. Record `syntax`, `type`, `privacy` or `other` (including authorization) with no runs. |
 | `runtime` | A fixture failed after launch with a nonzero status, including a harness-terminated timeout recorded as −1. |
 | `wrongZero` | A fixture failed the oracle despite a process exit of zero. This takes precedence over a runtime failure on the other fixture. |
 | `passed` | Both fixtures satisfied their oracles. A required refusal can pass with a nonzero exit. |
@@ -69,6 +69,20 @@ After an unsuccessful first submission, supply `retries` in execution order. Eac
 In token mode, `successfulTokens` includes the full cost of getting to success, even after failed attempts. `failedTokens` covers all messages from unsolved trials. Their sum is `tokens`. The first record carries the whole transcript. Do not repeat messages in retry entries.
 
 Before enabling retained output, record `retentionNeeded` on each trial. Set it to true if the task needed an omitted part of a previous result that could have been read safely. Verify the need against the oracle and process log. Report `retentionNeeded` over `retentionObserved`. An absent observation supplies neither a positive nor a negative result.
+
+## Privacy refusals
+
+Record `privacyRefused` on each fixture run, including retries. Set it to true only when the trusted host reports a privacy refusal with exit code 1. A type error, a failed child process, an excluded file or a successful response with withheld evidence is a different outcome. For a refusal during inspection, use `check: "privacy"` and an empty `runs` array.
+
+The scorer reports `privacyRefusals` out of `privacyObserved` completed runs. Older runs missing the flag contribute to `privacyUnobserved`. The `privacyEvents` list gives only the task, trial, attempt and stage (preflight, visible or hidden). Preflight events are separate from the run denominator. Keep the oracle verdict independent. Never include matched values or raw diagnostics in event metadata.
+
+To collect the same metadata for the [reference replay](#replay-the-two-development-builds), use the original binaries and saved replay file.
+
+```sh
+python3 -B -m bench.agents.observe replay.json /path/to/before/jialat /path/to/after/jialat > privacy.json
+```
+
+This executes fresh copies of the synthetic fixtures, including older script alternatives. It checks the frozen inputs and binary hashes and refuses to report if an outcome changes. Each row represents one reference and fixture. These observations do not establish how often agents encounter privacy refusals in practice.
 
 ## Four-way comparison and whole-task tokens
 
