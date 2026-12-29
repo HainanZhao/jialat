@@ -213,3 +213,112 @@ fn interpolated_reductions_keep_their_own_numeric_types() {
         assert_eq!(run(&["eval", expression]), answer);
     }
 }
+
+#[test]
+fn loops_accept_any_array_expression_and_evaluate_it_once() {
+    for (source, expected) in [
+        ("for s in \"a,b\".split(\",\") { acc = acc + s }", "ab"),
+        ("for n in [1, 2].map(x => x * 2) { acc = acc + \"{n}\" }", "24"),
+        ("for a in [\"x\", \"y\"] {\nfor b in [\"1\", \"2\"] {\nif b == \"2\" { continue }\nacc = acc + a + b }\n}", "x1y1"),
+        // Changing an input inside the body does not change the iteration.
+        ("let xs = [1, 2]\nfor x in xs.take(2) {\nxs = [9]\nacc = acc + \"{x}\" }", "12"),
+    ] {
+        let src = format!("let acc = \"\"\n{source}\nreturn acc");
+        assert_eq!(invoke(&["run", "-"], &src, true), expected, "{source}");
+    }
+    for (source, message) in [
+        (
+            "for x in 3 { break }",
+            "expected a materialized array, got int",
+        ),
+        ("for x in xs { break }", "unknown binding 'xs'"),
+    ] {
+        let err = invoke(&["inspect", "-"], &format!("{source}\nreturn 1"), false);
+        assert!(err["error"].as_str().unwrap().contains(message), "{err}");
+    }
+    let ws = Workspace::new();
+    ws.write("a.txt", "x\ny");
+    // A fallible source still needs `try` in a named task.
+    let task = r#"task t() needs repo: ReadDir {
+        let n = 0
+        for l in try repo.read("a.txt").text.lines() { n += 1 }
+        return n
+    }"#;
+    assert_eq!(invoke(&["run", "-", "--root", ws.path()], task, true), 2);
+    let err = invoke(&["inspect", "-"], &task.replace("try ", ""), false);
+    assert_eq!(err["phase"], "check");
+}
+
+#[test]
+fn optional_arguments_can_be_positional() {
+    let ws = Workspace::new();
+    ws.write("a.ts", "TODO TODO");
+    ws.write("a.js", "TODO");
+    for call in [
+        r#"repo.search("TODO", "*.ts").count()"#,
+        r#"repo.search("TODO", inFiles: "*.ts").count()"#,
+        r#"repo.search("TODO", "*.ts", regex: true).count()"#,
+    ] {
+        assert_eq!(run(&["eval", call, "--root", ws.path()]), 2, "{call}");
+    }
+    for (call, phase) in [
+        (r#"repo.search("TODO", 1)"#, "check"),
+        (r#"repo.search("TODO", inFiles: "*.ts", true)"#, "parse"),
+        (r#"repo.search("TODO", "*.ts", false, 1)"#, "check"),
+    ] {
+        let err = invoke(&["eval", call, "--root", ws.path()], "", false);
+        assert_eq!(err["phase"], phase, "{call}");
+    }
+}
+
+#[test]
+fn discovery_describes_every_record_a_signature_uses() {
+    let run_type = run(&["tools", "tool.run"])["types"]["Run"].clone();
+    for field in [
+        "complete: bool",
+        "exitCode: int",
+        "stderr: string",
+        "timedOut: bool",
+    ] {
+        assert!(run_type.as_str().unwrap().contains(field), "{run_type}");
+    }
+    let log = run(&["tools", "repo.log"]);
+    assert_eq!(log["types"].as_object().unwrap().len(), 2);
+    assert_eq!(log["types"]["LogLine"], "{ line: int, text: string }");
+    let tests = run(&["tools", "project.test"]);
+    assert!(tests["types"]["Outcome"]
+        .as_str()
+        .unwrap()
+        .contains("\"passed\""));
+    let issues = run(&["tools", "--module", "modules/issues.json"]);
+    assert!(issues["types"]["Issue"]
+        .as_str()
+        .unwrap()
+        .contains("title: string"));
+    assert!(run(&["tools", "text"]).get("types").is_none());
+    let two = run(&["tools", "tool.run,repo.log"]);
+    assert!(two["tool"]["run"].is_string() && two["types"]["LogPage"].is_string());
+    let err = invoke(&["tools", "repo.log,repo.erase"], "", false);
+    assert!(err["error"].as_str().unwrap().contains("'repo.erase'"));
+    // No signature or field may mention a record that is left undescribed.
+    for handle in [
+        "repo", "out", "git", "tool", "project", "os", "remote", "cron", "json",
+    ] {
+        let listed = run(&["tools", handle]);
+        let mut text = String::new();
+        for group in listed.as_object().unwrap().values() {
+            for line in group.as_object().unwrap().values() {
+                // Quoted text is a permitted value, not a type name.
+                text.extend(line.as_str().unwrap().split('"').step_by(2));
+                text.push(' ');
+            }
+        }
+        for word in text.split(|c: char| !c.is_ascii_alphanumeric()) {
+            if word.starts_with(|c: char| c.is_ascii_uppercase())
+                && !matches!(word, "T" | "Json" | "Hit" | "Map")
+            {
+                assert!(listed["types"][word].is_string(), "{handle}: {word}");
+            }
+        }
+    }
+}

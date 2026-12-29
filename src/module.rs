@@ -252,13 +252,12 @@ impl Module {
     }
     pub fn discover(&self, filter: Option<&str>) -> Result<Value> {
         let mut methods = json!({});
+        let mut used = vec![];
         for (name, method) in &self.methods {
             let key = format!("{}.{name}", self.alias);
             if filter.is_some_and(|q| {
-                q != self.name
-                    && q != self.alias
-                    && q != key
-                    && q != format!("{}.{name}", self.name)
+                let full = format!("{}.{name}", self.name);
+                !crate::catalog::matches(q, &[&self.name, &self.alias, &key, &full])
             }) {
                 continue;
             }
@@ -269,8 +268,12 @@ impl Module {
                 .collect::<Vec<_>>()
                 .join(", ");
             methods[&key] = json!(format!("({params}) -> {}", method.result.name()));
+            used.extend(method.params.iter().map(|(_, t)| t).chain([&method.result]));
         }
         ensure!(methods != json!({}), "unknown module query");
-        Ok(json!({"module":self.info(),"methods":methods}))
+        let mut records = Records::default();
+        self.install(&mut records)?;
+        let types = crate::catalog::types(&records, used);
+        Ok(json!({"module":self.info(),"methods":methods,"types":types}))
     }
 }

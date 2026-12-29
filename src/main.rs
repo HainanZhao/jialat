@@ -31,7 +31,7 @@ use std::{
 };
 
 const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
-  jialat tools [HANDLE[.METHOD]]
+  jialat tools [HANDLE[.METHOD],...]   names also list record fields
   jialat info
   jialat schema FILE [--require-permissions] [--allow LIST]
   jialat wait PATH --root DIR [--contains TEXT | --min-bytes N] [--wait-ms N] [--allow LIST]

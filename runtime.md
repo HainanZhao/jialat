@@ -85,7 +85,7 @@ This limits the response size and type. Repeated yes-or-no questions can still r
 | Context | Supported |
 | --- | --- |
 | Files | A top-level script or one task with helper functions, or a single standalone function. Line comments use `//`. One statement per line and a final return |
-| Task body | Scalar argument defaults, `needs` with one handle per kind, `let`, typed reassignment, `if` and `else`, `while`, `for x in binding`, `break`, `continue`, `try` and early returns in blocks before a final return |
+| Task body | Scalar argument defaults, `needs` with one handle per kind, `let`, typed reassignment, `if` and `else`, `while`, `for x in EXPR`, `break`, `continue`, `try` and early returns in blocks before a final return |
 | Task values | Strings, checked signed 64-bit integers, float64, booleans with short-circuit `and` and `or`, named records with scalar defaults, tagged variants, nullable values, nested arrays, typed maps, checked indexing, comprehensions, array callbacks and field access |
 | Toolkit | Workspace discovery, search, excerpts, JSON, text, new files, Git inspection and draft commits, process results, local and remote telemetry and cron |
 | Numeric body | Float64 scalars and arrays, numeric locals, arithmetic, comparisons, assignments, `if` and `else`, non-nested `for x in array`, final float64 return |
@@ -183,7 +183,7 @@ The [CI example](https://github.com/HainanZhao/jialat/blob/main/bench/tasks/work
 
 ## Agent toolkit
 
-Use `jialat tools` for all runtime signatures. Filter with `jialat tools git`, `jialat tools repo.lines` or a handle type such as `ReadDir`. Scripts and eval use the aliases in the first column. Named tasks declare handles explicitly with `needs`. Optional arguments after the first argument use labels in signature order. No access is granted by discovery.
+Use `jialat tools` for all runtime signatures. Pass names as in `--allow`, such as `jialat tools git,repo.lines`, or a handle type such as `ReadDir`. Scripts and eval use the aliases in the first column. Named tasks declare handles explicitly with `needs`. With names, the `types` entry lists the fields of every record those signatures use. Pass optional arguments by position or by label, in signature order. Once one argument has a label, every later one needs it. No access is granted by discovery.
 
 | Alias | Type | Available operations | Host flags |
 | --- | --- | --- | --- |

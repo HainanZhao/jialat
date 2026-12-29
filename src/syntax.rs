@@ -661,7 +661,19 @@ impl<'a> Parser<'a> {
             } else if self.eat("for") {
                 let it = self.ident()?;
                 self.want("in")?;
-                Statement::Loop(it, self.ident()?, self.block()?)
+                if self
+                    .peek()
+                    .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && self.tokens.get(self.i + 1).is_some_and(|t| t.text == "{")
+                {
+                    Statement::Loop(it, self.ident()?, self.block()?)
+                } else {
+                    // Evaluate the source once, into a name no script can use.
+                    let source = format!("$for{}", self.i);
+                    let value = self.expr(0)?;
+                    out.push((line, Statement::Let(source.clone(), None, value)));
+                    Statement::Loop(it, source, self.block()?)
+                }
             } else if self.eat("if") {
                 let condition = self.expr(0)?;
                 let yes = self.block()?;
@@ -768,9 +780,11 @@ impl<'a> Parser<'a> {
         let params = crate::catalog::find(owner, method)
             .map(|m| m.args.as_slice())
             .unwrap_or_default();
+        let mut labelled = false;
         while !self.eat(")") {
             let named = self.tokens.get(self.i + 1).is_some_and(|t| t.text == ":");
             if named {
+                labelled = true;
                 let key = self.ident()?;
                 self.want(":")?;
                 while let Some((label, _, default)) = params.get(args.len()) {
@@ -783,8 +797,8 @@ impl<'a> Parser<'a> {
                     args.len() < params.len(),
                     "unknown or out-of-order argument {key}"
                 );
-            } else if !args.is_empty() && params.get(args.len()).is_some_and(|p| p.2.is_some()) {
-                anyhow::bail!("expected named argument {}", params[args.len()].0)
+            } else if labelled {
+                anyhow::bail!("positional argument after a named argument")
             }
             args.push(self.expr(0)?);
             if !self.eat(",") {
