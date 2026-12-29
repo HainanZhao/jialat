@@ -151,7 +151,7 @@ impl Scan<'_> {
                 let mut builder = GitignoreBuilder::new(Path::new(prefix));
                 let text = String::from_utf8(load(dir, rules, 1024 * 1024)?)
                     .with_context(|| format!("{prefix}{rules}"))?;
-                privacy::text(&text)?;
+                privacy::external(&text)?;
                 for line in text.lines() {
                     builder.add_line(None, line)?;
                 }
@@ -428,7 +428,7 @@ pub fn wait(
             Wait::Text(marker) => {
                 let data = load(&dir, file, 4 * 1024 * 1024)?;
                 let text = std::str::from_utf8(&data)?;
-                privacy::text(text)?;
+                privacy::file(path, text)?;
                 Ok(text.contains(marker))
             }
         }

@@ -121,6 +121,7 @@ impl Git {
             trees.push(tree);
         }
         let mut text = self.invoke(&["cat-file", "blob", &object], None, true)?;
+        privacy::file(path, &text)?;
         let at = position(&text, old, replacement)?;
         let prefix = &text[..at];
         let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
@@ -131,7 +132,7 @@ impl Git {
         crate::json::bounded(&plan, 4096)?;
         text.replace_range(at..at + old.len(), replacement);
         ensure!(text.len() <= 4 * 1024 * 1024, "edited file exceeds 4 MiB");
-        privacy::text(&text)?;
+        privacy::file(path, &text)?;
         if !publish {
             return Ok(plan);
         }

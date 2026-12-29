@@ -634,7 +634,7 @@ impl<'a> Host<'a> {
             ("SSH", _) => {
                 let ty = &crate::catalog::find("SSH", op).unwrap().result;
                 let reply = adapters::remote(&g.ssh, g.ssh_config.as_deref(), &g.alias, op)?;
-                privacy::value(&reply)?;
+                privacy::external_value(&reply)?;
                 return typed(self.program, ty, reply, "SSH response");
             }
             ("Cron", _) => {
@@ -650,8 +650,10 @@ impl<'a> Host<'a> {
             }
             _ => unreachable!(),
         };
-        if !matches!(self.entry.needs[name].as_str(), "ReadDir" | "WriteDir") {
-            privacy::value(&result)?;
+        match self.entry.needs[name].as_str() {
+            "ReadDir" | "WriteDir" => (), // screened by path
+            "Tool" => privacy::external_value(&result)?,
+            _ => privacy::value(&result)?,
         }
         Ok(result.into())
     }
@@ -767,7 +769,7 @@ impl<'a> Host<'a> {
                             e
                         }
                     })?;
-                privacy::value(&result)?;
+                privacy::external_value(&result)?;
                 check::validate(
                     &self.program.records,
                     &spec.result,
