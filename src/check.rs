@@ -488,7 +488,7 @@ fn fits(records: &Records, expr: &Expr, actual: &Ty, target: &Ty) -> Result<()> 
             "expected {0}, got string. Declare it as let {name}: {0} = ...",
             target.name()
         ),
-        _ => bail!("expected {}, got {}", target.name(), actual.name()),
+        _ => Err(crate::diagnostic::mismatch(target, actual)),
     }
 }
 
@@ -633,12 +633,9 @@ impl<'a> Checker<'a, '_> {
             "expected string, got {}. Convert it with \"{{value}}\"",
             actual.name()
         );
-        ensure!(
-            accepts(ty, &actual),
-            "expected {}, got {}",
-            ty.name(),
-            actual.name()
-        );
+        if !accepts(ty, &actual) {
+            return Err(crate::diagnostic::mismatch(ty, &actual));
+        }
         Ok(())
     }
     fn method(&mut self, name: &str, op: &str, args: &[Expr]) -> Result<Ty> {
@@ -789,6 +786,11 @@ impl<'a> Checker<'a, '_> {
         Ok(summary.result)
     }
     fn expr(&mut self, e: &Expr, propagate: bool) -> Result<Ty> {
+        let ty = self.infer(e, propagate)?;
+        ty.check_size()?;
+        Ok(ty)
+    }
+    fn infer(&mut self, e: &Expr, propagate: bool) -> Result<Ty> {
         use Expr::*;
         let fallible = matches!(e, Decode(..) | ModuleCall(..))
             || matches!(e,Method(n,..) if n!="text")
@@ -809,7 +811,7 @@ impl<'a> Checker<'a, '_> {
                 let ty = self
                     .names
                     .get(n.as_str())
-                    .with_context(|| format!("unknown binding '{n}'"))?;
+                    .ok_or_else(|| crate::diagnostic::unknown(n.as_str(), self.names.keys()))?;
                 n.resolve(self.slots[n.as_str()]);
                 ty.clone()
             }
@@ -1186,7 +1188,7 @@ impl<'a> Checker<'a, '_> {
         }
         for (line, s) in stmts {
             self.statement(*line, s, in_loop)
-                .with_context(|| format!("line {line}"))?;
+                .map_err(|e| crate::diagnostic::at(e, *line))?;
         }
         self.mutable = saved.1;
         Ok(std::mem::replace(&mut self.names, saved.0))
@@ -1380,22 +1382,17 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
     }
     for (line, s) in &item.body {
         c.statement(*line, s, false)
-            .with_context(|| format!("line {line}"))?;
+            .map_err(|e| crate::diagnostic::at(e, *line))?;
     }
     let ty = if let Some(ty) = &item.returns {
-        c.expect(&item.result, ty).with_context(|| {
-            format!(
-                "line {}: {} must return {}",
-                item.line,
-                item.name,
-                ty.name()
-            )
-        })?;
+        c.expect(&item.result, ty)
+            .with_context(|| format!("{} must return {}", item.name, ty.name()))
+            .map_err(|e| crate::diagnostic::at(e, item.line))?;
         ty.clone()
     } else {
         let actual = c
             .expr(&item.result, false)
-            .with_context(|| format!("line {}", item.line))?;
+            .map_err(|e| crate::diagnostic::at(e, item.line))?;
         let mut all = actual.clone();
         for (_, ty) in &c.early {
             all = join(&program.records, &all, ty).with_context(|| {

@@ -356,7 +356,12 @@ pub fn discover(filter: Option<&str>) -> Result<Value> {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        out[alias][name] = json!(format!("({args}) -> {}", m.result.name()));
+        let status = if matches!(owner, "SSH" | "Cron") || name == "cpuTemperature" {
+            " [experimental]"
+        } else {
+            ""
+        };
+        out[alias][name] = json!(format!("({args}) -> {}{status}", m.result.name()));
         used.extend(m.args.iter().map(|(_, ty, _)| ty).chain([&m.result]));
     }
     for (alias, owner, name, sig) in [

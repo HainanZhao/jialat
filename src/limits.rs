@@ -41,7 +41,24 @@ fn peak_bytes() -> Option<u64> {
     u64::try_from(peak).ok()?.checked_mul(unit)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(windows)]
+fn peak_bytes() -> Option<u64> {
+    use windows_sys::Win32::System::{
+        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
+        Threading::GetCurrentProcess,
+    };
+    let size = u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS>()).ok()?;
+    let mut usage = PROCESS_MEMORY_COUNTERS {
+        cb: size,
+        ..Default::default()
+    };
+    // SAFETY: the pseudo-handle names this process and requires no close.
+    // The output buffer is valid for the size supplied to the OS.
+    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut usage, size) };
+    (ok != 0).then_some(usage.PeakWorkingSetSize as u64)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn peak_bytes() -> Option<u64> {
     None
 }

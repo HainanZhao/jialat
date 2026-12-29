@@ -2899,7 +2899,7 @@ fn memory_budget_rejects_invalid_thresholds() {
 }
 
 #[test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn memory_budget_stops_nested_allocations_before_later_effects() {
     let out = Workspace::new();
     let src = format!(
@@ -2936,7 +2936,7 @@ return pages.count()"#,
 }
 
 #[test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 fn memory_budget_preserves_restricted_errors() {
     for cmd in ["ask", "wait"] {
         assert_eq!(
@@ -2948,12 +2948,101 @@ fn memory_budget_preserves_restricted_errors() {
 }
 
 #[test]
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn unsupported_memory_monitoring_fails_closed() {
     assert_eq!(
         invoke(&["eval", "1", "--max-memory-mib", "64"], "", false),
         json!({"phase":"limit","error":"peak memory unavailable"})
     );
+}
+
+#[test]
+fn experimental_methods_are_visible_in_discovery() {
+    let tools = run(&["tools"]);
+    for owner in ["cron", "remote"] {
+        for entry in tools[owner].as_object().unwrap().values() {
+            assert!(entry.as_str().unwrap().contains("experimental"));
+        }
+    }
+    assert!(tools["os"]["cpuTemperature"]
+        .as_str()
+        .unwrap()
+        .contains("experimental"));
+    assert!(!tools["os"]["disk"]
+        .as_str()
+        .unwrap()
+        .contains("experimental"));
+}
+
+#[test]
+fn agent_diagnostics_explain_type_errors_before_effects() {
+    let ws = Workspace::new();
+    let src = r#"out.create("later", "must not run")
+let value = [1].get(5)
+if true {
+    let n: int = value
+}
+return true"#;
+    for args in [
+        vec!["inspect", "-"],
+        vec!["run", "-", "--write-root", ws.path(), "--allow-create"],
+    ] {
+        let error = invoke(&args, src, false);
+        assert_eq!(error["phase"], "check");
+        assert_eq!(error["code"], "TYPE_MISMATCH");
+        assert_eq!(error["line"], 4);
+        assert_eq!(error["expected"], "int");
+        assert_eq!(error["actual"], "int?");
+        assert!(error["suggestion"].as_str().unwrap().contains("??"));
+    }
+    assert!(!ws.0.join("later").exists());
+    let err = invoke(&["inspect", "-"], "let amount = 1\nreturn amuont", false);
+    assert_eq!(err["code"], "UNKNOWN_BINDING");
+    assert_eq!(err["line"], 2);
+    assert!(err["suggestion"].as_str().unwrap().contains("amount"));
+    let err = invoke(&["inspect", "-"], "let x = 1\nreturn (", false);
+    assert_eq!(err["code"], "SYNTAX_ERROR");
+    assert_eq!(err["line"], 2);
+    let err = invoke(
+        &["ask", "-", "--allow", "none"],
+        "let a: int = true\nreturn false",
+        false,
+    );
+    assert_eq!(err, json!({"phase":"ask","error":"no answer"}));
+}
+
+#[test]
+fn agent_diagnostics_bound_expanded_types_before_effects() {
+    use std::fmt::Write as _;
+    let ws = Workspace::new();
+    for (levels, wide) in [(70, false), (13, true)] {
+        let mut src = String::from("out.create(\"later\", \"untouched\")\nlet v0 = 0\n");
+        for i in 0..levels {
+            let rhs = if wide {
+                format!("{{left:v{i},right:v{i}}}")
+            } else {
+                format!("[v{i}]")
+            };
+            writeln!(src, "let v{} = {rhs}", i + 1).unwrap();
+        }
+        src.push_str("return true");
+        let error = invoke(
+            &[
+                "run",
+                "-",
+                "--write-root",
+                ws.path(),
+                "--allow-create",
+                "--deadline-ms",
+                "5000",
+            ],
+            &src,
+            false,
+        );
+        assert_eq!(error["phase"], "check");
+        assert_eq!(error["code"], "TYPE_LIMIT");
+        assert!(!ws.0.join("later").exists());
+    }
 }
 
 #[cfg(unix)]

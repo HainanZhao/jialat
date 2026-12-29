@@ -39,6 +39,16 @@ $j = ".\target\release\jialat.exe"
 - A single `-` can supply either the source or arguments via stdin. Input uses UTF-8. Source is limited to 256 KiB and stdin arguments to 16 MiB.
 - Successful execution emits one JSON value on stdout. Errors return exit code 1 and JSON on stderr with `phase` and `error`. Read and search failures include available context.
 
+### Diagnostics for agents
+
+Parse and check errors include a stable `code` and a one-based `line` when known. Prefer these fields over parsing the human-readable message. An assignment of a nullable integer to an integer produces a diagnostic like this one.
+
+```json
+{"phase":"check","code":"TYPE_MISMATCH","line":2,"expected":"int","actual":"int?","error":"line 2: expected int, got int?","suggestion":"Check for null or use ?? with a fallback of the expected type."}
+```
+
+`UNKNOWN_BINDING` suggests a nearby in-scope name only if there is a single safe candidate. `SYNTAX_ERROR` covers invalid syntax. `TYPE_LIMIT` rejects an expanded type with more than 64 levels or 4,096 nodes, including types built across many short statements. Named record references count as a single node. Other checker errors use `CHECK_FAILED`. The diagnostic size limit and privacy rules take precedence. `ask` and `wait` keep their fixed error forms.
+
 ## Permissions
 
 A file may start with a permission header. It is an upper bound on the operations reachable from the entry point, including helper calls, error paths and untaken branches. It grants no access by itself.
@@ -273,15 +283,16 @@ jialat examples/build.jlt --root ./build --deadline-ms 35000 --max-calls 3 --max
   deadline. An expired run exits 1 with an error and no answer. `ask` and
   `wait` retain their fixed error responses. Per-operation timeouts still
   apply. A blocked final stdout write is outside this deadline.
-- `--max-memory-mib N` requests a peak resident memory check on macOS and
-  Linux. For example, `jialat examples/health.jlt --os --max-memory-mib 128`
+- `--max-memory-mib N` checks peak resident memory on macOS and Linux
+  and peak working set on Windows. For example, `jialat examples/health.jlt --os --max-memory-mib 128`
   sets a threshold of 128 MiB for the CLI process, including the compiler.
   It excludes child processes. The watchdog checks the OS high-water mark
   about every 5 ms, before granted methods and before returning an answer.
   A run can overshoot the threshold or exhaust memory between checks.
   Exceeding the threshold or requesting an unavailable monitor fails the run
   with no answer. The threshold must be a positive whole number. Omitting
-  the flag disables this check.
+  the flag disables this check. See the [watchdog measurements](bench/limits/README.md)
+  for the observed overshoot and a reproducible local probe.
 - `--max-calls` caps attempts to use granted methods across the task and its
   helpers. It defaults to 10,000. Pure text and JSON operations cost no calls.
 - `--max-processes` caps external launch attempts across all adapters, including
@@ -664,6 +675,8 @@ out=$(mktemp -d)
 [The report](examples/report.jlt) lists regular files with the same glob and ignore rules as search. `FileInfo` exposes `path` and `bytes`. The data written to `large.json` contains every matching row in path order. `writeJson` returns the filename and accepts any complete serializable value. A large top-level array on stdout becomes a preview of at most 20 items with `total` and `truncated`.
 
 ## System toolkit
+
+**Experimental** operations include CPU temperature, all SSH queries and cron planning and installation. They require explicit host grants. A grant for local system information does not enable SSH or scheduling.
 
 ```sh
 J=./target/release/jialat

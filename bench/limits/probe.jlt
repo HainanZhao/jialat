@@ -1,0 +1,14 @@
+permissions { tool.run }
+let rss: int[] = []
+let time: float64[] = []
+let i = 0
+while i < 10 {
+  let r = tool.run()
+  if r.exitCode != 1 or r.stdout != "" or not (r.stderr.contains("run memory limit exceeded") or r.stderr.contains("run deadline exceeded")) { throw IOError("limit did not stop the run") }
+  let peak = r.stderr.matchLines("maximum resident set size")[0].words()[0]
+  let elapsed = r.stderr.matchLines("^real ")[0].words()[1]
+  rss.push(try json.decode<int>(peak))
+  time.push(try json.decode<float64>(elapsed))
+  i += 1
+}
+return {rss, time}

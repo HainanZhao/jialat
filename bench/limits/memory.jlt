@@ -1,0 +1,12 @@
+let xs: string[] = []
+let block = "abcdefgh"
+let i = 0
+while i < 10 {
+  block = block + block
+  i += 1
+}
+while i < 16000 {
+  xs.push(block)
+  i += 1
+}
+return xs.count()

@@ -22,6 +22,30 @@ pub enum Ty {
     Optional(Box<Ty>),
 }
 impl Ty {
+    // Parser depth alone cannot bound types inferred across statements.
+    pub fn check_size(&self) -> Result<()> {
+        fn visit(ty: &Ty, depth: usize, left: &mut usize) -> Result<()> {
+            if depth > 64 || *left == 0 {
+                return Err(crate::diagnostic::type_limit());
+            }
+            *left -= 1;
+            match ty {
+                Ty::Map(k, v) => {
+                    visit(k, depth + 1, left)?;
+                    visit(v, depth + 1, left)?;
+                }
+                Ty::Optional(t) | Ty::List(t) => visit(t, depth + 1, left)?,
+                Ty::Output(fields) => {
+                    for child in fields.values() {
+                        visit(child, depth + 1, left)?;
+                    }
+                }
+                _ => (),
+            }
+            Ok(())
+        }
+        visit(self, 1, &mut 4096)
+    }
     pub(crate) fn contains_search(&self) -> bool {
         match self {
             Self::Hits => true,
@@ -422,6 +446,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.depth -= 1;
+        ty.check_size()?;
         Ok(ty)
     }
     fn literal(&mut self) -> Result<String> {
@@ -1353,7 +1378,7 @@ pub fn parse(src: &str, inline: bool) -> Result<Program> {
             permissions,
         })
     })();
-    result.map_err(|e| anyhow!("line {}: {e}", p.line()))
+    result.map_err(|e| crate::diagnostic::at(e, p.line()))
 }
 
 // Agents send unfinished and damaged source. Every damaged script must be

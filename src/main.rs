@@ -1,6 +1,7 @@
 mod adapters;
 mod catalog;
 mod check;
+mod diagnostic;
 mod explain;
 mod filter;
 mod git;
@@ -61,13 +62,14 @@ for git.propose. Use --withdraw-edit RECEIPT for git.withdraw.
   --test-inputs JSON_ARRAY restricts its files and directories.
 --wait-ms N limits workspace waits across the run (default 30000, maximum 600000).
 --deadline-ms N bounds elapsed run time, including source and argument reads.
---max-memory-mib N stops runs over a peak resident memory threshold (macOS and Linux).
+--max-memory-mib N stops runs over a peak resident memory threshold (macOS, Linux, Windows).
 --max-calls N caps granted methods (default 10000).
 --max-processes N caps external launches (default 128).
 --max-steps N limits loop iterations and helper calls (default 1000000).
 --compact renders repeated records as a table.
 --strict-privacy blocks all sensitive labels, including code declarations.
 --os enables local telemetry [--os-root DIR] [--temperature-file PATH].
+CPU temperature, SSH queries and cron operations are experimental.
 --cron-program PATH enables planning [--install-cron SCHEDULE --crontab PATH].
 --ssh-client PATH --ssh-host ALIAS [--ssh-config PATH] grants remote system info.
 wait is silent and exits 0 when ready, 2 on timeout, 1 on error.
@@ -580,6 +582,7 @@ fn main() -> ExitCode {
         eprintln!("{info}");
     } else {
         let mut diagnostic = limits::diagnostic(phase, &message);
+        diagnostic::enrich(&mut diagnostic, phase, &error);
         if phase == "execute" && runtime::explicit_throw(&error) {
             diagnostic["deliberate"] = json!(true);
         }

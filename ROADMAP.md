@@ -18,7 +18,9 @@ SSH as experimental until their integration tests pass on disposable hosts.
 - [x] Publish complete files without overwriting concurrent writers. Exercise failed writes and competing processes.
 - [x] Separate metadata and text waits. Test timeout, late creation, protected files and denied grants.
 - [x] Test extracted unsigned candidates and audit locked dependencies in [CI](.github/workflows/check.yml).
-- [x] Apply a host deadline and optional peak resident memory checks on macOS and Linux. Exercise nested allocations and prevent later writes after a budget failure.
+- [x] Apply a host deadline and optional peak resident memory checks on macOS, Linux and Windows. Exercise nested allocations and prevent later writes after a budget failure.
+- [x] Bound expanded type sizes across statements. Report machine-readable checker errors with locations, mismatched types and targeted suggestions.
+- [x] Identify the experimental CPU temperature, SSH and cron methods in the CLI, discovery output and runtime guide.
 
 ### Release plan for stable 0.3
 
