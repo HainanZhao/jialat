@@ -80,6 +80,12 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(result.code, -1)
         self.assertIn(b"memory limit", result.err)
 
+    def test_live_worker_without_observations_is_unavailable(self):
+        with patch.object(sandbox.ctypes, "CDLL") as lib:
+            lib.return_value.proc_pidinfo.return_value = 0
+            with self.assertRaisesRegex(sandbox.Unavailable, "memory observation failed"):
+                self.run_code("while True: pass", seconds=8)
+
     def test_typed_input_and_lost_dispatch(self):
         sources = {
             "D12": "from typing import TypedDict\nclass Row(TypedDict):\n    name:str\n"
@@ -166,6 +172,21 @@ class TrialTests(unittest.TestCase):
         self.assertTrue(row["transcriptWithheld"])
         self.assertNotIn("messages", row)
         self.assertNotIn("Planted_Canary_73", json.dumps(row))
+
+    def test_unavailable_hidden_run_never_scores_or_requests_a_retry(self):
+        from unittest.mock import Mock
+        from bench.agents.harness.oracle import Result
+        from bench.agents.trials import runner
+
+        for language, owner, method in [("python", sandbox, "execute"),
+                                         ("jialat", runner.TimedHost, "invoke")]:
+            submit = Mock(return_value="return 22")
+            steps = [Result(0, b""), Result(0, b"22\n"), sandbox.Unavailable("host unavailable")]
+            with self.subTest(language=language), patch.object(owner, method, side_effect=steps) as run:
+                with self.assertRaisesRegex(sandbox.Unavailable, "host unavailable"):
+                    runner.trial(BINARY, "D01", language, 1, submit, settings=self.settings)
+                submit.assert_called_once()
+                self.assertEqual(run.call_count, 3)
 
     def test_wire_protocol_pins_binary_and_never_replaces_record(self):
         from bench.agents.harness.fixtures import encode
@@ -387,3 +408,78 @@ def solve(c,args): return c.json("report.json",Row)
         bad = self.execute(case, 'def solve(c,args): raise HelperError("DecodeError", 7)')
         self.assertNotEqual(bad.code, 0)
         self.assertNotIn(b"DecodeError", bad.err)
+
+
+class MonitorTests(unittest.TestCase):
+    def simulate(self, *, exit_at=10.0, deadline=5.0, samples=()):
+        # Virtual 20 ms ticks exercise the same poll/stop ordering on all hosts.
+        from unittest.mock import Mock
+        now = 0.0
+        clock = Mock()
+        clock.monotonic.side_effect = lambda: now
+        proc = Mock(pid=42)
+        proc.poll.side_effect = lambda: 0 if now >= exit_at else None
+        readings = iter(samples)
+
+        def wait(delay):
+            nonlocal now
+            now += delay
+            if now > 6:
+                self.fail("monitor failed to terminate")
+            return False
+
+        def info(pid, kind, unused, buf, size):
+            mib = next(readings, None)
+            if mib is None:
+                return 0
+            buf[1] = mib * 1024 * 1024
+            return size
+
+        reason = []
+        stop = Mock()
+        stop.wait.side_effect = wait
+        with patch.object(sandbox, "time", clock):
+            sandbox.monitor(proc, stop, reason, deadline, 256, info)
+        self.assertEqual(proc.kill.call_count, int(bool(reason)))
+        return now, reason
+
+    def test_delayed_exit_after_task_information_disappears(self):
+        elapsed, reason = self.simulate(exit_at=0.18, samples=[64])
+        self.assertEqual(reason, [])
+        self.assertGreaterEqual(elapsed, 0.18)
+        self.assertLess(elapsed, 0.22)
+
+    def test_unobservable_live_process_fails_closed_after_bounded_wait(self):
+        elapsed, reason = self.simulate()
+        self.assertEqual(reason, ["memory observation failed"])
+        self.assertGreaterEqual(elapsed, 1.0)
+        self.assertLessEqual(elapsed, 1.05)
+
+    def test_memory_sampling_resumes_and_still_enforces_limit(self):
+        elapsed, reason = self.simulate(samples=[None, None, 48, None, 257])
+        self.assertEqual(reason, ["memory limit exceeded"])
+        self.assertLess(elapsed, 0.13)
+
+    def test_observation_grace_never_extends_execution_deadline(self):
+        elapsed, reason = self.simulate(deadline=0.11)
+        self.assertEqual(reason, ["memory observation failed"])
+        self.assertLessEqual(elapsed, 0.12)
+        _, reason = self.simulate(deadline=0.11, samples=[10] * 10)
+        self.assertEqual(reason, ["deadline exceeded"])
+
+    def test_native_observation_failure_is_infrastructure_only(self):
+        from bench.agents.trials.runner import TimedHost
+        from subprocess import CompletedProcess
+        with TimedHost(sys.executable, fixture("D01", False)) as host:
+            host.start()
+            for message in ["peak memory unavailable", "peak memory unavailable (MCP completion unknown, check provider before retrying)"]:
+                err = json.dumps(dict(phase="limit",error=message)).encode()
+                with patch("subprocess.run", return_value=CompletedProcess([], 1, b"", err)):
+                    with self.assertRaises(sandbox.Unavailable):
+                        host.invoke("return 1")
+            for stage, message in [("limit", "run deadline exceeded"),
+                                   ("limit", "run memory limit exceeded"),
+                                   ("execute", "peak memory unavailable")]:
+                err = json.dumps(dict(phase=stage, error=message)).encode()
+                with patch("subprocess.run", return_value=CompletedProcess([], 1, b"", err)):
+                    self.assertEqual(host.invoke("return 1").code, 1)

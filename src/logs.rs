@@ -16,7 +16,7 @@ const SNAPSHOT: u64 = 16 * 1024 * 1024;
 const PAGE_BYTES: usize = 3200;
 
 // Match common diagnostics, never use the absence of a match as proof
-// of success. Preserve the producer's original bytes in selected rows.
+// of success. Selection and cursor accounting use the original bytes.
 fn failure_line(line: &str) -> bool {
     static FAILURE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(concat!(
@@ -112,7 +112,13 @@ pub fn page(
         if lines.len() == limit as usize {
             break;
         }
-        let row = json!({"line":number,"text":line});
+        // Remove only a complete terminator. A final bare CR is content.
+        // Keep the original length below for byte offsets and cursor hashes.
+        let shown = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
+        let row = json!({"line":number,"text":shown});
         match crate::json::bounded(&row, budget) {
             Ok(encoded) => budget = budget.saturating_sub(encoded.len() + 1),
             Err(_) if lines.is_empty() => anyhow::bail!("log line {number} exceeds page size"),

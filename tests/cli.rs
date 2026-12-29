@@ -2453,11 +2453,11 @@ fn log_cursor_round_trip_across_processes_preserves_boundaries() {
         )
     };
     let a = page("", false, true);
-    assert_eq!(a["lines"], json!([{"line":1,"text":"π\r\n"}]));
+    assert_eq!(a["lines"], json!([{"line":1,"text":"π"}]));
     assert_eq!(a["more"], true);
     assert_eq!(a["pending"], true);
     let b = page(a["next"].as_str().unwrap(), false, true);
-    assert_eq!(b["lines"], json!([{"line":2,"text":"\n"}]));
+    assert_eq!(b["lines"], json!([{"line":2,"text":""}]));
     assert_eq!(b["more"], false);
     let next = b["next"].as_str().unwrap();
     let idle = page(next, false, true);
@@ -2474,7 +2474,7 @@ fn log_cursor_round_trip_across_processes_preserves_boundaries() {
     };
     append(b" still\ndone");
     let c = page(next, false, true);
-    assert_eq!(c["lines"], json!([{"line":3,"text":"working still\n"}]));
+    assert_eq!(c["lines"], json!([{"line":3,"text":"working still"}]));
     let d = page(c["next"].as_str().unwrap(), true, true);
     assert_eq!(d["lines"], json!([{"line":4,"text":"done"}]));
     assert_eq!(d["pending"], false);
@@ -2554,7 +2554,7 @@ fn log_pages_bound_encoded_bytes_and_refuse_invalid_input() {
         &format!(r#"repo.log("out", after:{})"#, first["next"]),
         true,
     );
-    assert_eq!(second["lines"][0]["text"], line);
+    assert_eq!(second["lines"][0]["text"], line.trim_end_matches('\n'));
     assert_eq!(second["more"], false);
     for bad in [
         r#"repo.log("out",limit:0)"#,
@@ -2618,10 +2618,7 @@ fn failures_skip_noise_and_resume_at_each_matching_record() {
             "--allow",
             "repo.failures",
         ]);
-        assert_eq!(
-            page["lines"],
-            json!([{"line":2*i+2,"text":format!("{msg}\n")}])
-        );
+        assert_eq!(page["lines"], json!([{"line":2*i+2,"text":msg}]));
         assert_eq!(page["more"], i + 1 < messages.len());
         cursor = page["next"].as_str().unwrap().to_string();
     }
@@ -3136,3 +3133,38 @@ mod strings;
 
 #[path = "cli/growth.rs"]
 mod growth;
+
+#[test]
+fn log_views_only_remove_lf_and_crlf_and_resume_after_original_bytes() {
+    let ws = Workspace::new();
+    let first = "error: π  \r\n";
+    let second = "error: two\r\r\n";
+    let last = "error: partial\r";
+    ws.write("mixed.log", format!("{first}{second}{last}"));
+    for op in ["log", "failures"] {
+        let page = |after: &str, finished: bool| {
+            let expr =
+                format!(r#"repo.{op}("mixed.log",after:"{after}",limit:1,finished:{finished})"#);
+            run(&[
+                "eval",
+                &expr,
+                "--root",
+                ws.path(),
+                "--allow",
+                &format!("repo.{op}"),
+            ])
+        };
+        let a = page("", false);
+        assert_eq!(a["lines"], json!([{"line":1,"text":"error: π  "}]));
+        let next = a["next"].as_str().unwrap();
+        assert!(next.starts_with(&format!("v1:{}:", first.len())));
+        let b = page(next, false);
+        assert_eq!(b["lines"], json!([{"line":2,"text":"error: two\r"}]));
+        assert_eq!(b["pending"], true);
+        let next = b["next"].as_str().unwrap();
+        assert!(next.starts_with(&format!("v1:{}:", first.len() + second.len())));
+        let c = page(next, true);
+        assert_eq!(c["lines"], json!([{"line":3,"text":last}]));
+        assert_eq!(c["pending"], false);
+    }
+}

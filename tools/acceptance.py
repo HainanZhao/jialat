@@ -28,7 +28,7 @@ def main(binary, project=ROOT):
         cases = {
             "job summary": (["examples/build.jlt", "--root", temp, "--allow",
                              "repo.read,repo.failures,repo.waitFile", "--require-permissions"],
-                            {"exitCode": 17, "failures": [{"line": 2, "text": "error: fixture failed\n"}],
+                            {"exitCode": 17, "failures": [{"line": 2, "text": "error: fixture failed"}],
                              "more": False, "next": ""}),
             "version": (["--version"], None),
             "toolkit": (["examples/find.jlt", "--root", temp,

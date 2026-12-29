@@ -42,6 +42,13 @@ class TimedHost(Host):
         except subprocess.TimeoutExpired:
             # Do not retry if a dispatched operation's outcome is uncertain.
             raise sandbox.Unavailable("CLI did not terminate after its host deadline") from None
+        if proc.returncode == 1:
+            # Only the CLI watchdog can produce this phase. A user-thrown
+            # error with the same text still belongs to the submission.
+            error = parse(proc.stderr)
+            if (error.get("phase") == "limit"
+                    and error.get("error", "").startswith("peak memory unavailable")):
+                raise sandbox.Unavailable("CLI memory observation failed")
         return Result(proc.returncode, proc.stdout, proc.stderr)
 
 
