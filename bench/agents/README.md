@@ -1,5 +1,7 @@
 # First-attempt outcomes
 
+Read the [open prompts and pass rules](development.md) and [evaluation protocol](protocol.md) before collecting observations.
+
 Use `python3 -B tools/first_attempts.py < first-attempts.jsonl` to score observations from the evaluation harness. This tool does not run submissions or decide whether to release. The [release criteria](../../ROADMAP.md#stable-03-release-criteria) also require token measurements across all attempts.
 
 Give both languages the same fixtures and equivalent typed helpers. Check JIALAT with `jialat inspect` and Python with its built-in `compile` before running the code. Record the exact commands and compiler versions. Python annotations alone do not enforce types. Report any comparison with an optional Python type checker separately.
