@@ -48,6 +48,13 @@ pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
     add(dir, "exists", vec![path()], Bool);
     add(
         dir,
+        "waitFile",
+        vec![path(), ("minBytes", Int, Some(Expr::Int(0)))],
+        Bool,
+    );
+    add(dir, "waitText", vec![path(), string("text")], Bool);
+    add(
+        dir,
         "list",
         vec![("path", String, Some(Expr::Str(".".into())))],
         rec("FileStat").list(),

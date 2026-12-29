@@ -1,0 +1,5 @@
+permissions { repo.waitText }
+
+task ready(path: string, marker: string) needs repo: ReadDir {
+  return try repo.waitText(path, marker)
+}

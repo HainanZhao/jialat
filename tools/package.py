@@ -12,7 +12,7 @@ import acceptance
 
 ROOT = Path(__file__).resolve().parents[1]
 FILES = ("runtime.md", "examples/compute.jlt", "examples/find.jlt",
-         "examples/latency.jlt", "examples/latency.json")
+         "examples/latency.jlt", "examples/latency.json", "examples/ready.jlt")
 
 
 def build():

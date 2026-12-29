@@ -16,6 +16,7 @@ use std::{collections::HashMap, path::Path, rc::Rc};
 pub struct Grants {
     pub answer_only: bool,
     pub max_steps: usize,
+    pub wait_ms: u64,
     pub git: crate::git::Git,
     pub tool: crate::process::Tool,
     pub project: Option<crate::project::Project>,
@@ -278,6 +279,7 @@ struct Host<'a> {
     jit: Option<Engine>,
     preview: bool,
     remaining: usize,
+    wait_deadline: Option<std::time::Instant>,
 }
 impl<'a> Host<'a> {
     fn tick(&mut self) -> Result<()> {
@@ -390,7 +392,7 @@ impl<'a> Host<'a> {
         self.eval(&f.result)
             .with_context(|| format!("line {}", f.line))
     }
-    fn method(&self, name: &str, op: &str, args: Vec<Data>) -> Result<Data> {
+    fn method(&mut self, name: &str, op: &str, args: Vec<Data>) -> Result<Data> {
         if name == "text" {
             let value = || args[0].text();
             let param = || args[1].text();
@@ -441,6 +443,17 @@ impl<'a> Host<'a> {
         let g = &self.grants;
         let root = || g.root.as_ref().unwrap();
         let result = match (self.entry.needs[name].as_str(), op) {
+            ("ReadDir", "waitFile" | "waitText") => {
+                let condition = if op == "waitFile" {
+                    toolkit::Wait::File(args[1].int())
+                } else {
+                    toolkit::Wait::Text(args[1].text())
+                };
+                let until = *self.wait_deadline.get_or_insert_with(|| {
+                    std::time::Instant::now() + std::time::Duration::from_millis(g.wait_ms)
+                });
+                json!(toolkit::wait(root(), args[0].text(), condition, until)?)
+            }
             ("ReadDir", "stat") => toolkit::stat(root(), args[0].text())?,
             ("ReadDir", "exists") => json!(toolkit::exists(root(), args[0].text())?),
             ("ReadDir", "list") => toolkit::list(root(), args[0].text())?,
@@ -857,6 +870,7 @@ pub fn run(
         entry,
         depth: 0,
         remaining: grants.max_steps,
+        wait_deadline: None,
         grants,
         env: HashMap::new(),
         jit: None,

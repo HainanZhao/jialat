@@ -2174,3 +2174,95 @@ fn text_expansion_and_diagnostics_fail_with_bounded_errors() {
     assert_eq!(run(&["eval", r#"text.replace("a猫", "", "-")"#]), "-a-猫-");
     assert_eq!(run(&["eval", r#"text.join(["","b",""], "|")"#]), "|b|");
 }
+
+#[test]
+fn waits_observe_creation_and_have_independent_permissions() {
+    let ws = Workspace::new();
+    let args = [
+        "ask",
+        "examples/ready.jlt",
+        "--allow",
+        "repo.waitText",
+        "--root",
+        ws.path(),
+        "--args",
+        r#"{"path":"job/result.log","marker":"finished"}"#,
+        "--wait-ms",
+        "3000",
+    ];
+    let path = ws.0.clone();
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        fs::create_dir_all(path.join("job")).unwrap();
+        fs::write(path.join("job/result.log"), "finished\n").unwrap();
+    });
+    assert_eq!(run(&args), true);
+    writer.join().unwrap();
+    let mut denied = args;
+    denied[3] = "repo.waitFile";
+    assert_eq!(invoke(&denied, "", false)["phase"], "ask");
+    let check = |expr: &str, ok| {
+        invoke(
+            &[
+                "eval",
+                expr,
+                "--root",
+                ws.path(),
+                "--allow",
+                "repo.waitFile",
+                "--wait-ms",
+                "5",
+            ],
+            "",
+            ok,
+        )
+    };
+    assert_eq!(
+        check(r#"repo.waitFile("job/result.log", minBytes: 1)"#, true),
+        true
+    );
+    assert_eq!(
+        check(r#"repo.waitFile("job/result.log", minBytes: 500)"#, true),
+        false
+    );
+    assert_eq!(check(r#"repo.waitFile("missing")"#, true), false);
+    for bad in [
+        r#"repo.waitFile("job")"#,
+        r#"repo.waitFile("../outside")"#,
+        r#"repo.waitFile(".env")"#,
+        r#"repo.waitFile("missing", minBytes: -1)"#,
+        r#"repo.waitText("job/result.log", "finished")"#,
+    ] {
+        check(bad, false);
+    }
+}
+
+#[test]
+fn waiting_checks_the_entire_snapshot_before_answering() {
+    let ws = Workspace::new();
+    ws.write("job.log", "done\npassword=synthetic-value\n");
+    ws.write("bad.log", [255u8]);
+    ws.write("big.log", vec![b'x'; 4 * 1024 * 1024 + 1]);
+    let args = [
+        "eval",
+        r#"repo.waitText("job.log", "done")"#,
+        "--root",
+        ws.path(),
+        "--wait-ms",
+        "1",
+    ];
+    assert_eq!(invoke(&args, "", false)["phase"], "privacy");
+    for name in ["bad.log", "big.log", ".env"] {
+        let expr = format!(r#"repo.waitText("{name}", "done")"#);
+        let mut other = args;
+        other[1] = &expr;
+        invoke(&other, "", false);
+    }
+    ws.write("job.log", "pending");
+    assert_eq!(run(&args), false);
+    for timeout in ["0", "600001"] {
+        let mut bad = args;
+        bad[5] = timeout;
+        assert_eq!(invoke(&bad, "", false)["phase"], "authorize");
+    }
+}

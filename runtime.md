@@ -126,7 +126,7 @@ Use `jialat tools` for all runtime signatures. Filter with `jialat tools git`, `
 
 | Alias | Type | Available operations | Host flags |
 | --- | --- | --- | --- |
-| `repo` | ReadDir | exists, stat, list, files, projects, instructions, read, lines, tail, search, json | `--root DIR`, optionally `--allow` |
+| `repo` | ReadDir | exists, waitFile, waitText, stat, list, files, projects, instructions, read, lines, tail, search, json | `--root DIR`, optionally `--allow` |
 | `out` | WriteDir | writeJson, create, copy | `--write-root DIR`, plus `--allow-create` for create and copy |
 | `git` | Git | branch, status, changed, diff, log | `--git-client ABSOLUTE_PATH --git-root DIR` |
 | `project` | Project | test | `--test-program ABSOLUTE_PATH --project-root DIR`, optionally `--test-files GLOB` |
@@ -153,6 +153,27 @@ J=./target/release/jialat
 - `repo.lines(path, first, last)` uses inclusive one-based ranges and clips at EOF. `repo.tail(path, count)` selects the last positive number of lines. Both preserve line endings and return `path`, `first` and `text`. Each line is limited to 8 MiB.
 - `repo.json(path)` returns dynamic JSON. `repo.json<T>(path)` decodes a checked value. Both use the `read` grant. `json.at(value, keys)` looks up literal object keys. Missing keys fail and explicit null survives. Text length counts Unicode scalar values. Text functions have no external effects.
 - `out.create(name, text)` and `out.copy(document, name)` create a single new file in the granted directory. Copy uses the text captured by `repo.read`. Existing files are never replaced.
+
+### Wait for a build
+
+```sh
+jialat eval 'repo.waitFile("build/ready", minBytes: 1)' --root . --wait-ms 5000
+jialat ask examples/ready.jlt --allow repo.waitText --root . --wait-ms 5000 --args '{"path":"build/job.log","marker":"BUILD COMPLETE"}'
+```
+
+`repo.waitFile(path, minBytes: 0)` observes regular file metadata only. Use a
+fresh path per job to avoid a stale success. `repo.waitText(path, text)`
+requires a separate permission. It checks for a case-sensitive literal (1–4,096
+bytes) after checking the entire UTF-8 file for sensitive data. Each snapshot
+is limited to 4 MiB. Both operations return true on a match and false when
+the wait expires. Missing files are retried. Protected paths, links, directories,
+oversized text, invalid UTF-8 and I/O errors fail the operation.
+
+The host sets `--wait-ms` (1–600,000, default 30,000). Waits share a deadline
+starting at the first wait. Each call checks once even when no waiting time
+remains. Polls back off from 50 ms to 1 second. Short-lived files can be missed.
+The deadline limits polling delays. It cannot interrupt a blocked filesystem
+read. Use a dedicated completion marker if log text could be ambiguous.
 
 ### Inspect a Git worktree
 

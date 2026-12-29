@@ -404,6 +404,67 @@ pub fn exists(root: &Dir, path: &str) -> Result<bool> {
         Err(e) => Err(e),
     }
 }
+pub enum Wait<'a> {
+    File(i64),
+    Text(&'a str),
+}
+
+pub fn wait(
+    root: &Dir,
+    path: &str,
+    condition: Wait<'_>,
+    until: std::time::Instant,
+) -> Result<bool> {
+    use std::time::{Duration, Instant};
+    let parts = checked_parts(path)?;
+    let (file, parent) = parts.split_last().unwrap();
+    match condition {
+        Wait::File(min) => ensure!(min >= 0, "negative minBytes"),
+        Wait::Text(marker) => {
+            ensure!(
+                !marker.is_empty() && marker.len() <= 4096,
+                "expected a marker of 1 to 4096 bytes"
+            );
+            privacy::text(marker)?;
+        }
+    }
+    let check = || -> Result<bool> {
+        // Reopen on each poll so replacement and rotation are visible.
+        let dir = directory(root, parent)?;
+        match condition {
+            Wait::File(min) => {
+                let meta = dir.symlink_metadata(file)?;
+                ensure!(
+                    meta.is_file() && !meta.is_symlink(),
+                    "expected regular file"
+                );
+                Ok(meta.len() >= min as u64)
+            }
+            Wait::Text(marker) => {
+                let data = load(&dir, file, 4 * 1024 * 1024)?;
+                let text = std::str::from_utf8(&data)?;
+                privacy::text(text)?;
+                Ok(text.contains(marker))
+            }
+        }
+    };
+    let mut delay = Duration::from_millis(50);
+    loop {
+        match check() {
+            Ok(true) => return Ok(true),
+            Ok(false) => (),
+            Err(e) if absent(&e) => (),
+            Err(e) => return Err(e),
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(false);
+        }
+        std::thread::sleep(delay.min(left));
+        delay = (delay * 2).min(Duration::from_secs(1));
+    }
+}
+
 pub fn list(root: &Dir, path: &str) -> Result<Value> {
     let dir = if path == "." {
         root.try_clone()?

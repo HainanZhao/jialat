@@ -44,6 +44,7 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --git-client PATH --git-root DIR grants Git inspection.
 --tool PATH [--tool-args JSON_ARRAY] [--tool-env NAMES] [--tool-cwd DIR] [--timeout-ms N] grants a fixed program.
 --test-program PATH --project-root DIR [--test-args JSON_ARRAY] [--test-env NAMES] [--test-files GLOB] grants tests.
+--wait-ms N limits workspace waits across the run (default 30000, maximum 600000).
 --max-steps N limits loop iterations and helper calls (default 1000000).
 --compact renders repeated records as a table.
 --os enables local telemetry [--os-root DIR] [--temperature-file PATH].
@@ -95,16 +96,16 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             cmd != "ask"
                 || matches!(
                     key.as_str(),
-                    "--max-steps" | "--args" | "--reviewed" | "--allow" | "--root"
+                    "--wait-ms" | "--max-steps" | "--args" | "--reviewed" | "--allow" | "--root"
                 ),
             "invalid ask option"
         );
         let value = match key.as_str() {
             "--require-permissions" | "--os" | "--compact" | "--allow-create" => String::new(),
-            "--max-steps" | "--tool-env" | "--test-env" | "--test-program" | "--test-args"
-            | "--project-root" | "--test-files" | "--reviewed" | "--git-client" | "--git-root"
-            | "--tool" | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron"
-            | "--args" | "--allow" | "--root" | "--write-root" | "--os-root"
+            "--wait-ms" | "--max-steps" | "--tool-env" | "--test-env" | "--test-program"
+            | "--test-args" | "--project-root" | "--test-files" | "--reviewed" | "--git-client"
+            | "--git-root" | "--tool" | "--tool-args" | "--tool-cwd" | "--timeout-ms"
+            | "--install-cron" | "--args" | "--allow" | "--root" | "--write-root" | "--os-root"
             | "--temperature-file" | "--cron-program" | "--crontab" | "--ssh-client"
             | "--ssh-host" => args
                 .next()
@@ -208,7 +209,10 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     let require = |k: &str| get(k).with_context(|| format!("missing grant {k}"));
     let max_steps: usize = get("--max-steps").unwrap_or("1000000").parse()?;
     ensure!(max_steps > 0, "--max-steps must be positive");
+    let wait_ms: u64 = get("--wait-ms").unwrap_or("30000").parse()?;
+    ensure!((1..=600000).contains(&wait_ms), "invalid --wait-ms");
     let mut grants = runtime::Grants {
+        wait_ms,
         max_steps,
         answer_only: cmd == "ask",
         ..Default::default()
