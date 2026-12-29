@@ -95,8 +95,23 @@ pub fn builtins(records: &mut Records) -> Result<()> {
             vec![("exitCode", Int), ("timedOut", Bool), ("complete", Bool)],
         ),
         (
+            "Failure",
+            vec![
+                ("name", String),
+                ("message", String),
+                ("path", optional(String)),
+                ("line", optional(Int)),
+            ],
+        ),
+        (
             "Tests",
             vec![
+                ("failures", Record("Failure".into()).list()),
+                ("recognized", Bool),
+                ("withheld", Bool),
+                ("truncated", Bool),
+                ("stdoutTail", optional(String)),
+                ("stderrTail", optional(String)),
                 ("status", String),
                 ("passed", optional(Int)),
                 ("failed", optional(Int)),

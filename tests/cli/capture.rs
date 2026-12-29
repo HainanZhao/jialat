@@ -115,3 +115,111 @@ fn incomplete_run_round_trips_through_a_typed_record() {
         .unwrap()
         .contains("incomplete capture"));
 }
+
+fn suite(mode: &str) -> Value {
+    let python = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|p| {
+            p.join(if cfg!(windows) {
+                "python.exe"
+            } else {
+                "python3"
+            })
+        })
+        .find(|p| p.is_absolute() && p.is_file())
+        .unwrap();
+    let ws = Workspace::new();
+    let program = r#"import sys
+with open('calls','a') as f: f.write('x')
+mode=sys.argv[1]
+if mode=='cargo':
+    print("running 121 tests")
+    for i in range(120): print("test small"+str(i)+" ... ok")
+    print("test math::adds ... FAILED\n\nfailures:\n\n---- math::adds stdout ----\nthread 'math::adds' panicked at src/math.rs:7:14:\nassertion failed: wrong sum")
+    print("test result: FAILED. 120 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s")
+elif mode=='tap':
+    import os
+    print(f"not ok 1 - rejects empty input\n  location: '{os.getcwd()}/src/test.ts:14:3'\n  error: 'expected empty'\n# pass 120\n# fail 1")
+elif mode=='python':
+    print('FAIL: test_neg (tests.Test)\n----\nTraceback (most recent call last):\n  File "test.py", line 4, in test_neg\nAssertionError: unexpected negative\nRan 121 tests in 0.01s\n\nFAILED (failures=1)',file=sys.stderr)
+elif mode=='sensitive':
+    print('pass'+'word=PlantedMarker')
+    print('unrelated failure',file=sys.stderr)
+elif mode=='too-long':
+    print('hidden body'*20000)
+elif mode=='json':
+    print('{"passed":120,"failed":1,"failures":[{"name":"test-one","message":"bad request","path":"module.c","line":20}]}')
+else:
+    print('loading\n' * 2000)
+    print('setup failed: missing fixture',file=sys.stderr)
+sys.exit(1)"#;
+    let args = json!(["-I", "-B", "-c", program, mode]).to_string();
+    let result = invoke(
+        &[
+            "eval",
+            "project.test()",
+            "--test-program",
+            python.to_str().unwrap(),
+            "--project-root",
+            ws.path(),
+            "--test-args",
+            &args,
+        ],
+        "",
+        true,
+    );
+    assert_eq!(fs::read_to_string(ws.0.join("calls")).unwrap(), "x");
+    result
+}
+
+#[test]
+fn failures_include_evidence_for_each_supported_test_format() {
+    for (mode, name, path, line, msg) in [
+        ("cargo", "math::adds", "src/math.rs", 7, "wrong sum"),
+        (
+            "tap",
+            "rejects empty input",
+            "src/test.ts",
+            14,
+            "expected empty",
+        ),
+        (
+            "python",
+            "test_neg (tests.Test)",
+            "test.py",
+            4,
+            "unexpected negative",
+        ),
+        ("json", "test-one", "module.c", 20, "bad request"),
+    ] {
+        let t = suite(mode);
+        assert_eq!(t["recognized"], true, "{mode}");
+        assert_eq!(t["status"], "failed");
+        assert_eq!(t["passed"], 120);
+        assert_eq!(t["failed"], 1);
+        let first = &t["failures"][0];
+        assert_eq!(first["name"], name);
+        assert_eq!(first["path"], path);
+        assert_eq!(first["line"], line);
+        assert!(first["message"].as_str().unwrap().contains(msg));
+        assert!(!t.to_string().contains("small119"));
+    }
+}
+
+#[test]
+fn unknown_setup_failure_retains_screened_stderr_and_null_counts() {
+    let t = suite("setup");
+    assert_eq!(t["recognized"], false);
+    assert_eq!(t["status"], "failed");
+    assert!(t["passed"].is_null() && t["failed"].is_null());
+    assert!(t["stderrTail"].as_str().unwrap().contains("setup failed"));
+    assert_eq!(t["truncated"], true);
+    assert_eq!(t["run"]["exitCode"], 1);
+    for mode in ["sensitive", "too-long"] {
+        let t = suite(mode);
+        assert_eq!(t["withheld"], true);
+        assert_eq!(t["run"]["exitCode"], 1);
+        assert!(t["stderrTail"].is_null() && t["stdoutTail"].is_null());
+        assert!(!t.to_string().contains("PlantedMarker"));
+        assert!(!t.to_string().contains("hidden body"));
+    }
+}

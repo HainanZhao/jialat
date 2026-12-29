@@ -1,6 +1,9 @@
 permissions { tool.run }
 
 let run = tool.run()
-let lines = text.lines(run.stdout + "\n" + run.stderr)
-let errors = [line for line in lines if text.contains(line, "error")]
+let errors: string[]? = null
+if run.complete {
+  let lines = text.lines(run.stdout + "\n" + run.stderr)
+  errors = [line for line in lines if text.contains(line, "error")]
+}
 return { exitCode: run.exitCode, timedOut: run.timedOut, complete: run.complete, errors }

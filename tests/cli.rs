@@ -1830,7 +1830,7 @@ echo '# fail 0'"#,
     let skipped = run_project("project.test(targets: [])", true);
     assert_eq!(
         skipped,
-        json!({"status":"skipped","passed":0,"failed":0,"run":null})
+        json!({"status":"skipped","passed":0,"failed":0,"run":null,"recognized":false,"failures":[],"withheld":false,"truncated":false,"stdoutTail":null,"stderrTail":null})
     );
     for bad in [
         "project.test()",
@@ -1846,7 +1846,7 @@ echo '# fail 0'"#,
     let result = run_project(r#"project.test(targets:["-leading π.test.ts"])"#, true);
     assert_eq!(
         result,
-        json!({"status":"passed","passed":2,"failed":0,"run":{"exitCode":0,"timedOut":false,"complete":true}})
+        json!({"status":"passed","passed":2,"failed":0,"run":{"exitCode":0,"timedOut":false,"complete":true},"recognized":true,"failures":[],"withheld":false,"truncated":false,"stdoutTail":null,"stderrTail":null})
     );
     assert_eq!(
         fs::read_to_string(ws.0.join("launched")).unwrap(),

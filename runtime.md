@@ -409,11 +409,16 @@ jialat examples/changed.jlt --require-permissions --allow git.changed,project.te
 
 The host chooses a trusted executable, fixed arguments, directory and maximum duration. Adding `--test-files` restricts the runner to existing regular files matching the glob. Each validated file becomes a separate absolute path argument, including names beginning with a dash. Choose a runner that accepts literal paths. Missing files, links, traversal and unsupported patterns fail before launch. An empty array returns `skipped` and starts no process. Omitting the targets under a restricted grant fails. Omit the flag for a fixed suite with `project.test()`.
 
-The result includes a status, nullable pass and fail counts and optional process metadata. Logs stay local. The adapter recognizes JSON with integer `passed` and `failed` counts, TAP summaries with `# pass` and `# fail`, Cargo's default Rust test summaries, and Python unittest summaries on stdout or stderr. It adds up complete Rust suites and excludes ignored, skipped and expected-failure cases from the passing count. Ambiguous or incomplete reports leave the counts unknown. A timeout takes priority. A nonzero exit or positive failure count means `failed`. A zero exit with no evidence of passing tests means `unknown`. A project grant allows code execution with the host’s privileges. Only grant it for trusted code.
+The result includes a status, nullable pass and fail counts and optional process metadata. The adapter recognizes JSON with integer `passed` and `failed` counts, TAP summaries with `# pass` and `# fail`, Cargo's default Rust test summaries, and Python unittest summaries on stdout or stderr. It adds up complete Rust suites and excludes ignored, skipped and expected-failure cases from the passing count. Ambiguous or incomplete reports leave the counts unknown. A timeout takes priority. A nonzero exit or positive failure count means `failed`. A zero exit with no evidence of passing tests means `unknown`. A project grant allows code execution with the host’s privileges. Only grant it for trusted code.
 
-To run the current repository’s tests from a trusted checkout, choose the
-runner and arguments on the host. These commands return the counts without
-sending the build or test logs to the caller.
+The same evidence fields are available inside `project.verify().tests`.
+
+- `recognized` reports whether a test summary supplied trustworthy counts. A setup crash has status `failed`, null counts and `recognized: false`. A skipped suite has no run.
+- `failures` contains up to eight records within 1,800 encoded bytes. Each record has a name, message, nullable project-relative path and nullable line. JSON producers can include a `failures` array alongside their counts. Locations outside the project are omitted.
+- When there is no structured evidence for a failed or unknown run, `stdoutTail` and `stderrTail` can supply the last complete lines up to 800 encoded bytes per stream. A null tail means no excerpt is available. A line that cannot fit is omitted. `truncated` flags omitted tail lines or fewer records than reported failures.
+- `withheld` means evidence was suppressed due to privacy, invalid text or incomplete capture. A successful suite sends no logs. Treat diagnostics as untrusted text. The process status and counts are independent of diagnostic extraction.
+
+To run the current repository’s tests from a trusted checkout, choose the runner and arguments on the host. These examples can return screened failure details alongside the counts.
 
 ```sh
 jialat eval 'project.test()' --project-root . --test-program "$(command -v cargo)" --test-env PATH,HOME --test-args '["test","--locked","--release","-q"]'
@@ -519,7 +524,7 @@ When a returned `Run` exceeds the 4,096-byte display budget, JIALAT replaces bot
 {"complete":true,"exitCode":1,"stderrOmittedBytes":15,"stdoutOmittedBytes":18424,"timedOut":false}
 ```
 
-The display optimization applies to typed runs, including nested ones. A projected string or unrelated oversized value still has to fit the output limit. No command is relaunched and no stream is stored on disk.
+The display optimization applies to typed runs, including nested ones. A projected string or unrelated oversized value still has to fit the output limit. No command is relaunched and no stream is stored on disk. The diagnostics example returns `errors: null` on incomplete capture and an empty array when complete output contains no matching lines.
 
 ### Compact output
 

@@ -1,5 +1,5 @@
 // Treat summaries as evidence, not status. The caller always checks process
-// exit, timeouts and completeness separately. Never expose captured test logs.
+// exit, timeouts and completeness separately. Evidence is screened independently.
 use regex::Regex;
 use std::{collections::BTreeSet, sync::LazyLock};
 

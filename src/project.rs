@@ -51,7 +51,12 @@ impl Project {
         } else {
             let files = targets.as_array().context("expected test files")?;
             if files.is_empty() {
-                return Ok(json!({"status":"skipped","passed":0,"failed":0,"run":null}));
+                let mut result = evidence::empty();
+                result["status"] = json!("skipped");
+                result["passed"] = json!(0);
+                result["failed"] = json!(0);
+                result["run"] = Value::Null;
+                return Ok(result);
             }
             let glob = self
                 .targets
@@ -114,9 +119,8 @@ impl Project {
     }
 
     fn run(&self, cmd: std::process::Command, timeout: i64) -> Result<Value> {
+        let cwd = cmd.get_current_dir().unwrap_or(&self.cwd).to_path_buf();
         let result = process::capture(cmd, self.timeout.min(timeout as u64), 128 * 1024)?;
-        // Logs stay inside the runner. Only recognized counts and status
-        // cross the adapter boundary. Never infer success from exit code alone.
         let counts = if result.complete {
             reports::counts(&result.stdout, &result.stderr)
         } else {
@@ -131,11 +135,15 @@ impl Project {
         } else {
             "unknown"
         };
-        Ok(
-            json!({"status":status,"passed":counts.map(|c|c.0),"failed":counts.map(|c|c.1),
-            "run":{"exitCode":result.code,"timedOut":result.timeout,"complete":result.complete}}),
-        )
+        let mut report = evidence::describe(&result, counts, status, &cwd);
+        report["status"] = json!(status);
+        report["passed"] = json!(counts.map(|c| c.0));
+        report["failed"] = json!(counts.map(|c| c.1));
+        report["run"] =
+            json!({"exitCode":result.code,"timedOut":result.timeout,"complete":result.complete});
+        Ok(report)
     }
 }
 
+mod evidence;
 mod reports;
