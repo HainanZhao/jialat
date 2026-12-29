@@ -130,7 +130,17 @@ function limit(mode: Mode): int {
 
 Each case must appear exactly once. A choice is a plain JSON string. For example, `Tests.status` has type `Outcome`, which accepts `"passed"`, `"failed"`, `"skipped"`, `"timeout"` and `"unknown"`. Comparing it with `"pased"` fails inspection before a tool can run. Other closed fields are `Manifest.adapter` (`ProjectAdapter`), `Error.code` (`ErrorCode`), `Temperature.source` (`TemperatureSource`) and the index and worktree codes in `Change` (`GitStatus`).
 
-`User?` accepts a user or `null`. Use `users.get(i)?.name ?? "unknown"` for a lazy fallback. `get` returns null outside the array while `users[i]` traps. A parameter check such as `if name != null` narrows the parameter inside the branch. Local variables that permit reassignment keep their declared type.
+`User?` accepts a user or `null`. Use `users.get(i)?.name ?? "unknown"` for a lazy fallback. `get` returns null outside the array while `users[i]` traps. A check such as `if name != null` narrows a parameter or local inside the branch. It also narrows the code after a guard that returns early on null. Short-circuit conditions, loop guards and comprehension filters carry the same guarantee to the code they guard.
+
+```jialat
+function next(xs: int[]): int {
+  let v = xs.get(0)
+  if v == null { return 0 }
+  return v + 1
+}
+```
+
+Assignments must respect the original type and invalidate prior narrowing. After a branch, only facts shared by every continuing path survive. A loop that can reassign a local must establish its non-null value on each iteration.
 
 ## Saved scripts
 

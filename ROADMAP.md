@@ -74,7 +74,7 @@ Build a complete path from typed data through local computation to an explicitly
 ### Type checking for 0.3
 
 - [x] Check named string choices, including `Tests.status`, during inspection and JSON decoding. Reject impossible comparisons and require exhaustive matches.
-- [ ] Narrow a checked local until a reachable reassignment invalidates the check. Cover branch joins and loop iterations.
+- [x] Narrow a checked local until a reachable reassignment invalidates the check. Cover branch joins and loop iterations.
 - [ ] Add `Map<K, V>` with nullable lookup for missing keys.
 - [ ] Infer callback parameter types from the collection and check every callback body for `map`, `filter` and `sortBy`. Use generic signatures internally. Defer user-defined generics until the evaluation demonstrates a need.
 

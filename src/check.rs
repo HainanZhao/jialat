@@ -360,7 +360,8 @@ struct Checker<'a, 'b> {
     item: &'a Item,
     program: &'a Program,
     names: BTreeMap<String, Ty>,
-    mutable: BTreeSet<String>,
+    // Assignment always uses the declared type, even in a narrowed branch.
+    mutable: BTreeMap<String, Ty>,
     info: Contract,
     inline: bool,
 }
@@ -502,10 +503,16 @@ impl Checker<'_, '_> {
         };
         let ty = self.expr(source, false)?.element()?;
         self.bind(name, ty.clone())?;
-        if let Some(pred) = guard {
+        let out = if let Some(pred) = guard {
             self.expect(pred, &Ty::Bool)?;
-        }
-        let out = self.expr(body, false)?;
+            let saved = self.names.clone();
+            self.refine(pred, true);
+            let result = self.expr(body, false)?;
+            self.names = saved;
+            result
+        } else {
+            self.expr(body, false)?
+        };
         ensure!(out != Ty::Hits, "use count() on search results");
         self.names.remove(name);
         if let Some((kind, id)) = reduce {
@@ -649,7 +656,16 @@ impl Checker<'_, '_> {
                     self.expect(r, &inner)?;
                     return Ok(*inner);
                 }
-                let b = self.expr(r, false)?;
+                let b = if matches!(op.as_str(), "and" | "or") {
+                    // Only the short-circuit path that evaluates r can reach it.
+                    let saved = self.names.clone();
+                    self.refine(l, op == "and");
+                    let rhs = self.expr(r, false)?;
+                    self.names = saved;
+                    rhs
+                } else {
+                    self.expr(r, false)?
+                };
                 if matches!(op.as_str(), "==" | "!=") {
                     for (ty, other, expression) in [(&a, &b, r.as_ref()), (&b, &a, l.as_ref())] {
                         if let Some(name) = self.program.records.literal_type(ty) {
@@ -846,14 +862,64 @@ impl Checker<'_, '_> {
             }
         })
     }
-    fn block(&mut self, stmts: &[Stmt], in_loop: bool) -> Result<()> {
+    // Apply only facts implied by the chosen edge. In particular, a true
+    // disjunction says nothing about which operand succeeded.
+    fn refine(&mut self, cond: &Expr, positive: bool) {
+        match cond {
+            Expr::Not(inner) => self.refine(inner, !positive),
+            Expr::Binary(op, a, b) if (positive && op == "and") || (!positive && op == "or") => {
+                self.refine(a, positive);
+                self.refine(b, positive);
+            }
+            Expr::Binary(op, a, b) if (positive && op == "!=") || (!positive && op == "==") => {
+                if let (Expr::Var(name), Expr::Null) | (Expr::Null, Expr::Var(name)) =
+                    (a.as_ref(), b.as_ref())
+                {
+                    if let Some(Ty::Optional(inner)) = self.names.get(name) {
+                        self.names.insert(name.clone(), *inner.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // A loop may start another iteration with any value written by its
+    // body. Drop stale assumptions before checking the condition and body.
+    fn forget_writes(&mut self, stmts: &[Stmt]) {
+        for (_, stmt) in stmts {
+            match stmt {
+                Statement::Set(name, _) => {
+                    if let Some(declared) = self.mutable.get(name) {
+                        self.names.insert(name.clone(), declared.clone());
+                    }
+                }
+                Statement::If(_, yes, no) => {
+                    self.forget_writes(yes);
+                    self.forget_writes(no);
+                }
+                Statement::Loop(_, _, body) | Statement::While(_, body) => self.forget_writes(body),
+                _ => {}
+            }
+        }
+    }
+
+    fn block(
+        &mut self,
+        stmts: &[Stmt],
+        in_loop: bool,
+        edge: Option<(&Expr, bool)>,
+    ) -> Result<BTreeMap<String, Ty>> {
         let saved = (self.names.clone(), self.mutable.clone());
+        if let Some((cond, positive)) = edge {
+            self.refine(cond, positive);
+        }
         for (line, s) in stmts {
             self.statement(s, in_loop)
                 .with_context(|| format!("line {line}"))?;
         }
-        (self.names, self.mutable) = saved;
-        Ok(())
+        self.mutable = saved.1;
+        Ok(std::mem::replace(&mut self.names, saved.0))
     }
     fn statement(&mut self, s: &Statement, in_loop: bool) -> Result<()> {
         use Statement::*;
@@ -870,12 +936,17 @@ impl Checker<'_, '_> {
                     !self.kernel || ty == Ty::Float,
                     "kernel locals must be float64"
                 );
-                self.bind(n, ty)?;
-                self.mutable.insert(n.clone());
+                self.bind(n, ty.clone())?;
+                self.mutable.insert(n.clone(), ty);
             }
             Set(n, x) => {
-                ensure!(self.mutable.contains(n), "'{n}' is undeclared or read-only");
-                self.expect(x, &self.names[n].clone())?;
+                let declared = self
+                    .mutable
+                    .get(n)
+                    .with_context(|| format!("'{n}' is undeclared or read-only"))?
+                    .clone();
+                self.expect(x, &declared)?;
+                self.names.insert(n.clone(), declared);
             }
             Loop(it, source, body) => {
                 ensure!(!self.kernel || !in_loop, "nested kernel loops unsupported");
@@ -884,37 +955,36 @@ impl Checker<'_, '_> {
                     .get(source)
                     .with_context(|| format!("unknown array {source}"))?
                     .element()?;
+                self.forget_writes(body);
                 self.bind(it, t)?;
-                self.block(body, true)?;
+                self.block(body, true, None)?;
                 self.names.remove(it);
             }
             If(cond, yes, no) => {
                 self.expect(cond, &Ty::Bool)?;
-                let mut narrow = None;
-                if let Expr::Binary(op, a, b) = cond {
-                    if let (Expr::Var(name), Expr::Null) = (a.as_ref(), b.as_ref()) {
-                        if !self.mutable.contains(name) && matches!(op.as_str(), "==" | "!=") {
-                            if let Some(Ty::Optional(inner)) = self.names.get(name) {
-                                narrow = Some((name.clone(), *inner.clone(), op == "!="));
-                            }
-                        }
+                let then_types = self.block(yes, in_loop, Some((cond, true)))?;
+                let else_types = self.block(no, in_loop, Some((cond, false)))?;
+                let then_exits = exits(yes);
+                let else_exits = exits(no);
+                // Only outer bindings can survive the merge. Every path that
+                // continues must agree on a narrower type.
+                for (name, ty) in &mut self.names {
+                    let a = &then_types[name];
+                    let b = &else_types[name];
+                    if then_exits {
+                        *ty = b.clone();
+                    } else if else_exits || a == b {
+                        *ty = a.clone();
+                    } else if let Some(declared) = self.mutable.get(name) {
+                        *ty = declared.clone();
                     }
-                }
-                for (branch, positive) in [(yes, true), (no, false)] {
-                    let saved = self.names.clone();
-                    if let Some((name, ty, sign)) = &narrow {
-                        if *sign == positive {
-                            self.names.insert(name.clone(), ty.clone());
-                        }
-                    }
-                    self.block(branch, in_loop)?;
-                    self.names = saved;
                 }
             }
             While(cond, body) => {
                 ensure!(!self.kernel, "while is task-only");
+                self.forget_writes(body);
                 self.expect(cond, &Ty::Bool)?;
-                self.block(body, true)?;
+                self.block(body, true, Some((cond, true)))?;
             }
             Break | Continue => ensure!(in_loop && !self.kernel, "expected a task loop"),
             Throw(code, message) => {
@@ -946,6 +1016,16 @@ impl Checker<'_, '_> {
     }
 }
 
+fn exits(body: &[Stmt]) -> bool {
+    body.iter().any(|(_, stmt)| match stmt {
+        Statement::Return(_) | Statement::Break | Statement::Continue | Statement::Throw(..) => {
+            true
+        }
+        Statement::If(_, yes, no) => exits(yes) && exits(no),
+        _ => false,
+    })
+}
+
 fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Summary> {
     if let Some(summary) = analysis.done.get(&item.name) {
         return Ok(summary.clone());
@@ -964,7 +1044,7 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
         early: vec![],
         in_text: false,
         names: BTreeMap::new(),
-        mutable: BTreeSet::new(),
+        mutable: BTreeMap::new(),
         info: Contract::default(),
         inline: item.name == "$script" || (item.task && item.name == "$eval"),
     };

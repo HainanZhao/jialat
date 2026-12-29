@@ -3115,3 +3115,6 @@ mod capture;
 
 #[path = "cli/choices.rs"]
 mod choices;
+
+#[path = "cli/narrowing.rs"]
+mod narrowing;
