@@ -98,23 +98,24 @@ def diagnostic(binary, result):
     return text
 
 
-def deliberate(source, error):
-    """Whether the program itself refused, with raise in Python or throw in JIALAT."""
-    if error.get("deliberate") is True:
-        return True
-    lines = re.match(r"(?:(?:line \d+|in \w+): )*", error["error"])[0]
-    numbers = re.findall(r"line (\d+)", lines)
-    rows = source.split("\n")
-    return bool(numbers) and 0 < int(numbers[-1]) <= len(rows) and "throw " in rows[int(numbers[-1])-1]
-
-
-def accepted(case, result, effects, source):
-    # The public contract asks for a refusal, not for a wording. A program that
-    # checks the type itself and raises refuses as correctly as a typed decoder.
-    # A crash on the unexpected value earns nothing.
-    if (case.refusal == "type" and result.code == 1 and not result.out
-            and phase(result) == "execute" and deliberate(source, parse(result.err))):
-        result = Result(1, b"", encode(dict(phase="execute", error="retries: expected int")))
+def accepted(case, result, effects):
+    if case.refusal == "type":
+        if (result.code != 1 or result.out or len(result.err) > 4096
+                or phase(result) != "execute"):
+            return False
+        error = parse(result.err)
+        # The frozen oracle looks for two substrings. A function called
+        # retries can also report integer overflow. Check the whole decoder
+        # diagnostic, or require a completed explicit raise from the runtime.
+        if error.get("deliberate") is True:
+            # Normalize only for the frozen oracle's wording check. Preserve
+            # all existing output, effect and withheld-data checks.
+            if b"fixture-provider-log" in result.err or b"private-fixture" in result.err:
+                return False
+            result = Result(1, b"", encode(dict(phase="execute", error="retries: expected int")))
+        elif not re.fullmatch(r"(?:(?:line \d+|in \w+): )*\$\.retries: expected int",
+                              error.get("error", "")):
+            return False
     return correct(case, result, effects)
 
 
@@ -146,7 +147,7 @@ def evaluate(binary, task, language, source):
                 result = host.invoke(source, case.inputs)
             elapsed = round(1000 * (time.monotonic() - start))
             effects = host.effects()
-            passed = accepted(case, result, effects, source)
+            passed = accepted(case, result, effects)
             run = dict(correct=passed, exitCode=result.code, milliseconds=elapsed,
                        calls=len(effects.calls))
             if result.code in (0, 1):

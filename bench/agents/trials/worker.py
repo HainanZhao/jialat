@@ -138,8 +138,17 @@ def main():
                 line = tb.tb_lineno
             # True for raise and assert in the submission. A crash stops at
             # another instruction or inside a library.
-            deliberate = inside and code.co_code[tb.tb_lasti] == opmap["RAISE_VARARGS"]
+            offset = tb.tb_lasti
+            deliberate = (inside and 0 <= offset < len(code.co_code) - 1
+                          and code.co_code[offset] == opmap["RAISE_VARARGS"]
+                          and code.co_code[offset + 1] in (1, 2))
             tb = tb.tb_next
+        # CPython raises TypeError at the same opcode for invalid raise
+        # operands. Check those diagnostics locally without exporting them.
+        if type(exc) is TypeError and exc.args in (
+                ("exceptions must derive from BaseException",),
+                ("exception causes must derive from BaseException",)):
+            deliberate = False
         send("exception", type(exc).__name__, line, deliberate)
 
 

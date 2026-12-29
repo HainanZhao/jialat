@@ -92,6 +92,7 @@ fn apply(source: &str, edits: &[Edit]) -> Result<(Vec<usize>, String)> {
         end = at + edit.old.len();
     }
     text.push_str(&source[end..]);
+    ensure!(text != source, "edits leave the file unchanged");
     Ok((found, text))
 }
 
@@ -305,4 +306,5 @@ fn edits_to_one_file_use_original_positions_and_cannot_overlap() {
     assert_eq!((found, text.as_str()), (vec![8, 0], "1 two one"));
     assert!(apply("abc", &[edit("ab", "x"), edit("bc", "y")]).is_err());
     assert!(apply("abc", &[edit("ab", "x"), edit("ab", "y")]).is_err());
+    assert!(apply("abc", &[edit("a", "ab"), edit("bc", "c")]).is_err());
 }
