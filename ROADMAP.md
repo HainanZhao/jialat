@@ -23,7 +23,7 @@ SSH as experimental until their integration tests pass on disposable hosts.
 
 1. **Bound each run.** Add a peak memory limit and verify cancellation during large nested allocations. Test uninterruptible filesystem calls on isolated hosts.
 2. **Verify correctness and privacy.** Compare native and interpreted outcomes across generated inputs. Exercise malformed source, deep records, file rotation, aliases and sensitive data in every adapter. Require controlled errors and no partial answers.
-3. **Test adapters independently.** Exercise SSH host verification, connection loss, cron conflicts and rollback on disposable hosts. Document supported filesystems, missing sensors and platform-specific limitations.
+3. **Test adapters independently.** Exercise cron conflicts and rollback on disposable hosts. Repeat the loopback SSH checks against an independent host. Document supported filesystems, missing sensors and platform-specific limitations.
 4. **Qualify a release.** Require a green Linux, Windows and macOS matrix for the exact commit. Verify the license and bundled dependency notices, sign packages, and check installation, upgrade and rollback on clean hosts. Keep a tested previous binary available.
 
 ### Agent workflow progress
@@ -57,10 +57,10 @@ Build a complete path from typed data through local computation to an explicitly
 
 - [x] 0.2 provides local system info, volume capacity and CPU temperature with explicit availability. The host selects the volume and optional sensor file.
 - [x] 0.2 separates cron previews from installation. Require a host-approved program and schedule, refuse unreadable existing tables and test idempotence on a fake crontab.
-- [x] 0.2 supports SSH system, disk, memory, uptime and temperature queries via a host-provided client and alias. Validate the returned record and test with an isolated transport fixture.
-- [ ] Test Linux sensors and disk capacity on hardware. Add native Mac and Windows providers where available. Measure compatibility with quotas, removable volumes and missing sensors.
+- [x] 0.2 supports SSH system, disk, memory, uptime and temperature queries via a host-provided client and alias. Validate response types and exercise all five operations against an isolated OpenSSH server, including disconnect and unknown-host errors.
+- [ ] Test Linux sensors and disk capacity on hardware. Add native Windows providers where available. Measure compatibility with quotas, removable volumes and missing sensors.
 - [ ] Add scheduling backends for launchd and Windows Task Scheduler. Design owned job IDs, conditional updates and removal. Exercise first-use, conflicting changes, timezone changes and failures on disposable hosts.
-- [ ] Extend the process supervisor in 0.5 to manage child trees, timeouts and cancellation. Test against a disposable SSH server, then add scoped file transfers. Keep credential selection, network policy and host verification in the host.
+- [ ] Add scoped SSH file transfers after independent host testing. Keep credential selection, network policy and host verification in the host.
 
 ## 0.3 · Reusable typed code
 

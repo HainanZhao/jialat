@@ -48,7 +48,7 @@ ForceCommand {shlex.quote(str(force))}
 """)
 
 
-def check(root, binary, method, trusted=True):
+def check(root, binary, method, scenario="trusted"):
     # Only accept a single local connection. No system SSH service or user
     # configuration is modified. Both processes exit after this one request.
     with socket.socket() as server:
@@ -69,12 +69,22 @@ def check(root, binary, method, trusted=True):
   UpdateHostKeys no
   ControlMaster no
 """)
-        args = [binary, "eval", f"remote.{method}()", "--allow", f"remote.{method}",
+        source = ["eval", f"remote.{method}()"]
+        if method == "info":
+            source = [Path(__file__).resolve().parents[1] / "examples/remote.jlt",
+                      "--require-permissions"]
+        args = [binary, *source, "--allow", f"remote.{method}",
                 "--ssh-client", executable("ssh"), "--ssh-config", config,
                 "--ssh-host", "local-fixture", "--deadline-ms", "12000"]
         with subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as client:
             conn, _ = server.accept()
             server.close()
+            if scenario == "disconnected":
+                conn.close()
+                out, _ = client.communicate(timeout=15)
+                if client.returncode != 1 or out:
+                    raise RuntimeError("unexpected output after disconnect")
+                return
             with conn, subprocess.Popen([executable("sshd"), "-i", "-e", "-f", root / "sshd.conf"],
                                         stdin=conn, stdout=conn, stderr=subprocess.DEVNULL) as peer:
                 conn.close()
@@ -85,7 +95,7 @@ def check(root, binary, method, trusted=True):
                     for proc in (client, peer):
                         if proc.poll() is None:
                             proc.kill()
-    if not trusted:
+    if scenario == "untrusted":
         if client.returncode != 1 or out:
             raise RuntimeError("unverified host did not fail closed")
         return
@@ -105,8 +115,10 @@ def main(binary):
         setup(root, binary)
         for method in METHODS:
             check(root, binary, method)
+        check(root, binary, "info", scenario="disconnected")
+        print("dropped connection rejected")
         (root / "known").write_text("")
-        check(root, binary, "info", trusted=False)
+        check(root, binary, "info", scenario="untrusted")
         print("unknown host rejected")
 
 

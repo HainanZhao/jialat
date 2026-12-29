@@ -1,0 +1,111 @@
+"""Exercise the installed CLI against disposable jobs and a local Git workspace."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import local_ssh
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+def require(condition, description):
+    if not condition:
+        raise RuntimeError(description)
+
+
+def check(binary, node, root):
+    git = local_ssh.executable("git")
+    repo = root / "work tree"
+    out = root / "reports"
+    repo.mkdir()
+    out.mkdir()
+    checked = set()
+
+    def script(name, *flags, args=None, ask=False):
+        cmd = [binary] + (["ask"] if ask else [])
+        cmd += [EXAMPLES / f"{name}.jlt", "--deadline-ms", "20000", *flags]
+        if not ask:
+            cmd.append("--require-permissions")
+        if args is not None:
+            cmd += ["--args", json.dumps(args)]
+        run = subprocess.run(cmd, cwd=root, env=dict(PATH=""), capture_output=True, timeout=25)
+        require(run.returncode == 0, f"{name} failed with status {run.returncode}")
+        checked.add(name)
+        return json.loads(run.stdout)
+
+    (repo / "src").mkdir()
+    (repo / "src/main.rs").write_text("// TODO add tests\n")
+    (repo / "AGENTS.md").write_text("local fixture\n")
+    (repo / "Cargo.toml").write_text("")
+    (repo / "request.json").write_text('{"id":1,"name":"sample"}')
+    (repo / "job.log").write_text("begin\nERROR: example\n")
+    (repo / "job.exit").write_text("7\n")
+    with (repo / "artifact.bin").open("wb") as f:
+        f.truncate(11 * 1024 * 1024)
+    shutil.copyfile(EXAMPLES / "latency.json", repo / "latency.json")
+    read = ["--root", repo]
+    require(script("compute", args={"values": [2, 3, 4]}) == 29, "JIT")
+    require(script("latency", *read, args={"path": "latency.json", "limitMs": 100}) == 55,
+            "typed decode")
+    require(script("input", *read) == {"id": 1, "name": "sample", "limit": 10}, "typed request")
+    require(script("cleanup", *read)[0]["path"] == "artifact.bin", "file listing")
+    require(script("oversized", *read, "--allow", "repo.files", ask=True), "boolean question")
+    require(script("workspace", *read)["todos"] == 1, "workspace search")
+    report = script("report", *read, "--write-root", out, args={"minBytes": 1})
+    require(report[0]["path"] == "job.log" and
+            json.loads((out / "large.json").read_text()) == report, "published report")
+    require(script("ready", *read, "--allow", "repo.waitText", "--wait-ms", "100",
+                   args={"path": "job.log", "marker": "ERROR"}, ask=True), "marker")
+    result = script("build", *read)
+    require(result["exitCode"] == 7 and result["failures"][0]["line"] == 2, "failure evidence")
+    cursor = script("log", *read, args={"path": "job.log"})["next"]
+    with (repo / "job.log").open("a") as f:
+        f.write("done\n")
+    page = script("log", *read, args={"path": "job.log", "after": cursor})
+    require(page["lines"] == [{"line": 3, "text": "done\n"}], "incremental log")
+    require(script("health", "--os", "--os-root", repo)["availableBytes"] > 0, "disk")
+    require(not script("cron", "--cron-program", "/bin/echo")["installed"], "cron preview")
+    run = script("diagnostics", "--tool", sys.executable, "--tool-args",
+                 json.dumps(["-c", "print('error: example')"]))
+    require(run["complete"] and run["errors"] == ["error: example"], "child diagnostics")
+
+    def git_run(*args):
+        subprocess.run([git, *args], cwd=repo, env=dict(PATH=os.defpath, HOME=str(root),
+                       GIT_CONFIG_NOSYSTEM="1"), check=True, capture_output=True, timeout=10)
+
+    git_run("init", "-q")
+    git_run("add", "--", "src/main.rs")
+    vcs = ["--git-client", git, "--git-root", repo]
+    require("src/main.rs" in script("review", *vcs)["staged"], "Git staged paths")
+    runner = [*vcs, "--test-program", node, "--test-args", '["--test","--test-reporter=tap"]',
+              "--test-files", "**/*.test.ts", "--project-root", repo]
+    require(script("changed", *runner)["status"] == "skipped", "empty test selection")
+    path = repo / "src/-sample π.test.ts"
+    for condition, status in (("true", "passed"), ("false", "failed")):
+        path.write_text("const test = require('node:test');\n"
+                        "test('example', () => { if (!" + condition + ") throw Error('ERROR'); });\n")
+        git_run("add", "--", str(path.relative_to(repo)))
+        require(script("changed", *runner)["status"] == status, "changed test " + status)
+    require(script("find", *read, args={"text": "ERROR"}) == 1, "literal search")
+    # The SSH fixture runs separately. These two examples describe future features.
+    names = {p.stem for p in EXAMPLES.glob("*.jlt")} - {"remote", "issues", "verify"}
+    require(checked == names, f"Update smoke checks for {sorted(names ^ checked)}")
+    print(f"{len(checked)} local examples passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", nargs="?", default="jialat")
+    parser.add_argument("--node", default="node")
+    parser.add_argument("--ssh", action="store_true", help="run isolated loopback OpenSSH checks")
+    opts = parser.parse_args()
+    cli = local_ssh.executable(opts.binary)
+    with tempfile.TemporaryDirectory(prefix="jialat-local-") as tmp:
+        check(cli, local_ssh.executable(opts.node), Path(tmp))
+    if opts.ssh:
+        local_ssh.main(cli)

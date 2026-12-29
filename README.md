@@ -122,7 +122,7 @@ cargo build --release --locked
 ./target/release/jialat examples/latency.jlt --root examples --allow repo.read --args '{"path":"latency.json","limitMs":100}'
 ```
 
-The last command returns `55.0`, the total milliseconds over budget. On Windows use `target\release\jialat.exe`. See the [runtime guide](runtime.md) for PowerShell examples and platform limits.
+The last command returns `55.0`, the total milliseconds over budget. On Windows use `target\release\jialat.exe`. See the [runtime guide](runtime.md) for PowerShell examples and platform limits. You can also [check the installed CLI locally](runtime.md#test-the-installed-cli-locally).
 
 ## Select failed tests for retry
 

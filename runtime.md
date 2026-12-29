@@ -344,7 +344,7 @@ J=./target/release/jialat
 For an end-to-end check on macOS with OpenSSH installed, run
 `python3 -B tools/local_ssh.py target/release/jialat` as an ordinary user.
 It uses disposable keys and one loopback connection per operation, runs
-the five fixed telemetry requests and verifies unknown-host rejection.
+the five fixed telemetry requests, drops one connection and verifies unknown-host rejection.
 It leaves the system SSH service, user configuration and known hosts alone.
 
 ## Search behavior
@@ -367,6 +367,24 @@ python3 tools/acceptance.py target/release/jialat
 On Windows the native Cargo build produces `target\release\jialat.exe`. The optional [acceptance driver](tools/acceptance.py) uses Python's standard library to run the child with an empty PATH and check its answers. The [Rust integration tests](tests/cli.rs) also clear PATH, including checks for malformed data, rejected access, links on Unix, previews, ignore rules, input over stdin and a generated function called twice with different arguments.
 
 The prototype has no global execution deadline or memory budget. Use trusted scripts and inputs.
+
+### Test the installed CLI locally
+
+On macOS with Python 3.9+, Git, Node 22.18+ and OpenSSH, run the following
+from a trusted checkout. The argument to `--node` also works if your shell
+loads Node through a version manager.
+
+```sh
+python3 -B tools/check_local.py --node "$(node -p process.execPath)" --ssh
+```
+
+The [local check](tools/check_local.py) uses `jialat` from PATH. Pass
+`target/release/jialat` as the first argument to check a new build. It
+creates a temporary Git repository and exercises the runnable examples with
+a cleared PATH, including a real passing and failing test, log continuation,
+scoped output and a cron preview. Omit `--ssh` to skip the loopback service.
+No existing checkout or schedule is modified. The editing and module
+examples remain proposals.
 
 ### Test an unsigned release candidate
 
