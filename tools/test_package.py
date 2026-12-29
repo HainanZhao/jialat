@@ -1,9 +1,10 @@
 import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import tarfile
 import unittest
 
-from package import FILES, ROOT, archive, unpack
+from package import FILES, ROOT, archive, artifact_name, unpack
 
 
 class PackagingTests(unittest.TestCase):
@@ -50,6 +51,28 @@ class PackagingTests(unittest.TestCase):
         unpack(self.package, self.digest, "jialat", self.payload, self.folder)
         for name, data in self.payload.items():
             self.assertEqual((self.folder / name).read_bytes(), data)
+
+    def test_archive_names_and_tag(self):
+        for system in ("macos", "linux", "windows"):
+            for arch in ("aarch64", "x86_64"):
+                ext = "zip" if system == "windows" else "tar.gz"
+                self.assertEqual(artifact_name("1.2.3", system, arch, "v1.2.3"),
+                                 f"jialat-1.2.3-{system}-{arch}.{ext}")
+        for tag in ("1.2.3", "v1.2.2", "latest"):
+            with self.assertRaisesRegex(ValueError, "release tag"):
+                artifact_name("1.2.3", "linux", "x86_64", tag)
+
+    def test_stable_posix_archive_with_executable_at_root(self):
+        path = self.folder / "example.tar.gz"
+        archive(path, "jialat", self.payload)
+        data = path.read_bytes()
+        with tarfile.open(path, "r:gz") as tar:
+            self.assertEqual(tar.getnames(), sorted(self.payload))
+            self.assertEqual(tar.getmember("jialat").mode, 0o755)
+        archive(path, "jialat", dict(reversed(list(self.payload.items()))))
+        self.assertEqual(data, path.read_bytes())
+        unpack(path, hashlib.sha256(data).hexdigest(), "jialat", self.payload, self.folder)
+        self.assertEqual((self.folder / "jialat").read_bytes(), b"bin")
 
     def test_changed_archive_rejected_before_extraction(self):
         self.package.write_bytes(self.data + b"unexpected")

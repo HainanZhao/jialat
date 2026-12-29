@@ -84,17 +84,29 @@ Mistakes stop the script before it touches anything:
 
 Declaring a permission does not grant it. The host must also list it in `--allow`. To run only the exact source you reviewed, [pin its hash](runtime.md#permissions).
 
-## Quick start
+## Install
 
-You need stable Rust and a 64-bit machine.
+Until the first release, build JIALAT from source. The planned installers will provide both `jialat` and the shorter `jlt` and keep earlier versions for rollback.
+
+### Build from source
+
+You need stable Rust and a 64-bit machine. On Windows, the program is `target\release\jialat.exe`.
 
 ```sh
 cargo build --release --locked
-./target/release/jialat eval 'repo.search("return", inFiles: "**/*.jlt").count()' --root examples
-./target/release/jialat examples/latency.jlt --root examples --allow repo.read --args '{"path":"latency.json","limitMs":100}'
+export PATH="$PWD/target/release:$PATH"
 ```
 
-The last command returns `55.0`, the total milliseconds over the limit. On Windows, use `target\release\jialat.exe` and see the [PowerShell examples](runtime.md#run-a-program).
+## Quick start
+
+Run these from a copy of this repository:
+
+```sh
+jialat eval 'repo.search("return", inFiles: "**/*.jlt").count()' --root examples
+jialat examples/latency.jlt --root examples --allow repo.read --args '{"path":"latency.json","limitMs":100}'
+```
+
+The last command returns `55.0`, the total milliseconds over the limit. On Windows, see the [PowerShell examples](runtime.md#run-a-program).
 
 | Command | What it does |
 | --- | --- |

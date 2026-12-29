@@ -673,12 +673,25 @@ No existing checkout or schedule is modified. The Issues check starts the packag
 On a native 64-bit build host with Rust 1.101.0 and Python 3.9 or newer, run
 `python3 -B tools/package.py`. It builds the locked release with local build
 paths remapped, packages the executable, runtime guide, runnable examples and optional local checks,
-then verifies the ZIP, inspects every script and runs the extracted executable from a clean directory
-with an empty PATH. The ZIP and its SHA-256 sidecar appear under `dist/`
-only after the checks pass. The checksum detects changes against a trusted
-digest. Publishing and signing are separate release steps.
+then verifies the archive, inspects every script and runs the extracted executable
+with an empty PATH. It also installs from a temporary local mirror into an isolated
+directory and checks both `jialat` and `jlt`, offline reinstallation, JIT execution,
+child launch and timeout. This requires `sh`, `curl`, `tar` and a SHA-256 utility on
+macOS and Linux, or Windows PowerShell on Windows.
 
-Each ZIP includes JIALAT's `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
+The archive and its `.sha256` sidecar appear under `dist/` after the checks pass.
+macOS and Linux use `jialat-VERSION-OS-ARCH.tar.gz` and Windows uses
+`jialat-VERSION-windows-ARCH.zip`. A GitHub tag build requires `vVERSION` to match
+the executable and Cargo manifest. A checksum detects changes against a trusted
+digest. Signing, provenance and publication are separate release steps.
+
+On Linux, set `JIALAT_LINUX_MUSL=1` to exercise the static release build locally.
+Install the native `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`
+Rust target and provide `readelf`. Linux tag builds require this path. The packager
+rejects a dynamic loader or shared library dependency. Compatibility with older
+distributions still needs a native run there.
+
+Each archive includes JIALAT's `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
 Run `python3 -B tools/notices.py` to review the notices separately.
 The generator uses `cargo metadata --locked` across all targets, so Cargo
 may download crates for other platforms on first use. It includes build
