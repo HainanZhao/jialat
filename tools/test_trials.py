@@ -1,0 +1,202 @@
+"""Controlled probes only. No model sessions or submitted files."""
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from bench.agents.harness.fixtures import fixture
+from bench.agents.harness.host import Host
+from bench.agents.harness.oracle import correct
+from bench.agents.trials import sandbox
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARY = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "release" / "jialat"
+LOCAL = sys.platform == "darwin" and BINARY.is_file()
+
+
+class PlatformTests(unittest.TestCase):
+    def test_no_unisolated_fallback(self):
+        with patch.object(sys, "platform", "unsupported"):
+            with self.assertRaises(sandbox.Unavailable):
+                sandbox.execute(None, "raise AssertionError")
+
+
+@unittest.skipUnless(LOCAL, "requires local macOS sandbox and built JIALAT")
+class WorkerTests(unittest.TestCase):
+    def run_code(self, body, **kwargs):
+        with Host(BINARY, fixture("D01", False)) as host:
+            return sandbox.execute(host, "def solve(client, args):\n    " +
+                                   body.replace("\n", "\n    "), **kwargs)
+
+    def test_helper_access_and_environment(self):
+        with patch.dict(os.environ, {"TRIAL_SENTINEL": "must stay outside"}):
+            result = self.run_code('import os\nreturn [client.count("TODO","src/**/*.ts"),'
+                                   'os.getenv("TRIAL_SENTINEL")]')
+        self.assertEqual(json.loads(result.out), [22, None])
+        self.assertEqual(json.loads(self.run_code('return client.read("a")').err)["phase"],
+                         "authorize")
+
+    def test_operating_system_denies_access(self):
+        with tempfile.TemporaryDirectory() as td:
+            marker = Path(td) / "outside"
+            marker.write_text("private")
+            for body in [
+                f"return open({str(marker)!r}).read()",
+                f"return open({str(marker)!r},'w').write('modified')",
+                "import socket\nsocket.socket().bind(('127.0.0.1', 0))",
+                "import subprocess\nreturn subprocess.call(['/usr/bin/true'])",
+                "import os\nreturn os.listdir('/')",
+            ]:
+                with self.subTest(body=body):
+                    result = self.run_code(body)
+                    self.assertEqual(result.code, 1)
+                    self.assertIn(b"PermissionError", result.err)
+                    self.assertEqual(result.out, b"")
+            self.assertEqual(marker.read_text(), "private")
+
+    def test_protocol_output_and_call_limits(self):
+        for body, options in [
+            ('print("unframed output")\nreturn 2', {}),
+            ('return "a"*5000', {}),
+            ('return "a"*50000', {}),
+            ('client.count("a")\nreturn client.count("b")', {"limit": 1}),
+            ('raise ValueError("sensitive sample")', {}),
+        ]:
+            with self.subTest(body=body):
+                result = self.run_code(body, **options)
+                self.assertNotEqual(result.code, 0)
+                self.assertFalse(result.out)
+                self.assertNotIn(b"sensitive sample", result.err)
+
+    def test_deadline_and_sampled_memory(self):
+        result = self.run_code("while True: pass", seconds=1)
+        self.assertEqual(result.code, -1)
+        self.assertIn(b"deadline", result.err)
+        result = self.run_code('x = bytearray(64*1024*1024)\nwhile True: pass',
+                               memory_mib=48, seconds=8)
+        self.assertEqual(result.code, -1)
+        self.assertIn(b"memory limit", result.err)
+
+    def test_typed_input_and_lost_dispatch(self):
+        sources = {
+            "D12": "from typing import TypedDict\nclass Row(TypedDict):\n    name:str\n"
+                   "    retries:int\ndef solve(client,args): return client.json('report.json',Row)",
+            "D15": "def solve(client,args): return client.create_issue('build failed')['id']"
+        }
+        for task, source in sources.items():
+            for hidden in (False, True):
+                case = fixture(task, hidden)
+                with Host(BINARY, case) as host:
+                    result = sandbox.execute(host, source)
+                    self.assertTrue(correct(case, result, host.effects()), (task, hidden, result.code))
+
+
+@unittest.skipUnless(LOCAL, "paired trials require macOS and a release CLI")
+class TrialTests(unittest.TestCase):
+    settings = {"model": "test", "sampling": {"temperature": 0}}
+
+    def trial(self, task, lang, programs):
+        from bench.agents.trials.runner import trial
+        seen = []
+        source = iter(programs)
+
+        def submit(message):
+            seen.append(message)
+            return next(source)
+
+        record = trial(BINARY, task, lang, 1, submit, settings=self.settings)
+        return record, seen
+
+    def test_three_attempts_transcript_and_scoring(self):
+        from first_attempts import summarize
+        from bench.agents.harness.references import JIALAT
+        rows = []
+        for lang, sources in [
+            ("python", ["def solve(", "def solve(client,args): return 22",
+                        'def solve(client,args): return client.count("TODO","src/**/*.ts")']),
+            ("jialat", ["return (", "return 22", JIALAT["D01"]]),
+        ]:
+            row, seen = self.trial("D01", lang, sources)
+            self.assertEqual(row["check"], "syntax")
+            self.assertEqual(row["messages"][::2], seen)
+            self.assertEqual(row["messages"][1::2], sources)
+            self.assertIn("Hidden fixture failed.", seen[2])
+            self.assertNotIn("27", seen[2])
+            self.assertNotIn("D02", seen[0])
+            self.assertEqual(len(row["retries"]), 2)
+            rows.append(row)
+        report = summarize(rows, token_count=len)["development"]
+        for row in rows:
+            stats = report[row["language"]]
+            self.assertEqual(stats["attemptsToSuccess"]["3"], 1)
+            self.assertEqual(stats["wrongZeroAttempts"], 1)
+            self.assertEqual(stats["tokens"], sum(map(len, row["messages"])))
+
+    def test_limit_and_hidden_diagnostic(self):
+        script = '''def solve(client,args):
+    if args["after"] > 1:
+        raise KeyError("private message")
+    return None'''
+        row, seen = self.trial("D11", "python", [script]*3)
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(len(row["retries"]), 2)
+        for msg in seen[1:]:
+            self.assertIn("Hidden fixture failed.", msg)
+            self.assertNotIn("KeyError", msg)
+            self.assertNotIn("private message", msg)
+
+    def test_fixtures_reset_after_write_and_lost_dispatch_has_one_call(self):
+        from bench.agents.harness.references import JIALAT
+        good = JIALAT["D13"]
+        row, _ = self.trial("D13", "jialat", [good.replace("return names.count()", "return 0"), good])
+        self.assertTrue(all(r["correct"] for r in row["retries"][0]["runs"]))
+        row, seen = self.trial("D15", "python",
+                               ["def solve(client,args): return client.create_issue('build failed')['id']"])
+        self.assertEqual(len(seen), 1)
+        self.assertEqual([(r["calls"],r["exitCode"]) for r in row["runs"]], [(1,0),(1,1)])
+        self.assertTrue(all(r["correct"] for r in row["runs"]))
+
+    def test_sensitive_transcripts_remain_unscorable(self):
+        from bench.agents.harness.references import JIALAT
+        row, _ = self.trial("D01", "jialat", ['return "db.password=Planted_Canary_73"', JIALAT["D01"]])
+        self.assertEqual(row["check"], "privacy")
+        self.assertTrue(row["transcriptWithheld"])
+        self.assertNotIn("messages", row)
+        self.assertNotIn("Planted_Canary_73", json.dumps(row))
+
+    def test_wire_protocol_pins_binary_and_never_replaces_record(self):
+        from bench.agents.harness.fixtures import encode
+        from bench.agents.harness.replay import digest, inputs
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as td:
+            replay = Path(td)/"replay.json"
+            record = Path(td)/"result.jsonl"
+            replay.write_bytes(encode(dict(kind="reviewed-reference-replay",
+                                           binaries={"after": digest(BINARY.read_bytes())},
+                                           lock=digest(encode(inputs())))))
+            cmd = [sys.executable, "-B", "-m", "bench.agents.trials", BINARY,
+                   "--build", "after", "--language", "python", "--task", "D01",
+                   "--trial", "1", "--model", "test", "--sampling", '{"temperature":0}',
+                   "--record", record, "--replay", replay]
+            source = 'def solve(client,args): return client.count("TODO","src/**/*.ts")'
+            request = encode(dict(source=source)) + b"\n"
+            p = subprocess.run(cmd, cwd=ROOT, input=request, capture_output=True, timeout=40)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            raw = record.read_bytes()
+            self.assertEqual(record.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(raw)["messages"], [json.loads(p.stdout)["message"], source])
+            p = subprocess.run(cmd, cwd=ROOT, input=request, capture_output=True, timeout=10)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertFalse(p.stdout)
+            self.assertEqual(record.read_bytes(), raw)
+            record.unlink()
+            replay.write_bytes(encode(dict(kind="reviewed-reference-replay",
+                                           binaries={"after": "wrong"}, lock=digest(encode(inputs())))))
+            p = subprocess.run(cmd, cwd=ROOT, input=request, capture_output=True, timeout=10)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertFalse(record.exists())
+            self.assertFalse(p.stdout)

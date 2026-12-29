@@ -22,7 +22,7 @@ The [host](harness/host.py) creates a disposable work tree and a separate output
 
 The [Python client](harness/client.py) exposes typed operations and strict decoding for integers, booleans, strings, arrays and required-field `TypedDict` records. A [host bridge](harness/bridge.py) sends arguments as data to fixed JIALAT programs under the same grants. A lost MCP reply prevents another dispatch. Each helper starts a new process and crosses the CLI output limit, so these checks cannot establish relative speed or token cost.
 
-**Only run trusted references here.** The Python reference runs in the host process. A fresh directory and cleared environment do not isolate arbitrary submissions. Before agent trials, separate the client from the host in an OS sandbox, enforce budgets over the whole submission, audit attempts and reads as well as final state, and connect transcript capture. Keep the independent five-task evaluation separate.
+**Only run trusted references here.** The Python reference runs in the host process. A fresh directory and cleared environment do not isolate arbitrary submissions. Use the separate trial runner below to exercise isolated Python submissions. Keep the independent five-task evaluation separate.
 
 ## Replay the two development builds
 
@@ -37,6 +37,24 @@ Install `tiktoken==0.14.0` in the Python environment used for this command. The 
 A task passes only when both variants match. The same 15 current scripts passed 10 tasks on the earlier build and 14 on the later one. With [older equivalents](harness/legacy.py) for D05, D07 and D10, the earlier build passed 13. We had no older reference for D06 that guaranteed alphabetical ties. D09 remained unsolved in both languages. Its plan IDs depend on the disposable repository path, so the failed preview can vary in token count between runs. The handwritten Python checks passed 14 tasks against both builds.
 
 For the 13 tasks solved in both versions, `o200k_base` counted **762 → 608 source tokens** and **719 → 719 output tokens**. Count each script once and the CLI stdout and stderr from both variants, including required refusals. D07 accounted for 142 of the 154 source tokens saved. These are measurements of the chosen scripts. They exclude agent interactions, help, inspection and retries. The guides were frozen for future trials and were not consumed during replay.
+
+## Local development trial runner
+
+The [runner](trials/) takes one open task and one language. It starts no model. A trusted driver supplies a fresh session and the pinned model settings. For a controlled check, pass a complete source string as a JSON object on one line of stdin for each requested attempt. The CLI requires the executable from the selected side of the saved replay.
+
+```sh
+python3 -B -m bench.agents.trials target/release/jialat \
+  --replay replay.json --build after --language python --task D01 --trial 1 \
+  --model synthetic-probe --sampling '{"temperature":0}' --record target/probe.jsonl
+```
+
+Read one JSON line with a `message` field. Send that string to the session. Reply with `{"source":"..."}` and a newline. Repeat until the process exits. Only the session messages and submitted source count toward the transcript. Never share the record, environment, fixtures or repository with the session. Use a new private path outside the work tree for real records. Never score a synthetic probe as a model trial.
+
+- Each attempt gets a preflight check and, if accepted, fresh visible and hidden workspaces. The runner stops on success or after three attempts. Visible diagnostics are bounded. A failed hidden case gets a fixed message. The private record contains first and retry outcomes, fixture hashes, process statuses, elapsed milliseconds and counts of recorded peer calls. It includes all visible messages unless a privacy refusal requires withholding the transcript. Token scoring rejects missing transcripts.
+- The CLI creates the record exclusively with mode 0600. An empty file after interruption reserves that trial. Exclude infrastructure failures from scoring and investigate before retrying an effect. Supply one build at a time to the [paired scorer](#scoring).
+- On macOS the [Python worker](trials/worker.py) starts with isolated imports, no site packages, an empty environment and closed inherited descriptors except standard streams. It loads the fixed client and common standard library modules before applying a deny-by-default macOS sandbox. It checks that directory listing fails before the host sends source. Compilation and each execution use fresh workers. Imports requiring new file access can fail. Unsupported systems or failed sandbox startup abort the trial. No in-process fallback executes submissions.
+- Only bounded JSON requests cross the pipes. The host selects the executable, method templates, fixture, grants, typed JSON validation and effect checks. The worker receives no direct fixture handle. Python has a CPU limit and a host-monitored 256 MiB resident memory budget sampled every 20 ms. Sampling can overshoot. Execution time is limited to 30 seconds per fixture and output to 4096 bytes. Python helper calls start separate CLI processes, so timings include that overhead.
+- JIALAT uses the pinned CLI with explicit fixture grants and budgets. It has no additional OS sandbox in this runner. Use only disposable synthetic data and a trusted host. The runner is experimental and has not been independently security reviewed. It checks output, final state and instrumented peer calls. It cannot establish that every read was necessary or that a submission avoided hard-coded answers. Review those separately. No shell, RTK, billing capture or private holdout execution is included.
 
 ## Input
 
