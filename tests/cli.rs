@@ -3117,6 +3117,19 @@ fn proposal_checks_approval_and_withdrawal_without_touching_the_checkout() {
         change(name, "old", "new"),
     ];
     let swapped = [also[1].clone(), also[0].clone()];
+    // A no-op in one file invalidates the entire batch, even when another
+    // file would change. Both matches are unique and do not overlap.
+    let cancelled = [
+        change("other", "orig", "origi"),
+        change("other", "inal", "nal"),
+    ];
+    let refused = evaluate(
+        &several("plan", &cancelled),
+        &["--allow", "git.plan"],
+        false,
+    );
+    assert!(refused["error"].as_str().unwrap().contains("unchanged"));
+    assert!(git(&["for-each-ref", "refs/jialat"]).is_empty());
     let plan = evaluate(&several("plan", &also), &["--allow", "git.plan"], true);
     assert_eq!(plan["also"].as_array().unwrap().len(), 2);
     let flags = [
@@ -3156,7 +3169,8 @@ fn proposal_checks_approval_and_withdrawal_without_touching_the_checkout() {
     }
     assert!(git(&["for-each-ref", "refs/jialat"]).is_empty());
     git(&["commit", "-qm", "advance"]);
-    evaluate(edit, &flags, false);
+    // Retry the identical approved batch so only HEAD invalidates it.
+    evaluate(&several("propose", &also), &flags, false);
     assert!(git(&["for-each-ref", "refs/jialat"]).is_empty());
 }
 

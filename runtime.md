@@ -417,7 +417,8 @@ return git.plan("src/a.ts", "LIMIT = 12", "LIMIT = 24", also: [other])
 ```
 
 If any edit is missing, ambiguous, protected or overlaps another one, nothing
-is proposed. Edits to one file all match its original text.
+is proposed. Edits to one file all match its original text. The batch also
+fails if edits cancel each other and leave any targeted file unchanged.
 
 [Propose](examples/propose.jlt) returns `commit` and `receipt`. It creates
 `refs/jialat/edits/<id>` locally and verifies HEAD in the same Git transaction.
