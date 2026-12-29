@@ -84,6 +84,32 @@ fn push_appends_checked_values_and_keeps_copies_apart() {
 }
 
 #[test]
+fn push_keeps_every_storage_form_correct() {
+    for (ty, input, value, expected) in [
+        ("int[]", "[1,2]", "3", json!([1, 2, 3])),
+        ("bool[]", "[true]", "false", json!([true, false])),
+        ("float64[]", "[1.5]", "2.5", json!([1.5, 2.5])),
+        ("string[]", r#"["a"]"#, "\"b\"", json!(["a", "b"])),
+        ("int?[]", "[1]", "null", json!([1, null])),
+        ("float64?[]", "[1.5]", "null", json!([1.5, null])),
+        ("float64?[]", "[]", "null", json!([null])),
+    ] {
+        let ws = Workspace::new();
+        ws.write("a.json", input);
+        let src = format!("let a = repo.json<{ty}>(\"a.json\")\nlet b = a\na.push({value})\nreturn {{ a, before: b.count(), after: a.count() }}");
+        let old = expected.as_array().unwrap().len();
+        assert_eq!(
+            invoke(&["run", "-", "--root", ws.path()], &src, true),
+            json!({"a":expected,"before":old-1,"after":old}),
+            "{ty}"
+        );
+    }
+    // A buffer started by a float must still accept null.
+    let src = "let a: float64?[] = []\na.push(1.5)\na.push(null)\na.push(2.5)\nreturn a";
+    assert_eq!(ok(src), json!([1.5, null, 2.5]));
+}
+
+#[test]
 fn map_values_follow_key_order() {
     assert_eq!(
         ok("let m: Map<int, string> = {}\nm[10] = \"c\"\nm[2] = \"b\"\nm[-1] = \"a\"\nreturn { k: m.keys(), v: m.values() }"),

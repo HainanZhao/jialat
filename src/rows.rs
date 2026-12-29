@@ -5,6 +5,7 @@ use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visi
 use serde_json::Value;
 use std::fmt;
 
+#[derive(Clone)]
 pub enum Column {
     Int(Vec<i64>),
     Bool(Vec<u8>),
@@ -36,6 +37,14 @@ impl Column {
             Self::Bool(xs) => (xs[i] != 0).into(),
             Self::Float(xs) => xs[i].into(),
             Self::Text(xs) => xs[i].clone().into(),
+        }
+    }
+    pub fn accepts(&self, value: &Value) -> bool {
+        match self {
+            Self::Int(_) => value.is_i64(),
+            Self::Bool(_) => value.is_boolean(),
+            Self::Float(_) => value.is_f64(),
+            Self::Text(_) => value.is_string(),
         }
     }
     pub fn push(&mut self, value: Value) -> Option<()> {

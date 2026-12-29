@@ -1220,24 +1220,33 @@ impl<'a> Host<'a> {
             Push(name, value) => {
                 let value = self.eval(value)?;
                 let array = self.env.get_mut(name).context("missing array")?;
-                // Start a compact buffer with the first float. Rows become
-                // ordinary values, because the new item has its own fields.
-                match (&*array, &value) {
-                    (Data::Val(_), Data::Float(f)) if array.len() == 0 => {
+                // Append in place when the item fits the compact buffer. Rows
+                // and a null item need ordinary values.
+                match (&mut *array, &value) {
+                    (Data::Array(items), Data::Float(f)) => {
+                        Rc::make_mut(items).push(*f);
+                        return Ok(Flow::Next);
+                    }
+                    (Data::Val(v), Data::Float(f)) if v.as_array().is_some_and(Vec::is_empty) => {
                         *array = Data::Array(Rc::new(vec![*f]));
                         return Ok(Flow::Next);
                     }
-                    (Data::Table(_), _) => *array = array.clone().value().into(),
-                    _ => (),
+                    (Data::Packed(items), Data::Val(v)) if items.accepts(v) => {
+                        Rc::make_mut(items)
+                            .push(value.value())
+                            .context("mixed array storage")?;
+                        return Ok(Flow::Next);
+                    }
+                    (Data::Val(_), _) => (),
+                    _ => *array = array.clone().value().into(),
                 }
-                match array {
-                    Data::Array(items) => Rc::make_mut(items).push(value.float()),
-                    Data::Val(items) => Rc::make_mut(items)
-                        .as_array_mut()
-                        .context("expected array")?
-                        .push(value.value()),
-                    _ => bail!("expected array"),
-                }
+                let Data::Val(items) = array else {
+                    bail!("expected array")
+                };
+                Rc::make_mut(items)
+                    .as_array_mut()
+                    .context("expected array")?
+                    .push(value.value());
             }
             Throw(code, message) => {
                 return Err(Recoverable {
