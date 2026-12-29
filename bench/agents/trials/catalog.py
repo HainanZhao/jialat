@@ -10,6 +10,8 @@ from ..harness.replay import ROOT
 from .helpers import METHODS, call_limit
 from .surface import Surface
 
+GUIDES = Path(__file__).with_name("guides")
+
 PYTHON = {
     "repo.read": ("read", "json"), "repo.search": ("matches", "search", "count"),
     "repo.log": ("log",), "repo.files": ("files",), "out.writeJson": ("write_json",),
@@ -76,7 +78,12 @@ def prompt(binary, case, language):
     public = contract(case)
     if language not in ("python", "jialat"):
         raise ValueError("unsupported language")
-    guide = (Path(__file__).parent / "guides" / f"{language}.md").read_text(encoding="utf8")
+    guides = {name: (GUIDES / f"{name}.md").read_text(encoding="utf8")
+              for name in ("python", "jialat")}
+    sizes = [len(text.split()) for text in guides.values()]
+    if not 0 < sizes[0] == sizes[1] <= 500:
+        raise ValueError("trial guides must have equal word counts between 1 and 500")
+    guide = guides[language]
 
     def tools(*flags):
         return parse(subprocess.check_output([binary, "tools", *flags], env=ENV, timeout=10))

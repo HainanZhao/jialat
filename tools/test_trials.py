@@ -18,6 +18,24 @@ LOCAL = sys.platform == "darwin" and BINARY.is_file()
 
 
 class PlatformTests(unittest.TestCase):
+    def test_paired_guides_are_equal_and_within_protocol_limit(self):
+        guides = ROOT / "bench" / "agents" / "trials" / "guides"
+        sizes = [len((guides / f"{name}.md").read_text(encoding="utf8").split())
+                 for name in ("jialat", "python")]
+        self.assertEqual(*sizes)
+        self.assertTrue(0 < sizes[0] <= 500)
+
+    def test_reject_invalid_guides_before_requesting_a_submission(self):
+        from bench.agents.trials import catalog
+        with tempfile.TemporaryDirectory() as folder:
+            for left, right in [(0, 0), (498, 499), (501, 501)]:
+                with self.subTest(left=left, right=right):
+                    for language, size in (("jialat", left), ("python", right)):
+                        Path(folder, language + ".md").write_text("word " * size, encoding="utf8")
+                    with patch.object(catalog, "GUIDES", Path(folder)), self.assertRaisesRegex(
+                            ValueError, "guides"):
+                        catalog.prompt(None, fixture("D01", False), "python")
+
     def test_malformed_schema_frames_fail_as_protocol_errors(self):
         from bench.agents.trials.helpers import check_json
         for spec in [["enum", 1], ["row", {}, None], ["row", {}, [[]]]]:
@@ -286,6 +304,20 @@ return { name: r.name, retries: n }"""
 
 @unittest.skipUnless(BINARY.is_file(), "requires built JIALAT")
 class TrialPromptTests(unittest.TestCase):
+    def test_search_catalog_distinguishes_full_matches_and_preview(self):
+        from bench.agents.trials.catalog import prompt
+        case = fixture("D02", False)
+        jialat = prompt(BINARY, case, "jialat")
+        self.assertIn(" -> Search", jialat)
+        self.assertIn("Search = ", jialat)
+        self.assertNotIn("Hit[] = ", jialat)
+        python = prompt(BINARY, case, "python")
+        self.assertIn("client.matches(query:", python)
+        self.assertIn("client.search(query:", python)
+        for text in (jialat, python):
+            self.assertIn("Hit = ", text)
+            self.assertIn("regex: bool", text)
+
     def test_hidden_arguments_cannot_supply_the_prompt(self):
         from bench.agents.trials.catalog import contract
         with self.assertRaises(ValueError):

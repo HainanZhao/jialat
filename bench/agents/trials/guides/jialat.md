@@ -42,7 +42,7 @@ task main(path: string, limit: int = 10) needs repo: ReadDir {
 
 Functions see only parameters: pass handles in; `try` applies there too. `catch e => value` directly follows the call (not `.text`), matching its type. Throw only `IOError`, `DecodeError` or `EncodeError`; functions declare `throws`.
 
-An optional first line, `permissions { repo.read, repo.search }`, names every method used. `repo.read` covers `repo.json`.
+An optional first line, `permissions { repo.read, repo.search }`, lists required methods. `repo.read` covers `repo.json`.
 
 ## Rules
 
