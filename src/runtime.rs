@@ -71,10 +71,18 @@ impl Data {
             self.val().as_f64().unwrap()
         }
     }
+    fn map_key(self) -> String {
+        match self.value() {
+            Value::String(key) => key,
+            Value::Number(n) => n.to_string(),
+            _ => unreachable!("checked map key"),
+        }
+    }
     fn len(&self) -> usize {
         match self {
             Self::Table(rows) => rows.len(),
             Self::Array(a) => a.len(),
+            Self::Val(v) if v.is_object() => v.as_object().unwrap().len(),
             Self::Val(v) => v.as_array().unwrap().len(),
             _ => unreachable!(),
         }
@@ -123,7 +131,7 @@ impl Data {
         privacy::value(&value)?;
         if (matches!(
             ty,
-            Ty::Record(_) | Ty::Output(_) | Ty::Optional(_) | Ty::List(_)
+            Ty::Record(_) | Ty::Output(_) | Ty::Optional(_) | Ty::List(_) | Ty::Map(..)
         )) && crate::json::bounded(&value, 4096).is_err()
         {
             omit_streams(&mut value, ty, records);
@@ -166,6 +174,13 @@ fn omit_streams(value: &mut Value, ty: &Ty, records: &crate::syntax::Records) {
             }
         }
         Ty::Optional(t) => omit_streams(value, t, records),
+        Ty::Map(_, t) => {
+            if let Some(map) = value.as_object_mut() {
+                for v in map.values_mut() {
+                    omit_streams(v, t, records);
+                }
+            }
+        }
         Ty::List(t) => {
             if let Some(items) = value.as_array_mut() {
                 for item in items {
@@ -921,8 +936,37 @@ impl<'a> Host<'a> {
                     obj[k].clone().into()
                 }
             }
+            Map(items) => {
+                let mut map = serde_json::Map::new();
+                for (key, value) in items {
+                    let key = self.eval(key)?.map_key();
+                    map.insert(key, self.eval(value)?.value());
+                }
+                Value::Object(map).into()
+            }
+            Keys(map, domain) => {
+                let input = self.eval(map)?;
+                let keys = input.val().as_object().context("expected map")?.keys();
+                if *domain.get().context("missing map key type")? {
+                    let mut values = keys
+                        .map(|s| s.parse::<i64>())
+                        .collect::<Result<Vec<_>, _>>()?;
+                    values.sort_unstable();
+                    json!(values).into()
+                } else {
+                    let mut values = keys.collect::<Vec<_>>();
+                    values.sort_unstable();
+                    json!(values).into()
+                }
+            }
             Get(x, i) => {
                 let input = self.eval(x)?;
+                if let Data::Val(ref obj) = input {
+                    if obj.is_object() {
+                        let key = self.eval(i)?.map_key();
+                        return Ok(obj.get(key).cloned().unwrap_or(Value::Null).into());
+                    }
+                }
                 match usize::try_from(self.eval(i)?.int()) {
                     Ok(index) if index < input.len() => input.at(index)?,
                     _ => Value::Null.into(),
@@ -995,6 +1039,17 @@ impl<'a> Host<'a> {
             Let(n, _, x) | Set(n, x) => {
                 let v = self.eval(x)?;
                 self.env.insert(n.clone(), v);
+            }
+            Put(name, key, value) => {
+                let k = self.eval(key)?.map_key();
+                let v = self.eval(value)?.value();
+                let Some(Data::Val(map)) = self.env.get_mut(name) else {
+                    bail!("missing map")
+                };
+                Rc::make_mut(map)
+                    .as_object_mut()
+                    .context("expected map")?
+                    .insert(k, v);
             }
             Throw(code, message) => {
                 return Err(Recoverable {

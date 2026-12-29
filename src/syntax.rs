@@ -16,6 +16,7 @@ pub enum Ty {
     Record(String),
     Output(BTreeMap<String, Ty>),
     List(Box<Ty>),
+    Map(Box<Ty>, Box<Ty>),
     Json,
     Null,
     Optional(Box<Ty>),
@@ -44,6 +45,7 @@ impl Ty {
                         .join(", ")
                 )
             }
+            Self::Map(k, v) => return format!("Map<{}, {}>", k.name(), v.name()),
             Self::List(t) if matches!(**t, Self::Optional(_)) => {
                 return format!("({})[]", t.name())
             }
@@ -175,6 +177,9 @@ pub enum Expr {
     Call(String, Arguments),
     Null,
     Get(Box<Expr>, Box<Expr>),
+    Map(Vec<(Expr, Expr)>),
+    // The checker records the key domain for decoding the JSON object keys.
+    Keys(Box<Expr>, std::sync::OnceLock<bool>),
     OptionalField(Box<Expr>, String),
     Match(Box<Expr>, Vec<Arm>),
     Interpolate(Vec<Expr>),
@@ -195,6 +200,7 @@ pub enum Expr {
 pub enum Statement {
     Let(String, Option<Ty>, Expr),
     Set(String, Expr),
+    Put(String, Expr, Expr),
     Loop(String, String, Vec<Stmt>),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
@@ -329,6 +335,19 @@ impl<'a> Parser<'a> {
                 "float64" => Ty::Float,
                 "bool" => Ty::Bool,
                 "Json" => Ty::Json,
+                "Map" => {
+                    self.want("<")?;
+                    let key = self.ty()?;
+                    self.want(",")?;
+                    let value = self.ty()?;
+                    // Adjacent assignment, as in Map<string,int>={}, lexes as >=.
+                    if self.peek() == ">=" {
+                        self.tokens[self.i].text = "=";
+                    } else {
+                        self.want(">")?;
+                    }
+                    Ty::Map(Box::new(key), Box::new(value))
+                }
                 name => Ty::Record(name.to_owned()),
             }
         };
@@ -387,7 +406,7 @@ impl<'a> Parser<'a> {
     fn record(&mut self, records: &mut Records) -> Result<()> {
         let name = self.ident()?;
         ensure!(
-            !matches!(name.as_str(), "Json" | "Document" | "Hit"),
+            !matches!(name.as_str(), "Json" | "Document" | "Hit" | "Map"),
             "reserved type {name}"
         );
         ensure!(
@@ -486,7 +505,13 @@ impl<'a> Parser<'a> {
         let line = self.line();
         self.want("return")?;
         ensure!(self.line() == line, "return needs a value on this line");
-        let expr = if self.eat("{") {
+        let expr = if self.peek() == "{"
+            && self.tokens.get(self.i + 1).is_some_and(|t| {
+                t.text == "}"
+                    || t.text
+                        .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            }) {
+            self.want("{")?;
             Expr::Output(self.field_values()?)
         } else {
             self.expr(0)?
@@ -663,6 +688,13 @@ impl<'a> Parser<'a> {
                 Statement::Break
             } else if self.eat("continue") {
                 Statement::Continue
+            } else if self.tokens.get(self.i + 1).is_some_and(|t| t.text == "[") {
+                let name = self.ident()?;
+                self.want("[")?;
+                let key = self.expr(0)?;
+                self.want("]")?;
+                self.want("=")?;
+                Statement::Put(name, key, self.expr(0)?)
             } else if self.peek() == "try"
                 || self.tokens.get(self.i + 1).is_some_and(|t| t.text == ".")
             {
@@ -895,6 +927,27 @@ impl<'a> Parser<'a> {
             let v = self.expr(0)?;
             self.want(")")?;
             v
+        } else if self.eat("{") {
+            let mut items = Vec::new();
+            while !self.eat("}") {
+                let key = if self.peek().starts_with('"') {
+                    Str(self.literal()?)
+                } else {
+                    let sign = if self.eat("-") { "-" } else { "" };
+                    let n = format!("{sign}{}", self.peek())
+                        .parse()
+                        .context("expected string or integer map key")?;
+                    self.i += 1;
+                    Int(n)
+                };
+                self.want(":")?;
+                items.push((key, self.expr(0)?));
+                if !self.eat(",") {
+                    self.want("}")?;
+                    break;
+                }
+            }
+            Map(items)
         } else if self.eat("[") {
             self.array()?
         } else if self.eat("not") {
@@ -943,7 +996,10 @@ impl<'a> Parser<'a> {
                     .tokens
                     .get(self.i + 2)
                     .is_some_and(|t| matches!(t.text, "(" | "<"))
-                && !matches!(self.tokens[self.i + 1].text, "count" | "sum" | "get")
+                && !matches!(
+                    self.tokens[self.i + 1].text,
+                    "count" | "sum" | "get" | "keys"
+                )
                 && (self.tokens[self.i + 2].text == "("
                     || matches!(self.tokens[self.i + 1].text, "decode" | "json"))
             {
@@ -993,7 +1049,10 @@ impl<'a> Parser<'a> {
             } else {
                 self.want(".")?;
                 let field = self.ident()?;
-                if field == "get" && self.eat("(") {
+                if field == "keys" && self.eat("(") {
+                    self.want(")")?;
+                    Keys(Box::new(e), Default::default())
+                } else if field == "get" && self.eat("(") {
                     let index = self.expr(0)?;
                     self.want(")")?;
                     Get(Box::new(e), Box::new(index))

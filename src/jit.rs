@@ -112,7 +112,8 @@ impl<'a, 'b> Lower<'a, 'b> {
                     self.b.switch_to_block(end);
                     self.b.seal_block(end);
                 }
-                Statement::Throw(..)
+                Statement::Put(..)
+                | Statement::Throw(..)
                 | Statement::Return(..)
                 | Statement::While(..)
                 | Statement::Break

@@ -142,6 +142,24 @@ function next(xs: int[]): int {
 
 Assignments must respect the original type and invalidate prior narrowing. After a branch, only facts shared by every continuing path survive. A loop that can reassign a local must establish its non-null value on each iteration.
 
+### Typed maps
+
+Use `Map<string, V>` or `Map<int, V>` for keyed lookups. A nonempty literal such as `{"api": 2, "cli": 1}` infers its types. Empty maps require a type annotation. Keyed assignment inserts or replaces a value on a local map. Assigning the map to another binding preserves value semantics. Parameters stay read-only.
+
+```jialat
+task count(teams: string[]) {
+  let totals: Map<string, int> = {}
+  for team in teams {
+    totals[team] = (totals.get(team) ?? 0) + 1
+  }
+  return totals
+}
+```
+
+`get(key)` returns a nullable value. `count()` counts distinct keys. `keys()` returns sorted keys, using numeric order for integers. JSON objects encode integer keys as canonical signed decimal strings. Decoding rejects duplicates, out-of-range keys and noncanonical spellings such as `"01"`.
+
+Try `jialat examples/triage.jlt --root examples`. The [triage example](examples/triage.jlt) joins failed checks to owning teams. It rejects duplicate owner IDs and preserves failures with no known owner as `team: null`.
+
 ## Saved scripts
 
 A script can start with record declarations and use top-level statements. End with `return`. A return value such as `return { hits, over }` infers the field names and types. `inspect` shows the result type and which conventional handles the script uses. Each requires an explicit CLI grant. Use a named task for typed inputs or custom handle names.

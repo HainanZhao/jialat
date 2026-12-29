@@ -3118,3 +3118,6 @@ mod choices;
 
 #[path = "cli/narrowing.rs"]
 mod narrowing;
+
+#[path = "cli/maps.rs"]
+mod maps;

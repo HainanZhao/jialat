@@ -58,6 +58,9 @@ def check(binary, node, root):
     issues = script("issues", "--module", EXAMPLES.parent / "modules/issues.json",
                     "--mcp", binding, "--allow", "issues.search", args={"query": "parser"})
     require(issues == ["Parser rejects tabs", "Parser accepts trailing bytes"], "MCP titles")
+    require(script("triage", "--root", EXAMPLES) == [
+        {"id": 2, "team": "frontend"}, {"id": 3, "team": None}
+    ], "typed map join")
     require(script("compute", args={"values": [2, 3, 4]}) == 29, "JIT")
     require(script("latency", *read, args={"path": "latency.json", "limitMs": 100}) == 55,
             "typed decode")

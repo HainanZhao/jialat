@@ -17,6 +17,13 @@ fn describe(ty: &Ty, pending: &mut BTreeSet<String>) -> Value {
         Ty::Null => json!({"type":"null"}),
         Ty::Json => json!({}),
         Ty::Array => json!({"type":"array","items":{"type":"number"}}),
+        Ty::Map(key, item) => {
+            let mut schema = json!({"type":"object","additionalProperties":describe(item,pending)});
+            if **key == Ty::Int {
+                schema["propertyNames"] = json!({"pattern":"^(0|-?[1-9][0-9]{0,18})$","description":"Canonical signed 64-bit integer"});
+            }
+            schema
+        }
         Ty::List(item) => json!({"type":"array","items":describe(item,pending)}),
         Ty::Optional(inner) => json!({"anyOf":[describe(inner,pending),{"type":"null"}]}),
         Ty::Record(name) => {

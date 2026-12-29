@@ -236,6 +236,26 @@ pub fn validate(records: &Records, ty: &Ty, v: &mut Value, path: &str) -> Result
             }
         }
         Ty::Bool => v.is_boolean(),
+        Ty::Map(key, item) => {
+            let entries = v
+                .as_object_mut()
+                .with_context(|| format!("{path}: expected {}", ty.name()))?;
+            for (k, value) in entries {
+                if **key == Ty::Int {
+                    ensure!(
+                        k.parse::<i64>().is_ok_and(|n| n.to_string() == *k),
+                        "{path}: expected canonical integer map key"
+                    );
+                }
+                validate(
+                    records,
+                    item,
+                    value,
+                    &format!("{path}[{}]", serde_json::to_string(k)?),
+                )?;
+            }
+            true
+        }
         Ty::List(_) | Ty::Array => {
             let elem = ty.element()?;
             let rows = v
@@ -320,6 +340,13 @@ fn known(records: &Records, t: &Ty) -> Result<()> {
             records.contains_key(n) || records.variants.contains_key(n),
             "unknown record '{n}'"
         )
+    }
+    if let Ty::Map(key, value) = t {
+        ensure!(
+            matches!(key.as_ref(), Ty::String | Ty::Int),
+            "map keys must be string or int"
+        );
+        known(records, value)?;
     }
     if let Ty::List(t) | Ty::Optional(t) = t {
         known(records, t)?
@@ -422,6 +449,29 @@ impl Checker<'_, '_> {
         }
         result.context("empty match")
     }
+    fn map_entries(&mut self, items: &[(Expr, Expr)], expected: Option<(&Ty, &Ty)>) -> Result<Ty> {
+        let mut seen = BTreeSet::new();
+        let mut types = expected.map(|(k, v)| (k.clone(), v.clone()));
+        for (key, value) in items {
+            let raw = match key {
+                Expr::Str(k) => k.clone(),
+                Expr::Int(i) => i.to_string(),
+                _ => unreachable!(),
+            };
+            ensure!(seen.insert(raw), "duplicate map key");
+            if let Some((k, v)) = &types {
+                self.expect(key, k)?;
+                self.expect(value, v)?;
+            } else {
+                let k = self.expr(key, false)?;
+                let v = self.expr(value, false)?;
+                ensure!(v != Ty::Hits, "search results cannot be map values");
+                types = Some((k, v));
+            }
+        }
+        let (key, value) = types.context("empty map requires a Map<K, V> annotation")?;
+        Ok(Ty::Map(Box::new(key), Box::new(value)))
+    }
     fn expect(&mut self, expr: &Expr, ty: &Ty) -> Result<()> {
         if let Expr::Match(subject, arms) = expr {
             self.match_expr(subject, arms, Some(ty))?;
@@ -432,6 +482,15 @@ impl Checker<'_, '_> {
         } else {
             ty
         };
+        if let Ty::Map(key, value) = target {
+            if let Expr::Map(items) = expr {
+                self.map_entries(items, Some((key, value)))?;
+                return Ok(());
+            }
+            if matches!(expr,Expr::Output(fields) if fields.is_empty()) {
+                return Ok(());
+            }
+        }
         if let Expr::Str(value) = expr {
             if let Some(name) = self.program.records.literal_type(target) {
                 return choice(&self.program.records, name, Some(value));
@@ -798,8 +857,8 @@ impl Checker<'_, '_> {
                     return Ok(Ty::Float);
                 }
                 ensure!(
-                    matches!(t, Ty::Hits | Ty::List(_) | Ty::Array),
-                    "count() expects an array"
+                    matches!(t, Ty::Hits | Ty::List(_) | Ty::Array | Ty::Map(..)),
+                    "count() expects a map or array"
                 );
                 Ty::Int
             }
@@ -815,10 +874,23 @@ impl Checker<'_, '_> {
                 }
                 ty.list()
             }
+            Map(items) => self.map_entries(items, None)?,
+            Keys(map, domain) => {
+                let Ty::Map(key, _) = self.expr(map, false)? else {
+                    bail!("keys() expects a map")
+                };
+                domain.get_or_init(|| *key == Ty::Int);
+                key.list()
+            }
             Get(x, i) => {
-                let ty = self.expr(x, false)?.element()?;
-                self.expect(i, &Ty::Int)?;
-                optional(ty)
+                let input = self.expr(x, false)?;
+                if let Ty::Map(key, value) = input {
+                    self.expect(i, &key)?;
+                    optional(*value)
+                } else {
+                    self.expect(i, &Ty::Int)?;
+                    optional(input.element()?)
+                }
             }
             Index(x, i) => {
                 let ty = self.expr(x, false)?.element()?;
@@ -947,6 +1019,17 @@ impl Checker<'_, '_> {
                     .clone();
                 self.expect(x, &declared)?;
                 self.names.insert(n.clone(), declared);
+            }
+            Put(name, key, value) => {
+                ensure!(
+                    self.mutable.contains_key(name),
+                    "map must be a writable local"
+                );
+                let Some(Ty::Map(k, v)) = self.names.get(name).cloned() else {
+                    bail!("indexed assignment requires a map")
+                };
+                self.expect(key, &k)?;
+                self.expect(value, &v)?;
             }
             Loop(it, source, body) => {
                 ensure!(!self.kernel || !in_loop, "nested kernel loops unsupported");
