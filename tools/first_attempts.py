@@ -29,6 +29,57 @@ def classify(record):
     return result
 
 
+def score_trial(row, record, token_count):
+    first = classify(record)
+    retries = record.get("retries", [])
+    if not isinstance(retries, list) or len(retries) > 2:
+        raise ValueError("expected at most two retries")
+    outcomes = [first]
+    for retry in retries:
+        if not isinstance(retry, dict) or set(retry) != {"check", "runs"}:
+            raise ValueError("each retry requires only check and runs")
+        if outcomes[-1] == "passed":
+            raise ValueError("retry after success")
+        outcomes.append(classify(retry))
+
+    solved = outcomes[-1] == "passed"
+    known = solved or "retries" in record
+    if not known:
+        row["unreportedTrials"] += 1
+    elif solved:
+        row["attemptsToSuccess"][str(len(outcomes))] += 1
+        row["successfulTrials"] += 1
+    else:
+        row["failedTrials"] += 1
+    row["wrongZeroAttempts"] += outcomes.count("wrongZero")
+    row[first] += 1
+    if first == "beforeRun":
+        row["rejections"][record["check"]] += 1
+    if first != "passed":
+        row["failures"].append(dict(task=record["task"], trial=record["trial"],
+                                    outcome=first, check=record["check"],
+                                    attemptsObserved=len(outcomes),
+                                    attemptsToSuccess=len(outcomes) if solved else None,
+                                    finalOutcome=outcomes[-1] if known else None))
+
+    if "retentionNeeded" in record:
+        if type(record["retentionNeeded"]) is not bool:
+            raise ValueError("retentionNeeded must be a boolean")
+        row["retentionObserved"] += 1
+        row["retentionNeeded"] += int(record["retentionNeeded"])
+
+    if token_count is not None:
+        if not known:
+            raise ValueError("expected retries for unsuccessful first submissions")
+        messages = record.get("messages")
+        if (not isinstance(messages, list) or not messages
+                or not all(isinstance(m, str) for m in messages) or not any(messages)):
+            raise ValueError("expected the complete visible transcript")
+        cost = sum(map(token_count, messages))
+        row["tokens"] += cost
+        row["successfulTokens" if solved else "failedTokens"] += cost
+
+
 def summarize(records, *, four_way=False, token_count=None):
     languages = LANGUAGES + ("shell", "rtk") if four_way else LANGUAGES
     remaining = {}
@@ -47,7 +98,13 @@ def summarize(records, *, four_way=False, token_count=None):
     report = {}
     for split, (prefix, count) in SPLITS.items():
         stats = {lang: dict(passed=0, beforeRun=0, runtime=0, wrongZero=0, failures=[],
+                            successfulTrials=0, failedTrials=0, unreportedTrials=0,
+                            attemptsToSuccess={"1": 0, "2": 0, "3": 0}, wrongZeroAttempts=0,
+                            retentionObserved=0, retentionNeeded=0,
                             rejections=dict.fromkeys(REJECTIONS, 0)) for lang in languages}
+        if token_count is not None:
+            for row in stats.values():
+                row.update(tokens=0, successfulTokens=0, failedTokens=0)
         pairs = 0
         for number in range(1, count + 1):
             task = f"{prefix}{number:02}"
@@ -59,23 +116,10 @@ def summarize(records, *, four_way=False, token_count=None):
                     raise ValueError("missing comparison for this task and trial")
                 pairs += 1
                 for record in pair:
-                    outcome = classify(record)
-                    row = stats[record["language"]]
-                    if token_count is not None:
-                        messages = record.get("messages")
-                        if (not isinstance(messages, list) or not messages
-                                or not all(isinstance(m, str) for m in messages)
-                                or not any(messages)):
-                            raise ValueError("expected the complete visible transcript")
-                        row["tokens"] = row.get("tokens", 0) + sum(map(token_count, messages))
-                    row[outcome] += 1
-                    if outcome == "beforeRun":
-                        row["rejections"][record["check"]] += 1
-                    if outcome != "passed":
-                        row["failures"].append(dict(task=task, trial=trial, outcome=outcome,
-                                                    check=record["check"]))
+                    score_trial(stats[record["language"]], record, token_count)
         if pairs:
-            report[split] = dict(pairs=pairs, complete=pairs == count * 3, **stats)
+            complete = pairs == count * 3 and not any(r["unreportedTrials"] for r in stats.values())
+            report[split] = dict(pairs=pairs, complete=complete, **stats)
     if remaining or not report:
         raise ValueError("unknown task, invalid trial or empty input")
     return report

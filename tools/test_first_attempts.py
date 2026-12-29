@@ -70,7 +70,7 @@ class FirstAttemptTests(unittest.TestCase):
 
     def test_count_every_message_even_across_retries_and_failures(self):
         rows = pair()
-        rows[0].update(check="type", runs=[], messages=["task", "run", "error", "run"])
+        rows[0].update(check="type", runs=[], retries=[accepted()], messages=["task", "run", "error", "run"])
         rows[1].update(messages=["task", "ok"])
         seen = []
 
@@ -87,3 +87,44 @@ class FirstAttemptTests(unittest.TestCase):
             rows[0]["messages"] = invalid
             with self.assertRaises(ValueError):
                 summarize(rows, token_count=measure)
+
+    def test_attempts_and_tokens_use_eventual_outcomes(self):
+        first, second = pair()
+        first.update(check="type", runs=[], retries=[accepted(second=(False, 0)), accepted()],
+                     messages=["one", "two", "three"], retentionNeeded=True)
+        second.update(accepted(second=(False, 1)), retries=[accepted(second=(False, 1))],
+                      messages=["one", "two"], retentionNeeded=False)
+        other = [dict(row, trial=2, messages=["four"]) for row in pair()]
+        report = summarize([first, second, *other], token_count=len)["development"]
+        j = report["jialat"]
+        self.assertEqual(j["beforeRun"], 1)
+        self.assertEqual(j["attemptsToSuccess"], {"1": 1, "2": 0, "3": 1})
+        self.assertEqual(j["tokens"], 15)
+        self.assertEqual(j["successfulTokens"], 15)
+        self.assertEqual(j["failedTokens"], 0)
+        self.assertEqual(j["retentionNeeded"], 1)
+        self.assertEqual(j["wrongZeroAttempts"], 1)
+        py = report["python"]
+        self.assertEqual(py["failedTrials"], 1)
+        self.assertEqual(py["successfulTokens"], 4)
+        self.assertEqual(py["failedTokens"], 6)
+        self.assertEqual(py["tokens"], 10)
+        self.assertIsNone(py["failures"][0]["attemptsToSuccess"])
+
+    def test_retries_after_success_and_excess_retries_are_rejected(self):
+        a, b = pair()
+        failed = accepted(second=(False, 1))
+        invalid = [dict(a, retries=[failed]), dict(a, **failed, retries=[accepted(), failed]),
+                   dict(a, **failed, retries=[failed]*3), dict(a, retries="invalid"),
+                   dict(a, **failed, retries=[None]), dict(a, retentionNeeded=1)]
+        for row in invalid:
+            with self.assertRaises(ValueError):
+                summarize([row, b])
+
+    def test_missing_retry_evidence_is_not_a_failed_trial(self):
+        a, b = pair()
+        a.update(check="syntax", runs=[], messages=["x"])
+        b.update(messages=["y"])
+        with self.assertRaisesRegex(ValueError, "retries"):
+            summarize([a, b], token_count=len)
+        self.assertEqual(summarize([a,b])["development"]["jialat"]["unreportedTrials"], 1)
