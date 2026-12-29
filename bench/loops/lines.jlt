@@ -1,0 +1,7 @@
+task errors(xs: string[]) {
+  let total = 0
+  for x in xs {
+    if x.contains("ERROR") { total += 1 }
+  }
+  return total
+}

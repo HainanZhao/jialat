@@ -1,7 +1,6 @@
 // Resolve simple, pure predicates once before entering an interpreted
 // comprehension. All other expressions use normal short-circuit evaluation.
 use crate::{rows::Column, runtime::Data, syntax::Expr};
-use std::collections::HashMap;
 
 type Predicate<'a> = Box<dyn Fn(usize) -> bool + 'a>;
 
@@ -9,7 +8,7 @@ pub fn predicate<'a>(
     expr: &'a Expr,
     name: &str,
     values: &'a Data,
-    env: &HashMap<String, Data>,
+    env: &crate::runtime::Frame,
 ) -> Option<Predicate<'a>> {
     use Expr::*;
     match expr {
@@ -27,10 +26,10 @@ pub fn predicate<'a>(
             }
         }
         Binary(op, l, r) => match values {
-            Data::Array(v) if matches!(l.as_ref(),Var(n) if n==name) => {
+            Data::Array(v) if matches!(l.as_ref(),Var(n) if n.as_str()==name) => {
                 let rhs = match r.as_ref() {
                     Num(f) => *f,
-                    Var(n) if n != name => env.get(n)?.float(),
+                    Var(n) if n.as_str() != name => env.get(n)?.float(),
                     _ => return None,
                 };
                 compare(op, move |i| v[i], rhs)
@@ -39,7 +38,7 @@ pub fn predicate<'a>(
                 let Field(obj, key) = l.as_ref() else {
                     return None;
                 };
-                if !matches!(obj.as_ref(),Var(n) if n==name) {
+                if !matches!(obj.as_ref(),Var(n) if n.as_str()==name) {
                     return None;
                 }
                 match (rows.data(rows.column(key)), r.as_ref()) {
@@ -54,7 +53,7 @@ pub fn predicate<'a>(
             }
             _ => None,
         },
-        Field(obj, key) if matches!(obj.as_ref(),Var(n) if n==name) => {
+        Field(obj, key) if matches!(obj.as_ref(),Var(n) if n.as_str()==name) => {
             let Data::Table(rows) = values else {
                 return None;
             };

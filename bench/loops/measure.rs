@@ -49,6 +49,11 @@ fn input(kind: &str, n: usize) -> String {
                 "int" => x.to_string(),
                 "bool" => (i % 2 == 0).to_string(),
                 "record" => format!(r#"{{"keep":{},"value":{x}}}"#, i % 2 == 0),
+                "lines" => format!(
+                    r#""worker {i} {}""#,
+                    if i % 5 == 0 { "ERROR" } else { "ok" }
+                ),
+                "group" => format!(r#"{{"team":"team{}","value":{x}}}"#, i % 10),
                 "float" => format!("{x}.0"),
                 _ => unreachable!(),
             }
@@ -97,6 +102,8 @@ fn prepared() {
         ("bool", include_str!("bool.jlt"), json!(50)),
         ("record", include_str!("record.jlt"), json!(-50)),
         ("float", include_str!("float.jlt"), json!(83350.0)),
+        ("lines", include_str!("lines.jlt"), json!(20)),
+        ("group", include_str!("group.jlt"), Value::Null),
     ] {
         let mut program = syntax::parse(source, false).unwrap();
         check::builtins(&mut program.records).unwrap();
@@ -106,7 +113,7 @@ fn prepared() {
             let raw = input(kind, n);
             let args = format!(r#"{{"xs":{raw}}}"#);
             let start = Instant::now();
-            let inputs = if kind == "record" {
+            let inputs = if matches!(kind, "record" | "group") {
                 let fields = program.records.get("Sample").unwrap();
                 vec![Data::Table(Rc::new(
                     Rows::decode(fields, &raw).unwrap().unwrap(),
@@ -116,6 +123,18 @@ fn prepared() {
             };
             let decode = start.elapsed().as_nanos();
             let expected = match per_hundred.as_i64() {
+                _ if kind == "group" => {
+                    let mut totals = serde_json::Map::new();
+                    if n > 0 {
+                        for i in 0..10 {
+                            totals.insert(
+                                format!("team{i}"),
+                                json!((10 * i - 50) * (n as i64 / 100)),
+                            );
+                        }
+                    }
+                    Value::Object(totals)
+                }
                 Some(value) => json!(value * (n as i64 / 100)),
                 None => json!(per_hundred.as_f64().unwrap() * (n / 100) as f64),
             };
@@ -136,7 +155,7 @@ fn prepared() {
             );
             let native =
                 contract.kernels.contains(&entry.name) || crate::loops::native_calls() > calls;
-            if n == 1_000_000 && usize::BITS == 64 {
+            if n == 1_000_000 && usize::BITS == 64 && !matches!(kind, "lines" | "group") {
                 assert!(native, "{kind} not compiled");
             }
             if n == 1000 {
@@ -144,7 +163,7 @@ fn prepared() {
             } else if n == 1_000_000 {
                 assert!(
                     allocs <= small_allocations,
-                    "{kind} allocations grew with loop length"
+                    "{kind} allocations grew from {small_allocations} to {allocs}"
                 );
             }
             println!(

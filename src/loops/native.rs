@@ -243,6 +243,10 @@ thread_local! {
     pub(super) static COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+pub(super) fn supported(plan: &Plan<'_, '_>) -> bool {
+    plan.columns.len() <= MAX_COLUMNS && plan.slots.len() <= MAX_SLOTS && usize::BITS == 64
+}
+
 pub(super) fn run(
     plan: &mut Plan<'_, '_>,
     code: &[Step],
@@ -254,11 +258,7 @@ pub(super) fn run(
     let force = FORCE.get();
     #[cfg(not(test))]
     let force = false;
-    if (!force && n.min(*remaining) < MIN_ROWS)
-        || plan.columns.len() > MAX_COLUMNS
-        || plan.slots.len() > MAX_SLOTS
-        || usize::BITS != 64
-    {
+    if (!force && n.min(*remaining) < MIN_ROWS) || !supported(plan) {
         return Ok(false);
     }
     let mut ptrs = [std::ptr::null(); MAX_COLUMNS];

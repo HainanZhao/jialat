@@ -268,7 +268,11 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     if let Some(m) = extension {
         m.install(&mut items.records)?;
     }
-    let (entry, result, contract) = check::check(&items)?;
+    let (entry, result, contract) = if cmd == "inspect" {
+        check::analyze_program(&items, true)?
+    } else {
+        check::check(&items)?
+    };
     let required = permissions::required(entry, &contract)?;
     let declared = items.permissions.as_ref();
     permissions::check_header(
@@ -307,6 +311,9 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             "permissions":{"declared":declared,"required":required,"unused":declared.map(|keys| keys.difference(&required).collect::<Vec<_>>())},
             "inputs":params,"returns":result.name(),"defaults":entry.defaults,"needs":needs,"uses":contract.uses,
             "throws":contract.errors,"kernels":contract.kernels,"interpreted":contract.interpreted});
+        if !contract.loops.is_empty() {
+            report["loops"] = contract.loops.into();
+        }
         if let Some(m) = extension {
             report["module"] = m.info();
         }

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub struct Contract {
+    pub loops: Vec<Value>,
     pub interpreted: BTreeSet<String>,
     pub reductions: BTreeMap<usize, Item>,
     pub integer_reductions: BTreeSet<usize>,
@@ -262,8 +263,16 @@ pub fn validate(records: &Records, ty: &Ty, v: &mut Value, path: &str) -> Result
             let rows = v
                 .as_array_mut()
                 .with_context(|| format!("{path}: expected {}", ty.name()))?;
-            for (i, row) in rows.iter_mut().enumerate() {
-                validate(records, &elem, row, &format!("{path}[{i}]"))?;
+            // Strings need no normalization. Construct the indexed path
+            // only on failure, including for large arrays of log lines.
+            if elem == Ty::String {
+                if let Some(i) = rows.iter().position(|row| !row.is_string()) {
+                    bail!("{path}[{i}]: expected string");
+                }
+            } else {
+                for (i, row) in rows.iter_mut().enumerate() {
+                    validate(records, &elem, row, &format!("{path}[{i}]"))?;
+                }
             }
             true
         }
@@ -365,6 +374,7 @@ struct Summary {
 }
 #[derive(Default)]
 struct Analysis {
+    loops: Option<Vec<(usize, String, &'static str)>>,
     done: BTreeMap<String, Summary>,
     active: BTreeSet<String>,
     reductions: BTreeMap<usize, Item>,
@@ -388,6 +398,7 @@ struct Checker<'a, 'b> {
     in_text: bool,
     item: &'a Item,
     program: &'a Program,
+    slots: BTreeMap<String, usize>,
     names: BTreeMap<String, Ty>,
     // Assignment always uses the declared type, even in a narrowed branch.
     mutable: BTreeMap<String, Ty>,
@@ -400,6 +411,8 @@ impl Checker<'_, '_> {
             name != "json" && !self.item.needs.contains_key(name) && !self.names.contains_key(name),
             "duplicate or reserved binding '{name}'"
         );
+        let slot = self.slots.len();
+        self.slots.entry(name.into()).or_insert(slot);
         self.names.insert(name.into(), ty);
         Ok(())
     }
@@ -626,13 +639,13 @@ impl Checker<'_, '_> {
                     bail!("expected {handle} handle")
                 };
                 ensure!(
-                    self.item.needs.get(alias) == Some(handle),
+                    self.item.needs.get(alias.as_str()) == Some(handle),
                     "expected {handle} handle"
                 );
                 if let Some(ops) = summary.uses.get(param) {
                     self.info
                         .uses
-                        .entry(alias.clone())
+                        .entry(alias.to_string())
                         .or_default()
                         .extend(ops.iter().cloned());
                 }
@@ -662,11 +675,14 @@ impl Checker<'_, '_> {
             );
         }
         Ok(match e {
-            Var(n) => self
-                .names
-                .get(n)
-                .with_context(|| format!("unknown binding '{n}'"))?
-                .clone(),
+            Var(n) => {
+                let ty = self
+                    .names
+                    .get(n.as_str())
+                    .with_context(|| format!("unknown binding '{n}'"))?;
+                n.resolve(self.slots[n.as_str()]);
+                ty.clone()
+            }
             Str(_) => Ty::String,
             Null => Ty::Null,
             Interpolate(parts) => {
@@ -988,8 +1004,8 @@ impl Checker<'_, '_> {
                 if let (Expr::Var(name), Expr::Null) | (Expr::Null, Expr::Var(name)) =
                     (a.as_ref(), b.as_ref())
                 {
-                    if let Some(Ty::Optional(inner)) = self.names.get(name) {
-                        self.names.insert(name.clone(), *inner.clone());
+                    if let Some(Ty::Optional(inner)) = self.names.get(name.as_str()) {
+                        self.names.insert(name.to_string(), *inner.clone());
                     }
                 }
             }
@@ -1003,8 +1019,8 @@ impl Checker<'_, '_> {
         for (_, stmt) in stmts {
             match stmt {
                 Statement::Set(name, _) => {
-                    if let Some(declared) = self.mutable.get(name) {
-                        self.names.insert(name.clone(), declared.clone());
+                    if let Some(declared) = self.mutable.get(name.as_str()) {
+                        self.names.insert(name.to_string(), declared.clone());
                     }
                 }
                 Statement::If(_, yes, no) => {
@@ -1028,13 +1044,13 @@ impl Checker<'_, '_> {
             self.refine(cond, positive);
         }
         for (line, s) in stmts {
-            self.statement(s, in_loop)
+            self.statement(*line, s, in_loop)
                 .with_context(|| format!("line {line}"))?;
         }
         self.mutable = saved.1;
         Ok(std::mem::replace(&mut self.names, saved.0))
     }
-    fn statement(&mut self, s: &Statement, in_loop: bool) -> Result<()> {
+    fn statement(&mut self, line: usize, s: &Statement, in_loop: bool) -> Result<()> {
         use Statement::*;
         match s {
             Let(n, ann, x) => {
@@ -1050,23 +1066,26 @@ impl Checker<'_, '_> {
                     "kernel locals must be float64"
                 );
                 self.bind(n, ty.clone())?;
-                self.mutable.insert(n.clone(), ty);
+                n.resolve(self.slots[n.as_str()]);
+                self.mutable.insert(n.to_string(), ty);
             }
             Set(n, x) => {
                 let declared = self
                     .mutable
-                    .get(n)
+                    .get(n.as_str())
                     .with_context(|| format!("'{n}' is undeclared or read-only"))?
                     .clone();
                 self.expect(x, &declared)?;
-                self.names.insert(n.clone(), declared);
+                n.resolve(self.slots[n.as_str()]);
+                self.names.insert(n.to_string(), declared);
             }
             Put(name, key, value) => {
                 ensure!(
-                    self.mutable.contains_key(name),
+                    self.mutable.contains_key(name.as_str()),
                     "map must be a writable local"
                 );
-                let Some(Ty::Map(k, v)) = self.names.get(name).cloned() else {
+                name.resolve(self.slots[name.as_str()]);
+                let Some(Ty::Map(k, v)) = self.names.get(name.as_str()).cloned() else {
                     bail!("indexed assignment requires a map")
                 };
                 self.expect(key, &k)?;
@@ -1082,6 +1101,15 @@ impl Checker<'_, '_> {
                 self.forget_writes(body);
                 self.bind(it, t)?;
                 self.block(body, true, None)?;
+                if let Some(loops) = &mut self.analysis.loops {
+                    let mode = if self.kernel {
+                        "jit"
+                    } else {
+                        crate::loops::mode(it, body, &self.names, &self.program.records)
+                            .unwrap_or("interpreted")
+                    };
+                    loops.push((line, self.item.name.clone(), mode));
+                }
                 self.names.remove(it);
             }
             If(cond, yes, no) => {
@@ -1106,6 +1134,9 @@ impl Checker<'_, '_> {
             }
             While(cond, body) => {
                 ensure!(!self.kernel, "while is task-only");
+                if let Some(loops) = &mut self.analysis.loops {
+                    loops.push((line, self.item.name.clone(), "interpreted"));
+                }
                 self.forget_writes(body);
                 self.expect(cond, &Ty::Bool)?;
                 self.block(body, true, Some((cond, true)))?;
@@ -1167,6 +1198,7 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
         kernel: crate::jit::eligible(item),
         early: vec![],
         in_text: false,
+        slots: BTreeMap::new(),
         names: BTreeMap::new(),
         mutable: BTreeMap::new(),
         info: Contract::default(),
@@ -1185,7 +1217,7 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
         c.bind(name, ty.clone())?;
     }
     for (line, s) in &item.body {
-        c.statement(s, false)
+        c.statement(*line, s, false)
             .with_context(|| format!("line {line}"))?;
     }
     let ty = if let Some(ty) = &item.returns {
@@ -1224,6 +1256,7 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
             c.info.interpreted.insert(item.name.clone());
         }
     }
+    item.slots.get_or_init(|| c.slots);
     let summary = Summary {
         result: ty,
         uses: c.info.uses,
@@ -1237,6 +1270,9 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
 }
 
 pub fn check(program: &Program) -> Result<(&Item, Ty, Contract)> {
+    analyze_program(program, false)
+}
+pub fn analyze_program(program: &Program, inspect: bool) -> Result<(&Item, Ty, Contract)> {
     let mut names = BTreeSet::new();
     let mut selected = None;
     for (_, kind) in crate::catalog::handles() {
@@ -1258,7 +1294,10 @@ pub fn check(program: &Program) -> Result<(&Item, Ty, Contract)> {
             known(&program.records, ty)?;
         }
     }
-    let mut analysis = Analysis::default();
+    let mut analysis = Analysis {
+        loops: inspect.then(Vec::new),
+        ..Default::default()
+    };
     for item in &program.items {
         ensure!(
             names.insert(&item.name) && program.records.constructor(&item.name).is_none(),
@@ -1285,10 +1324,15 @@ pub fn check(program: &Program) -> Result<(&Item, Ty, Contract)> {
     }
     let entry = selected.context("declare one task or a single function")?;
     let summary = analysis.done.remove(&entry.name).unwrap();
+    let mut loops = analysis.loops.unwrap_or_default();
+    loops.sort_by_key(|row| row.0);
+    let loops = loops.into_iter().filter(|(_,name,_)| name==&entry.name || summary.interpreted.contains(name) || summary.kernels.contains(name))
+        .map(|(line,function,mode)| serde_json::json!({"function":function,"line":line,"mode":mode})).collect();
     Ok((
         entry,
         summary.result,
         Contract {
+            loops,
             uses: summary.uses,
             errors: summary.errors,
             kernels: summary.kernels,

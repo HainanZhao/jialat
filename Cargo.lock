@@ -543,6 +543,7 @@ dependencies = [
  "globset",
  "ignore",
  "libc",
+ "memchr",
  "process-wrap",
  "regex",
  "regex-syntax",

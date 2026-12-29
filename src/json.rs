@@ -92,3 +92,31 @@ pub fn bounded<T: serde::Serialize + ?Sized>(value: &T, limit: usize) -> anyhow:
     serde_json::to_writer(&mut buffer, value)?;
     Ok(String::from_utf8(buffer.bytes)?)
 }
+
+// A dry run charges exactly the bytes the JSON writer would emit, without
+// allocating a throwaway serialized copy of every candidate output.
+pub fn fits<T: serde::Serialize + ?Sized>(value: &T, limit: usize) -> bool {
+    struct Remaining(usize);
+    impl std::io::Write for Remaining {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or(std::io::ErrorKind::WriteZero)?;
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Remaining(limit), value).is_ok()
+}
+
+#[cfg(test)]
+#[test]
+fn sizing_matches_bounded_writer() {
+    let value = serde_json::json!({"escaped":"π\n\\\"","n":[-10000,1000,true,null]});
+    for limit in 0..=100 {
+        assert_eq!(fits(&value, limit), bounded(&value, limit).is_ok());
+    }
+}

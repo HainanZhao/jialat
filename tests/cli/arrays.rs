@@ -322,3 +322,49 @@ fn discovery_describes_every_record_a_signature_uses() {
         }
     }
 }
+
+#[test]
+fn inspect_identifies_interpreted_and_conditional_loops() {
+    let source = "task count(xs:int[]) {
+        let total = 0
+        for x in xs { total += x }
+        for x in xs { if x == 0 { break } }
+        while total < 0 { total += 1 }
+        return total
+    }";
+    let report = invoke(&["inspect", "-"], source, true);
+    assert_eq!(
+        report["loops"],
+        serde_json::json!([
+            {"function":"count","line":3,"mode":"adaptive"},
+            {"function":"count","line":4,"mode":"interpreted"},
+            {"function":"count","line":5,"mode":"interpreted"}
+        ])
+    );
+}
+
+#[test]
+fn inspect_reports_only_reachable_loop_modes() {
+    let src = r#"function unused(xs: string[]): int {
+        for x in xs { break }
+        return 1
+    }
+    function squares(xs:float64[]):float64 {
+        let total = 0.0
+        for x in xs { total += x*x }
+        return total
+    }
+    task count(xs:string[], numbers:float64[]) {
+        let total = 0
+        for x in xs { if x.contains("ERROR") { total += 1 } }
+        return {total, sum:squares(numbers)}
+    }"#;
+    let report = invoke(&["inspect", "-"], src, true);
+    assert_eq!(
+        report["loops"],
+        json!([
+            {"function":"squares","line":7,"mode":"jit"},
+            {"function":"count","line":12,"mode":"specialized"}
+        ])
+    );
+}

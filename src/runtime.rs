@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{bail, ensure, Context, Result};
 use cap_std::fs::Dir;
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::Path, rc::Rc};
+use std::{collections::BTreeMap, path::Path, rc::Rc};
 
 #[derive(Default)]
 pub struct Grants {
@@ -136,7 +136,7 @@ impl Data {
         if (matches!(
             ty,
             Ty::Record(_) | Ty::Output(_) | Ty::Optional(_) | Ty::List(_) | Ty::Map(..)
-        )) && crate::json::bounded(&value, 4096).is_err()
+        )) && !crate::json::fits(&value, 4096)
         {
             omit_streams(&mut value, ty, records);
         }
@@ -147,7 +147,7 @@ impl Data {
                     return Ok(table);
                 }
             }
-            if total > 1024 || crate::json::bounded(rows, 4096).is_err() {
+            if total > 1024 || !crate::json::fits(rows, 4096) {
                 rows.truncate(20);
                 if compact {
                     if let Some(items) = crate::view::compact(rows, 3800) {
@@ -286,7 +286,7 @@ fn numeric_reduce(value: Data, kind: Reduction, integer: bool) -> Result<Data> {
 }
 
 fn trim(rows: &mut Vec<Value>) -> Result<()> {
-    while !rows.is_empty() && crate::json::bounded(rows, 3800).is_err() {
+    while !rows.is_empty() && !crate::json::fits(rows, 3800) {
         rows.pop();
     }
     Ok(())
@@ -458,13 +458,41 @@ enum Flow {
     Break,
     Continue,
 }
+// Every call owns its values. The name index is shared with the checked
+// program and needed only for setup and planning, not local reads or writes.
+pub(crate) struct Frame<'a> {
+    names: &'a BTreeMap<String, usize>,
+    values: Vec<Option<Data>>,
+}
+impl<'a> Frame<'a> {
+    fn new(item: &'a Item) -> Self {
+        let names = item.slots.get().expect("checked function");
+        Self {
+            names,
+            values: vec![None; names.len()],
+        }
+    }
+    pub(crate) fn get(&self, name: &str) -> Option<&Data> {
+        self.values[*self.names.get(name)?].as_ref()
+    }
+    pub(crate) fn get_mut(&mut self, name: &str) -> Option<&mut Data> {
+        self.values[*self.names.get(name)?].as_mut()
+    }
+    fn insert(&mut self, name: &str, value: Data) {
+        self.values[self.names[name]] = Some(value);
+    }
+    fn remove(&mut self, name: &str) {
+        self.values[self.names[name]] = None;
+    }
+}
+
 struct Host<'a> {
     program: &'a Program,
     contract: &'a check::Contract,
     entry: &'a Item,
     depth: usize,
     grants: Grants,
-    env: HashMap<String, Data>,
+    env: Frame<'a>,
     jit: Option<Engine>,
     preview: bool,
     remaining: usize,
@@ -562,7 +590,7 @@ impl<'a> Host<'a> {
             }
             return Ok(value);
         }
-        let saved = std::mem::take(&mut self.env);
+        let saved = std::mem::replace(&mut self.env, Frame::new(f));
         let caller = std::mem::replace(&mut self.entry, f);
         self.depth += 1;
         let result = self.interpret(f, inputs);
@@ -578,7 +606,7 @@ impl<'a> Host<'a> {
             .filter(|(name, _)| !f.needs.contains_key(name))
             .zip(inputs)
         {
-            self.env.insert(name.clone(), value);
+            self.env.insert(name, value);
         }
         for (line, s) in &f.body {
             if let Flow::Return(value) =
@@ -786,6 +814,7 @@ impl<'a> Host<'a> {
         guard: Option<&Expr>,
     ) -> Result<Data> {
         let mut rows = vec![];
+        let slot = self.env.names[name];
         let fast = guard.and_then(|test| crate::filter::predicate(test, name, &values, &self.env));
         for i in 0..values.len() {
             self.tick()?;
@@ -793,7 +822,7 @@ impl<'a> Host<'a> {
                 continue;
             }
 
-            self.env.insert(name.to_owned(), values.at(i)?);
+            self.env.values[slot] = Some(values.at(i)?);
             if let (None, Some(test)) = (&fast, guard) {
                 if !self.eval(test)?.truth() {
                     continue;
@@ -807,7 +836,7 @@ impl<'a> Host<'a> {
     fn eval(&mut self, e: &Expr) -> Result<Data> {
         use Expr::*;
         Ok(match e {
-            Var(n) => self.env[n].clone(),
+            Var(n) => self.env.values[n.slot()].as_ref().unwrap().clone(),
             Num(f) => Data::Float(*f),
             Int(i) => json!(i).into(),
             Bool(b) => json!(b).into(),
@@ -846,7 +875,7 @@ impl<'a> Host<'a> {
                     .constructor(tag)
                     .context("unknown variant")?;
                 for (name, (key, _)) in arm.names.iter().zip(fields) {
-                    self.env.insert(name.clone(), obj[key].take().into());
+                    self.env.insert(name, obj[key].take().into());
                 }
                 let value = self.eval(&arm.value);
                 for name in &arm.names {
@@ -861,7 +890,7 @@ impl<'a> Host<'a> {
                         return Err(err);
                     };
                     self.env.insert(
-                        binding.clone(),
+                        binding,
                         json!({"code":error.code,"message":error.message}).into(),
                     );
                     let result = self.eval(fallback);
@@ -1008,7 +1037,7 @@ impl<'a> Host<'a> {
                     if self.remaining >= input.len() {
                         let mut args = vec![input];
                         for (name, _) in &kernel.params[1..] {
-                            args.push(self.env[name].clone());
+                            args.push(self.env.get(name).unwrap().clone());
                         }
                         let result = self.call(kernel, args)?;
                         return Ok(if *kind == Reduction::Count {
@@ -1139,9 +1168,10 @@ impl<'a> Host<'a> {
                 // A key expression may itself call a granted operation.
                 // Compute exactly once per item in source order, never inside a comparison.
                 let mut order = Vec::new();
+                let slot = self.env.names[name];
                 for i in 0..values.len() {
                     self.tick()?;
-                    self.env.insert(name.clone(), values.at(i)?);
+                    self.env.values[slot] = Some(values.at(i)?);
                     order.push((self.eval(body)?.value(), i));
                 }
                 self.env.remove(name);
@@ -1184,7 +1214,7 @@ impl<'a> Host<'a> {
         }
         for (_, s) in body {
             if let Statement::Let(n, _, _) = s {
-                self.env.remove(n);
+                self.env.values[n.slot()] = None;
             }
         }
         Ok(flow)
@@ -1194,12 +1224,12 @@ impl<'a> Host<'a> {
         match s {
             Let(n, _, x) | Set(n, x) => {
                 let v = self.eval(x)?;
-                self.env.insert(n.clone(), v);
+                self.env.values[n.slot()] = Some(v);
             }
             Put(name, key, value) => {
                 let k = self.eval(key)?.map_key();
                 let v = self.eval(value)?.value();
-                let Some(Data::Val(map)) = self.env.get_mut(name) else {
+                let Some(Data::Val(map)) = self.env.values[name.slot()].as_mut() else {
                     bail!("missing map")
                 };
                 Rc::make_mut(map)
@@ -1233,7 +1263,9 @@ impl<'a> Host<'a> {
                 }
             }
             Loop(it, source, body) => {
-                let values = self.env[source].clone();
+                // Keep the original buffer alive even if an interpreted
+                // statement reassigns the source during this iteration.
+                let values = self.env.get(source).unwrap().clone();
                 if let Some(done) = crate::loops::try_run(
                     it,
                     &values,
@@ -1245,9 +1277,10 @@ impl<'a> Host<'a> {
                     done?;
                     return Ok(Flow::Next);
                 }
+                let slot = self.env.names[it];
                 for i in 0..values.len() {
                     self.tick()?;
-                    self.env.insert(it.clone(), values.at(i)?);
+                    self.env.values[slot] = Some(values.at(i)?);
                     match self.block(body)? {
                         Flow::Break => break,
                         result @ Flow::Return(_) => return Ok(result),
@@ -1293,7 +1326,7 @@ pub(crate) fn prepare<'a>(
             remaining: grants.max_steps,
             wait_deadline: None,
             grants,
-            env: HashMap::new(),
+            env: Frame::new(entry),
             jit: jit.take(),
             preview: result == Ty::Hits,
         };

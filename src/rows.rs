@@ -57,7 +57,7 @@ pub struct Rows {
     columns: Vec<Column>,
 }
 impl Rows {
-    fn new(fields: &Fields, capacity: usize) -> Option<Self> {
+    pub(crate) fn new(fields: &Fields, capacity: usize) -> Option<Self> {
         if fields.is_empty() {
             return None;
         }

@@ -166,9 +166,46 @@ pub enum Reduction {
     Max,
 }
 
+// The checker assigns each lexical name a stable frame index per function.
+// Disjoint scopes can reuse the same slot. Shadowing is rejected by bind().
+#[derive(Debug, Clone)]
+pub struct Local(String, std::sync::OnceLock<usize>);
+impl From<String> for Local {
+    fn from(name: String) -> Self {
+        Self(name, Default::default())
+    }
+}
+impl From<&str> for Local {
+    fn from(name: &str) -> Self {
+        name.to_owned().into()
+    }
+}
+impl std::ops::Deref for Local {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+impl std::fmt::Display for Local {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+impl Local {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn resolve(&self, index: usize) {
+        assert_eq!(*self.1.get_or_init(|| index), index);
+    }
+    pub fn slot(&self) -> usize {
+        *self.1.get().expect("checked local")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Expr {
-    Var(String),
+    Var(Local),
     Str(String),
     Num(f64),
     Int(i64),
@@ -202,9 +239,9 @@ pub enum Expr {
 }
 #[derive(Debug)]
 pub enum Statement {
-    Let(String, Option<Ty>, Expr),
-    Set(String, Expr),
-    Put(String, Expr, Expr),
+    Let(Local, Option<Ty>, Expr),
+    Set(Local, Expr),
+    Put(Local, Expr, Expr),
     Loop(String, String, Vec<Stmt>),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
@@ -217,6 +254,7 @@ pub enum Statement {
 pub type Stmt = (usize, Statement);
 #[derive(Debug)]
 pub struct Item {
+    pub slots: std::sync::OnceLock<BTreeMap<String, usize>>,
     pub name: String,
     pub task: bool,
     pub returns: Option<Ty>,
@@ -496,7 +534,7 @@ impl<'a> Parser<'a> {
             let value = if self.eat(":") {
                 self.expr(0)?
             } else {
-                Expr::Var(field.clone())
+                Expr::Var(field.clone().into())
             };
             fields.push((field, value));
             if !self.eat(",") {
@@ -528,6 +566,7 @@ impl<'a> Parser<'a> {
             self.peek()
         );
         Ok(Item {
+            slots: Default::default(),
             name: "$script".into(),
             task: true,
             returns: None,
@@ -620,6 +659,7 @@ impl<'a> Parser<'a> {
         let needs = std::mem::replace(&mut self.handles, outer);
         self.want("}")?;
         Ok(Item {
+            slots: Default::default(),
             name,
             task,
             returns,
@@ -657,7 +697,7 @@ impl<'a> Parser<'a> {
                     None
                 };
                 self.want("=")?;
-                Statement::Let(name, annotation, self.expr(0)?)
+                Statement::Let(name.into(), annotation, self.expr(0)?)
             } else if self.eat("for") {
                 let it = self.ident()?;
                 self.want("in")?;
@@ -671,7 +711,7 @@ impl<'a> Parser<'a> {
                     // Evaluate the source once, into a name no script can use.
                     let source = format!("$for{}", self.i);
                     let value = self.expr(0)?;
-                    out.push((line, Statement::Let(source.clone(), None, value)));
+                    out.push((line, Statement::Let(source.clone().into(), None, value)));
                     Statement::Loop(it, source, self.block()?)
                 }
             } else if self.eat("if") {
@@ -707,7 +747,7 @@ impl<'a> Parser<'a> {
                 let key = self.expr(0)?;
                 self.want("]")?;
                 self.want("=")?;
-                Statement::Put(name, key, self.expr(0)?)
+                Statement::Put(name.into(), key, self.expr(0)?)
             } else if self.peek() == "try"
                 || self.tokens.get(self.i + 1).is_some_and(|t| t.text == ".")
             {
@@ -724,11 +764,11 @@ impl<'a> Parser<'a> {
                 if op != "=" {
                     rhs = Expr::Binary(
                         op[..1].to_owned(),
-                        Box::new(Expr::Var(name.clone())),
+                        Box::new(Expr::Var(name.clone().into())),
                         Box::new(rhs),
                     )
                 }
-                Statement::Set(name, rhs)
+                Statement::Set(name.into(), rhs)
             };
             ensure!(
                 self.peek() == "}" || self.line() > self.tokens[self.i - 1].line,
@@ -1069,14 +1109,14 @@ impl<'a> Parser<'a> {
                         && name != "json"
                         && crate::catalog::text_method(&method) == Some(args.len())
                     {
-                        args.insert(0, Var(name));
+                        args.insert(0, Var(name.into()));
                         Method("text".into(), method, args)
                     } else {
                         Method(name, method, args)
                     }
                 }
             } else {
-                Var(name)
+                Var(name.into())
             }
         };
         if propagate {
@@ -1112,9 +1152,12 @@ impl<'a> Parser<'a> {
                     let body = Box::new(self.expr(0)?);
                     let result = match field.as_str() {
                         "map" => Collect(body, name, Box::new(e), None),
-                        "filter" => {
-                            Collect(Box::new(Var(name.clone())), name, Box::new(e), Some(body))
-                        }
+                        "filter" => Collect(
+                            Box::new(Var(name.clone().into())),
+                            name,
+                            Box::new(e),
+                            Some(body),
+                        ),
                         _ => {
                             let descending = if self.eat(",") {
                                 self.want("descending")?;
@@ -1220,6 +1263,7 @@ pub fn parse(src: &str, inline: bool) -> Result<Program> {
             let result = p.expr(0)?;
             ensure!(p.peek().is_empty(), "unexpected '{}'", p.peek());
             items.push(Item {
+                slots: Default::default(),
                 name: "$eval".into(),
                 task: true,
                 returns: None,

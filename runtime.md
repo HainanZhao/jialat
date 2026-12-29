@@ -94,13 +94,24 @@ Local declarations cannot shadow visible names. Parameters and loop variables ar
 
 A typed file read such as `try repo.json<float64[]>("data.json")` expands to a read and a typed decode. It requires the `read` grant. Use `try json.decode<Row[]>(text)` with text in memory. Record decoding rejects unknown or missing required fields and applies defaults. JSON objects must have unique keys, including nested objects and equivalent Unicode escape spellings. Duplicate task inputs fail before authorization. Malformed JSON test summaries cannot establish a passing test run. Use `.count()` on arrays and search results. Only a count or a bounded preview is available for search results.
 
-For simple `for` loops over integers, booleans and decoded flat records, the interpreter resolves names and scalar fields to numbered slots before iteration. The fast path supports scalar locals, assignments, integer arithmetic, comparisons and short-circuit branches. A call, early exit or unsupported expression selects the general evaluator before the first iteration. With at least 131,072 iterations available in the step budget and input, Cranelift can compile these slots for contiguous integer and boolean arrays or fields. Up to 32 input columns and 256 slots are supported per native loop. Smaller loops and unsupported layouts continue on the checked slot path. The [loop comparison](bench/loops/README.md) measures execution separately from decoding.
+The checker assigns each local a numbered slot. Even an interpreted `for` loop reuses its binding and keeps its original input alive when the body reassigns the source. For simple loops over integers, booleans and decoded flat records, the interpreter also resolves scalar fields before iteration. The fast path supports scalar locals, assignments, integer arithmetic, comparisons and short-circuit branches. An early exit or unsupported expression selects the general evaluator before the first iteration. With at least 131,072 iterations available in the step budget and input, Cranelift can compile these slots for contiguous integer and boolean arrays or fields. Up to 32 input columns and 256 slots are supported per native loop. Smaller loops and unsupported layouts continue on the checked slot path. The [loop comparison](bench/loops/README.md) measures execution separately from decoding.
+
+Two string operations use built-in Rust loops. A conditional integer increment can test a string or string field against a literal with `contains`, `startsWith`, `endsWith`, `==` or `!=`. Grouped totals such as `totals[x.team] = (totals.get(x.team) ?? 0) + x.value` borrow the string and integer columns of a flat record array. New keys need storage. Repeated keys reuse it. Both operations preserve input order, overflow diagnostics and iteration limits.
 
 Cranelift compiles numeric functions on first use. The checker also recognizes float64 comprehensions and their `.map()` or `.filter()` equivalents immediately consumed by `.sum()` or `.count()`. A projection using a float variable, constant, negation, addition, subtraction or multiplication can feed a sum. A count can project the loop variable. Either can use a simple comparison of float variables or constants as a filter. These cases compile to a single loop. Other comprehensions materialize before reduction, preserving errors and effects. When the remaining budget is too low for a fused loop, the interpreter processes the same input in order so an earlier arithmetic error still surfaces. The JIT cache lasts one invocation. Changing captured scalars are passed with each call.
 
 ## Functions and errors
 
 Helpers can declare a return type or infer it from a final return and matching early returns. Use positional arguments followed by named arguments. Arguments run in source order, even when labels reorder parameters. Recursive calls are rejected. The call depth limit is 32. Numeric functions with a supported float64 body use the JIT. Other functions run in the interpreter. Inspect lists both groups under `kernels` and `interpreted`. An interpreted function can still compile an individual loop at runtime based on its input length and storage.
+
+For reachable explicit `for` and `while` statements, `inspect` adds a `loops` list with the function, source line and execution mode. This describes the plan before inputs are available.
+
+| Mode | Execution |
+| --- | --- |
+| `jit` | Part of a compiled numeric function. |
+| `adaptive` | Eligible for Cranelift when the input layout, size and remaining budget permit it. |
+| `specialized` | A built-in Rust loop handles the recognized string operation when the data layout permits it. |
+| `interpreted` | Runs without JIT compilation. |
 
 ```jialat
 function load(input: ReadDir): string throws IOError {
