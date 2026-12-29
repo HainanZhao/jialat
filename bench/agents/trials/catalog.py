@@ -76,7 +76,7 @@ def prompt(binary, case, language):
     public = contract(case)
     if language not in ("python", "jialat"):
         raise ValueError("unsupported language")
-    guide = (ROOT / "guides" / f"{language}.md").read_text(encoding="utf8")
+    guide = (Path(__file__).parent / "guides" / f"{language}.md").read_text(encoding="utf8")
 
     def tools(*flags):
         return parse(subprocess.check_output([binary, "tools", *flags], env=ENV, timeout=10))
