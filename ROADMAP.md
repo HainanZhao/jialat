@@ -143,4 +143,5 @@ Run Rust formatting, warning-free Clippy, release integration tests with an empt
 - [x] Read files that pin `tiktoken` or compare and pass variables with secret-like names.
 - [ ] Accept inline code in Markdown that assigns a secret-like name from a call.
 - [ ] Look up a type by name with `jialat tools Hit`.
+- [ ] Skip the first items of an array, as `take` keeps them.
 - [ ] Resolve `..` in a path that stays inside the root.
