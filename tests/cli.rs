@@ -642,6 +642,19 @@ fn ssh_uses_fixed_remote_operation_and_validates_response() {
     assert_eq!(run(&args)["parallelism"], 8);
     ws.write("client.response", r#"{"platform":"linux"}"#);
     assert_eq!(invoke(&args, "", false)["phase"], "execute");
+    let mut custom = args.to_vec();
+    custom.extend(["--ssh-config", "relative"]);
+    assert_eq!(invoke(&custom, "", false)["phase"], "authorize");
+    let config = ws.0.join("ssh config");
+    custom[7] = config.to_str().unwrap();
+    assert_eq!(invoke(&custom, "", false)["phase"], "authorize");
+    ws.write("ssh config", "Host lab");
+    fixture(
+        &ws,
+        r#"[ "$7" = "-F" ] && [ "$8" = "${0%/*}/ssh config" ] && [ "$9" = "--" ] || exit 1
+    echo '{"platform":"linux","architecture":"aarch64","parallelism":8}'"#,
+    );
+    assert_eq!(run(&custom)["parallelism"], 8);
     args[5] = "-bad";
     assert_eq!(invoke(&args, "", false)["phase"], "authorize");
 }

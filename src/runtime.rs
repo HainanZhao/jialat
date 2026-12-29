@@ -29,6 +29,7 @@ pub struct Grants {
     pub crontab: String,
     pub approved: String,
     pub ssh: String,
+    pub ssh_config: Option<String>,
     pub alias: String,
 }
 
@@ -544,7 +545,7 @@ impl<'a> Host<'a> {
             ("OS", "uptime") => system::uptime()?,
             ("SSH", _) => {
                 let ty = &crate::catalog::find("SSH", op).unwrap().result;
-                let reply = adapters::remote(&g.ssh, &g.alias, op)?;
+                let reply = adapters::remote(&g.ssh, g.ssh_config.as_deref(), &g.alias, op)?;
                 privacy::value(&reply)?;
                 return typed(self.program, ty, reply, "SSH response");
             }

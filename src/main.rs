@@ -55,7 +55,7 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --compact renders repeated records as a table.
 --os enables local telemetry [--os-root DIR] [--temperature-file PATH].
 --cron-program PATH enables planning [--install-cron SCHEDULE --crontab PATH].
---ssh-client PATH --ssh-host ALIAS grants remote system info.
+--ssh-client PATH --ssh-host ALIAS [--ssh-config PATH] grants remote system info.
 wait is silent and exits 0 when ready, 2 on timeout, 1 on error.
 Other results are JSON. An error is written to stderr and exits with status 1."#;
 fn wait_ms(opts: &BTreeMap<String, String>) -> Result<u64> {
@@ -177,10 +177,11 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             | "--test-files" | "--reviewed" | "--git-client" | "--git-root" | "--tool"
             | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron" | "--args"
             | "--allow" | "--root" | "--write-root" | "--os-root" | "--temperature-file"
-            | "--cron-program" | "--crontab" | "--ssh-client" | "--ssh-host" => args
-                .next()
-                .filter(|v| !v.starts_with("--"))
-                .with_context(|| format!("missing value for {key}"))?,
+            | "--cron-program" | "--crontab" | "--ssh-config" | "--ssh-client" | "--ssh-host" => {
+                args.next()
+                    .filter(|v| !v.starts_with("--"))
+                    .with_context(|| format!("missing value for {key}"))?
+            }
             _ => bail!("unknown option {key}"),
         };
         ensure!(
@@ -371,6 +372,14 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 grants.alias = require("--ssh-host")?.into();
                 adapters::check_alias(&grants.alias)?;
                 adapters::executable(&grants.ssh)?;
+                if let Some(config) = get("--ssh-config") {
+                    let path = std::path::Path::new(config);
+                    ensure!(
+                        path.is_absolute() && path.symlink_metadata().is_ok_and(|m| m.is_file()),
+                        "expected an absolute regular SSH configuration file"
+                    );
+                    grants.ssh_config = Some(config.into());
+                }
             }
             _ => unreachable!(),
         }

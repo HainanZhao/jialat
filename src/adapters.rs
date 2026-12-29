@@ -50,7 +50,7 @@ pub fn check_alias(alias: &str) -> Result<()> {
     );
     Ok(())
 }
-pub fn remote(client: &str, alias: &str, method: &str) -> Result<Value> {
+pub fn remote(client: &str, config: Option<&str>, alias: &str, method: &str) -> Result<Value> {
     let op = match method {
         "info" => "info",
         "disk" => "eval 'os.disk()' --os",
@@ -59,23 +59,19 @@ pub fn remote(client: &str, alias: &str, method: &str) -> Result<Value> {
         "cpuTemperature" => "eval 'os.cpuTemperature()' --os",
         _ => anyhow::bail!("unknown remote method"),
     };
-    let bytes = adapter(
-        client,
-        &[
-            "-T",
-            "-oBatchMode=yes",
-            "-oStrictHostKeyChecking=yes",
-            "-oForwardAgent=no",
-            "-oClearAllForwardings=yes",
-            "-oConnectTimeout=5",
-            "--",
-            alias,
-            "jialat",
-            op,
-        ],
-        None,
-        4096,
-    )?;
+    let mut args = vec![
+        "-T",
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        "-oForwardAgent=no",
+        "-oClearAllForwardings=yes",
+        "-oConnectTimeout=5",
+    ];
+    if let Some(path) = config {
+        args.extend(["-F", path]);
+    }
+    args.extend(["--", alias, "jialat", op]);
+    let bytes = adapter(client, &args, None, 4096)?;
     Ok(crate::json::parse(&bytes)?)
 }
 
