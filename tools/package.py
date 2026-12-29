@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # must never end up in a release archive.
 FILES = (
     "runtime.md", "tools/check_local.py", "tools/local_ssh.py",
+    "examples/issues.jlt", "modules/issues.json", "tools/issues_server.py",
     "examples/build.jlt", "examples/changed.jlt", "examples/cleanup.jlt",
     "examples/compute.jlt", "examples/cron.jlt", "examples/diagnostics.jlt",
     "examples/find.jlt", "examples/health.jlt", "examples/input.jlt",
@@ -102,7 +103,8 @@ def main():
         unpack(package, checksum.read_text().split()[0], binary.name, payload, Path(clean))
         for name in FILES:
             if name.endswith(".jlt"):
-                subprocess.run([Path(clean) / binary.name, "inspect", name, "--require-permissions"],
+                extra = ["--module", "modules/issues.json"] if name == "examples/issues.jlt" else []
+                subprocess.run([Path(clean) / binary.name, "inspect", name, "--require-permissions", *extra],
                                cwd=clean, env=dict(PATH=""), capture_output=True,
                                timeout=15, check=True)
         acceptance.main(Path(clean) / binary.name, Path(clean))

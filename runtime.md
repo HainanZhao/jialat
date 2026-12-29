@@ -2,7 +2,7 @@
 
 This is the executable subset of the [language proposal](https://github.com/HainanZhao/jialat/blob/main/language.md). It runs trusted local programs. The checker and scoped filesystem access do not provide an OS sandbox for untrusted native code.
 
-Every script in [examples](examples) runs on this version and has an exact permission header. The separate [design sketches](https://github.com/HainanZhao/jialat/tree/main/proposals) in the source repository require a future extension host or guarded editing.
+Every script in [examples](examples) runs on this version and has an exact permission header. The [Issues task](examples/issues.jlt) requires a [module contract](#call-an-mcp-tool). The separate [editing proposal](https://github.com/HainanZhao/jialat/tree/main/proposals) describes future operations.
 
 ## Run a program
 
@@ -57,7 +57,7 @@ return out.writeJson("large.json", large)
 Use the canonical names from [the toolkit](#agent-toolkit), even when a task renames a handle. For instance, `logs: ReadDir` uses `repo.read`. The shorthand `repo.json<T>` requires `repo.read`. In-memory text, JSON and arithmetic need no permissions. Use `permissions {}` and `--allow none` for computation alone.
 
 - Without a header the checker infers requirements. With a header, undeclared calls always fail. `--require-permissions` also rejects missing headers and unused declarations.
-- `--allow` limits all resource methods, including tools, Git, writes, scheduling and SSH. The older spelling `--allow files` means `--allow repo.files`. The list rejects wildcards, duplicate and unknown operations. Without this flag the resource grants determine the available methods, except that Git edits and `project.verify` always require an explicit allowlist.
+- `--allow` limits all resource methods, including tools, Git, writes, scheduling and SSH. The older spelling `--allow files` means `--allow repo.files`. The list rejects wildcards, duplicate and unknown operations. Without this flag the resource grants determine the available methods, except that Git edits, `project.verify` and external module calls always require an explicit allowlist.
 - A method name never supplies a resource. For example, `--allow out.create` still requires both `--write-root` and `--allow-create`. Search can reveal matching content, paths may be sensitive and external tools can act with the host’s privileges. Use a separate OS boundary for untrusted workloads.
 
 ## Privacy
@@ -417,6 +417,80 @@ jialat eval 'project.test()' --project-root . --test-program "$(command -v cargo
 jialat eval 'project.test()' --project-root . --test-program "$(command -v python3)" --test-args '["-B","-m","unittest","discover","-s","tools"]'
 ```
 
+### Call an MCP tool
+
+An agent can inspect a typed [contract](modules/issues.json) and check its
+[script](examples/issues.jlt) before any server is started. With `--module`,
+`tools` lists the contract's methods. `inspect` and `schema` include its
+name, version, handle and SHA-256 fingerprint. The source hash is separate.
+
+```sh
+"$J" tools issues.search --module modules/issues.json
+"$J" inspect examples/issues.jlt --module modules/issues.json --require-permissions
+```
+
+To try the local demo, run these commands from a trusted checkout or unpacked
+package. Python 3.9+ runs the [example server](tools/issues_server.py).
+The JIALAT client is native. This demo needs no network or credentials.
+
+```sh
+work=$(mktemp -d)
+python3 -I -B tools/issues_server.py --binding > "$work/issues.json"
+"$J" examples/issues.jlt --module modules/issues.json --mcp "$work/issues.json" \
+  --allow issues.search --require-permissions --args '{"query":"parser"}'
+```
+
+The task returns `["Parser rejects tabs","Parser accepts trailing bytes"]`.
+The service advertises `get_issue` too. The demo binding and permission
+grant only authorize search.
+
+A trusted host supplies the binding. Use an absolute executable path and
+a fixed argument array. The following template shows all five required keys.
+
+```json
+{
+  "moduleHash": "sha256:REPLACE_WITH_REVIEWED_DIGEST",
+  "protocolVersion": "2026-07-28",
+  "program": "/absolute/path/to/provider",
+  "args": [],
+  "tools": {"search": "search_issues"}
+}
+```
+
+- Pin `module.hash` from a reviewed contract. The hash covers the original
+  file bytes, including whitespace. Keep the binding and executable outside
+  agent-writable directories. Never generate approvals from untrusted data.
+  The contract cannot set a command, arguments or provider target.
+- Use one module and one stdio provider per invocation. Each executed method
+  starts a fresh child, checks its target across all `tools/list` pages,
+  sends one `tools/call`, closes stdin and waits for a clean exit. The
+  provider inherits the working directory and OS access of the CLI with
+  the usual cleared environment. Trust the executable and its dependencies.
+- When combining a module with any other toolkit handle, the host must also
+  pin a saved script with `--reviewed`. Review which data it sends.
+  Arguments and structured results are screened for sensitive data before
+  dispatch or projection. This cannot detect every secret or prevent an
+  authorized provider from accessing data independently.
+- The supported [MCP stdio revision](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)
+  uses metadata on each request. Only synchronous complete structured
+  results are accepted. There is no legacy initialization, HTTP, server
+  requests, streaming, additional input or notification handling. A provider
+  must send one JSON-RPC response per request with a matching numeric ID.
+- Methods have required, named fields of type `string`, `bool`, `int`,
+  arrays or nonrecursive records. One input can be positional. Multiple
+  inputs must be named and can appear in any order. Input and output
+  schemas must match exactly, including closed objects and field names.
+  Documentation annotations and required-field order are ignored.
+- Provider errors raise `ModuleError`. No provider stderr, error payload
+  or redundant text enters the result. JIALAT never retries automatically.
+  If a reply is lost after dispatch, check the provider before retrying.
+  A timeout or termination cannot undo an external side effect.
+- `--timeout-ms` defaults to 30,000 per child. Process, call and overall
+  deadline limits also apply. Contract and binding files are limited to
+  64 KiB each. Encoded arguments are limited to 256 KiB. Discovery allows
+  32 pages and 4,096 tools. The response limits are 1 MiB per line and
+  4 MiB per process, including discovery.
+
 ### Run a host-selected program
 
 ```sh
@@ -506,8 +580,7 @@ The [local check](tools/check_local.py) uses `jialat` from PATH. Pass
 creates a temporary Git repository and exercises the runnable examples with
 a cleared PATH, including a real passing and failing test, Git proposal verification and withdrawal, log continuation,
 scoped output and a cron preview. Omit `--ssh` to skip the loopback service.
-No existing checkout or schedule is modified. The editing and module
-examples remain proposals.
+No existing checkout or schedule is modified. The Issues check starts the packaged local MCP server.
 
 ### Test an unsigned release candidate
 

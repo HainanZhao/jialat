@@ -91,7 +91,9 @@ Nested arrays, bounds checks and nullable lookup are implemented. Extend type ch
 
 ## 0.7 · Extension host and MCP
 
-Port the [module contracts](modules.md) from the Python experiment. Bind only approved operations. Implement provider discovery, version checks and typed dispatch. Exercise issues.jlt against local and independent MCP fixtures. Test pagination, stale schemas, access denial, oversized responses, malformed input and ambiguous completion. Add live transports and credentials only at the host boundary.
+- [x] Load one typed [module contract](modules.md) in the Rust CLI. Check permissions, host routes and the pinned contract before execution.
+- [x] Verify live local stdio calls with two independent providers. Cover paginated discovery, stale schemas, denied calls, malformed and oversized responses, sensitive inputs and results, timeout and lost replies.
+- [ ] Test interoperability with external SDK servers. Add multi-module loading, persistent sessions and host-managed authentication. Keep credential values outside programs and output.
 
 ## 0.8 · Agent UX and release gates
 

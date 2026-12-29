@@ -10,7 +10,17 @@ task openTitles(query: string) needs issues: Issues {
 
 Single-input module calls take one positional argument. Methods with multiple inputs require named arguments because JSON object order carries no meaning. The adapter converts both forms into named fields. The session call is `issues.search("parser")` when the host has granted that method. A project can expose additional modules such as `docs` or `tickets` without adding keywords. There is no global call-by-name escape from the grant checks.
 
-## Run the prototype
+## Use the native CLI
+
+The [native workflow](runtime.md#call-an-mcp-tool) loads one contract with
+`--module`. The host separately approves a local stdio executable, a hash
+of the contract and the permitted method mappings with `--mcp`. The
+[Issues example](examples/issues.jlt) and [standalone server](tools/issues_server.py)
+are included in the package. The Rust CLI and server use separate schema
+definitions. The [integration tests](tests/cli/mcp.rs) also exercise a
+different contract against an independent subprocess.
+
+## Run the Python prototype
 
 Use Python 3.9 or later from the project root. No packages, credentials or server required.
 
@@ -27,7 +37,7 @@ Issues.search(query: string): Issue[] throws ModuleError
 type Issue = { id: int, title: string, open: bool }
 ```
 
-The [demo](tools/demo.py) implements the equivalent of the [example task](proposals/issues.jlt) in Python. It exercises a local provider and a two-page MCP fixture in memory, checks that the returned records agree and prints the compact view. No JIALAT execution, real server launch or HTTP connection occurs.
+The [demo](tools/demo.py) implements the equivalent of the [example task](examples/issues.jlt) in Python. It exercises a local provider and a two-page MCP fixture in memory, checks that the returned records agree and prints the compact view. No JIALAT execution, real server launch or HTTP connection occurs.
 
 ## Adding a module
 
@@ -44,7 +54,7 @@ issues = Binding(contract, {"search": "search_issues"}, LocalIssues())
 rows = issues.call("search", query="tabs")
 ```
 
-4. To use a compatible MCP service, supply `MCP(exchange)` as the provider. The trusted host's synchronous exchange function accepts one JSON-RPC request dictionary and returns its response dictionary. It owns transport, authentication, timeouts, message-size limits and server identity. The demo uses `Fixture()` as that function. A transport adapter still needs to be supplied for a live service.
+4. To use a compatible MCP service, supply `MCP(exchange)` as the provider. The trusted host's synchronous exchange function accepts one JSON-RPC request dictionary and returns its response dictionary. It owns transport, authentication, timeouts, message-size limits and server identity. The demo uses `Fixture()` as that function. The Rust CLI supplies its own local stdio transport.
 5. Keep the schema and grant policy separate. The example contract contains `get`, but a binding granted only `search` rejects `get` before dispatch. An offline catalog lists declarations. Use `lookup("Issues", [issues])` from `tools/api.py` with a bound provider for a grant-filtered module catalog. The offline CLI intentionally shows the whole contract. Discovering another remote tool never grants access to it.
 
 ## MCP mapping
@@ -59,7 +69,7 @@ The prototype targets the [2026-07-28 MCP tools protocol](https://modelcontextpr
 | Present | Keep the typed result for local computation. Apply the host's [output views](results.md) only to what the model needs to see. |
 | Fail | Distinguish denied access, invalid shape, transport failure, RPC error, tool failure and required additional input. Never convert a failed search into an empty successful result. |
 
-The prototype ignores schema documentation strings, property order and the order of required names. Matching retains validation constraints and literal property names such as `title`. References and unsupported constraints are refused. Optional fields, streaming, text or media adapters, dynamic refresh and interactive input are outside this demo. The fixture declares service schemas independently of the client. It remains an in-memory test double. Live transport interoperability has not been verified.
+The prototype ignores schema documentation strings, property order and the order of required names. Matching retains validation constraints and literal property names such as `title`. References and unsupported constraints are refused. Optional fields, streaming, text or media adapters, dynamic refresh and interactive input are outside this demo. The fixture declares service schemas independently of the client. It remains an in-memory test double. The native client has been tested with local stdio processes. Compatibility with external hosted providers is unverified.
 
 ## Runtime design decisions
 

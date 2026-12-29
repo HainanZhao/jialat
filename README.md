@@ -107,6 +107,24 @@ to the fixture’s exact error prefix used **72**. JIALAT also checks for
 sensitive data and recognizes several common diagnostic formats. The exit
 code remains authoritative when no pattern matches.
 
+### Can the agent use an MCP tool without seeing every result?
+
+The [Issues example](examples/issues.jlt) asks for matching issues and
+returns only the titles of open ones.
+
+```jialat
+permissions { issues.search }
+
+task openTitles(query: string) needs issues: Issues {
+  return [issue.title for issue in try issues.search(query) if issue.open]
+}
+```
+
+The host approves a provider and maps `search` to one tool. JIALAT checks
+the provider's schema, screens its structured response and filters locally.
+The model sees two titles in the [local demo](runtime.md#call-an-mcp-tool).
+The provider still sends its full result to JIALAT.
+
 ### What goes back to the model?
 
 When a build fails, an agent needs file names, line numbers and error messages. In our [diagnostics example](bench/output/diagnose.jlt), 20 errors took **883 output tokens** as JSON objects. JIALAT returned all six fields of every error in **264 tokens** with `--compact`.
@@ -204,6 +222,6 @@ Median milliseconds across 11 fresh launches after warm-up, including startup an
 ## Documentation
 
 - [Toolkit in use](runtime.md#agent-toolkit) · [Runtime and CLI](runtime.md) · [Examples](examples) · [Implementation roadmap](ROADMAP.md)
-- [Language proposal](language.md) · [Toolkit catalog](toolkit.md) · [Module and MCP design](modules.md)
+- [Language proposal](language.md) · [Toolkit catalog](toolkit.md) · [Modules and MCP](modules.md)
 
 JIALAT 0.2 is experimental. Run trusted scripts only. See the [production checklist](ROADMAP.md#production-checklist). [Native checks](https://github.com/HainanZhao/jialat/actions/workflows/check.yml) run on Linux, Windows and macOS.

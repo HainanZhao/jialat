@@ -7,6 +7,8 @@ mod jit;
 mod json;
 mod limits;
 mod logs;
+mod mcp;
+mod module;
 mod permissions;
 mod privacy;
 mod process;
@@ -39,6 +41,8 @@ const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
   jialat run FILE [same options]
   jialat eval EXPR [--root DIR] [--allow repo.files,repo.search]
 
+--module FILE loads a typed module for tools, inspect, schema, eval or a script.
+--mcp FILE binds an approved local provider. Requires explicit --allow.
 Pass - as FILE, EXPR or --args to read one input from stdin.
 --root grants read-only workspace access. --allow limits all toolkit handles.
 --allow none permits only pure computation. --require-permissions requires an exact header.
@@ -120,9 +124,16 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             return Ok(None);
         }
         "tools" => {
-            let filter = args.next();
-            ensure!(args.next().is_none(), "tools accepts at most one query");
-            return Ok(Some(catalog::discover(filter.as_deref())?));
+            let rest: Vec<_> = args.collect();
+            let (filter, rest) = match rest.as_slice() {
+                [query, tail @ ..] if !query.starts_with("--") => (Some(query.as_str()), tail),
+                other => (None, other),
+            };
+            return Ok(Some(match rest {
+                [] => catalog::discover(filter)?,
+                [flag, path] if flag == "--module" => module::load(path)?.discover(filter)?,
+                _ => bail!("expected tools [query] [--module FILE]"),
+            }));
         }
         "info" => {
             ensure!(args.next().is_none(), "info accepts no arguments");
@@ -140,7 +151,11 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             !matches!(cmd, "inspect" | "schema")
                 || matches!(
                     key.as_str(),
-                    "--require-permissions" | "--allow" | "--deadline-ms" | "--max-memory-mib"
+                    "--module"
+                        | "--require-permissions"
+                        | "--allow"
+                        | "--deadline-ms"
+                        | "--max-memory-mib"
                 ),
             "invalid {cmd} option {key}"
         );
@@ -180,13 +195,13 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 .filter(|v| !v.starts_with("--"))
                 .context("missing wait value")?,
             "--require-permissions" | "--os" | "--compact" | "--allow-create" => String::new(),
-            "--approve-edit" | "--withdraw-edit" | "--deadline-ms" | "--max-memory-mib"
-            | "--max-calls" | "--max-processes" | "--wait-ms" | "--max-steps" | "--tool-env"
-            | "--test-env" | "--test-program" | "--test-args" | "--project-root"
-            | "--test-inputs" | "--test-proposal" | "--test-files" | "--reviewed"
-            | "--git-client" | "--git-root" | "--tool" | "--tool-args" | "--tool-cwd"
-            | "--timeout-ms" | "--install-cron" | "--args" | "--allow" | "--root"
-            | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
+            "--module" | "--mcp" | "--approve-edit" | "--withdraw-edit" | "--deadline-ms"
+            | "--max-memory-mib" | "--max-calls" | "--max-processes" | "--wait-ms"
+            | "--max-steps" | "--tool-env" | "--test-env" | "--test-program" | "--test-args"
+            | "--project-root" | "--test-inputs" | "--test-proposal" | "--test-files"
+            | "--reviewed" | "--git-client" | "--git-root" | "--tool" | "--tool-args"
+            | "--tool-cwd" | "--timeout-ms" | "--install-cron" | "--args" | "--allow"
+            | "--root" | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
             | "--crontab" | "--ssh-config" | "--ssh-client" | "--ssh-host" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
@@ -212,6 +227,8 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
         source != "-" || inputs.as_deref() != Some("-"),
         "only one input may use stdin"
     );
+    *phase = "module";
+    let extension = opts.get("--module").map(|p| module::load(p)).transpose()?;
     *phase = "source";
     let inline = cmd == "eval";
     let mut src = String::new();
@@ -238,6 +255,9 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     let mut items = syntax::parse(&src, inline)?;
     *phase = "check";
     check::builtins(&mut items.records)?;
+    if let Some(m) = extension {
+        m.install(&mut items.records)?;
+    }
     let (entry, result, contract) = check::check(&items)?;
     let required = permissions::required(entry, &contract)?;
     let declared = items.permissions.as_ref();
@@ -259,6 +279,9 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
         let mut schema = schema::task(entry, &result, &items.records);
         schema["sourceHash"] = json!(permissions::fingerprint(&src));
         schema["requiredPermissions"] = json!(required);
+        if let Some(m) = extension {
+            schema["module"] = m.info();
+        }
         return Ok(Some(schema));
     }
     if cmd == "inspect" {
@@ -269,13 +292,15 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             .filter(|(name, _)| !script || contract.uses.contains_key(*name))
             .collect();
         let params: BTreeMap<_, _> = entry.params.iter().map(|(n, t)| (n, t.name())).collect();
-        return Ok(Some(
-            json!({"entry":entry.name,"kind":if script{"script"}else if entry.task{"task"}else{"function"},
+        let mut report = json!({"entry":entry.name,"kind":if script{"script"}else if entry.task{"task"}else{"function"},
             "sourceHash":permissions::fingerprint(&src),
             "permissions":{"declared":declared,"required":required,"unused":declared.map(|keys| keys.difference(&required).collect::<Vec<_>>())},
             "inputs":params,"returns":result.name(),"defaults":entry.defaults,"needs":needs,"uses":contract.uses,
-            "throws":contract.errors,"kernels":contract.kernels,"interpreted":contract.interpreted}),
-        ));
+            "throws":contract.errors,"kernels":contract.kernels,"interpreted":contract.interpreted});
+        if let Some(m) = extension {
+            report["module"] = m.info();
+        }
+        return Ok(Some(report));
     }
     *phase = "arguments";
     if inputs.as_deref() == Some("-") {
@@ -306,6 +331,27 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
         answer_only: cmd == "ask",
         ..Default::default()
     };
+    if let Some(m) = extension.filter(|m| {
+        required
+            .iter()
+            .any(|key| key.split_once('.').is_some_and(|(n, _)| n == m.alias))
+    }) {
+        require("--allow")?;
+        if required
+            .iter()
+            .any(|key| key.split_once('.').is_some_and(|(n, _)| n != m.alias))
+        {
+            require("--reviewed")?;
+        }
+        grants.mcp = Some(mcp::Binding::load(
+            m,
+            require("--mcp")?,
+            &required,
+            get("--timeout-ms").unwrap_or("30000").parse()?,
+        )?);
+    } else {
+        ensure!(get("--mcp").is_none(), "unused --mcp binding");
+    }
     let verify = required.contains("project.verify");
     if verify {
         require("--allow")?;
@@ -336,6 +382,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     }
     for (name, uses) in &contract.uses {
         match entry.needs[name].as_str() {
+            kind if module::for_kind(kind).is_some() => {}
             "ReadDir" => {
                 privacy::path(require("--root")?)?;
                 grants.root = Some(Dir::open_ambient_dir(

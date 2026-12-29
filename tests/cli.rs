@@ -1951,8 +1951,15 @@ fn runnable_examples_have_exact_headers_and_matching_schemas() {
         }
         let file = path.file_name().unwrap().to_str().unwrap();
         let relative = format!("examples/{file}");
-        let report = run(&["inspect", &relative, "--require-permissions"]);
-        let schema = run(&["schema", &relative, "--require-permissions"]);
+        let check = |cmd| {
+            let mut args = vec![cmd, relative.as_str(), "--require-permissions"];
+            if file == "issues.jlt" {
+                args.extend(["--module", "modules/issues.json"]);
+            }
+            run(&args)
+        };
+        let report = check("inspect");
+        let schema = check("schema");
         assert_eq!(
             report["permissions"]["declared"], schema["requiredPermissions"],
             "{file}"
@@ -3017,3 +3024,7 @@ fn proposal_checks_approval_and_withdrawal_without_touching_the_checkout() {
 #[cfg(unix)]
 #[path = "cli/verify.rs"]
 mod verify;
+
+#[cfg(unix)]
+#[path = "cli/mcp.rs"]
+mod mcp;

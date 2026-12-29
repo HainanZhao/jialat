@@ -155,6 +155,7 @@ pub enum Expr {
     Interpolate(Vec<Expr>),
     Catch(Box<Expr>, String, Box<Expr>),
     Method(String, String, Vec<Expr>),
+    ModuleCall(String, String, Arguments),
     Decode(Ty, Box<Expr>),
     Field(Box<Expr>, String),
     Reduce(Reduction, usize, Box<Expr>),
@@ -283,34 +284,7 @@ impl<'a> Parser<'a> {
     fn ident(&mut self) -> Result<String> {
         let s = self.peek();
         ensure!(
-            s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-                && !matches!(
-                    s,
-                    "let"
-                        | "task"
-                        | "function"
-                        | "for"
-                        | "in"
-                        | "if"
-                        | "return"
-                        | "try"
-                        | "needs"
-                        | "else"
-                        | "true"
-                        | "false"
-                        | "and"
-                        | "or"
-                        | "not"
-                        | "while"
-                        | "break"
-                        | "continue"
-                        | "type"
-                        | "match"
-                        | "null"
-                        | "catch"
-                        | "throws"
-                        | "throw"
-                ),
+            s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && !keyword(s),
             "expected identifier, found '{s}'"
         );
         self.i += 1;
@@ -539,7 +513,7 @@ impl<'a> Parser<'a> {
         if !task {
             for (alias, ty) in &params {
                 if let Ty::Record(kind) = ty {
-                    if crate::catalog::HANDLES.iter().any(|(_, h)| h == kind) {
+                    if crate::catalog::handles().any(|(_, h)| h == kind) {
                         ensure!(
                             !matches!(alias.as_str(), "json" | "text")
                                 && !defaults.contains_key(alias)
@@ -553,8 +527,10 @@ impl<'a> Parser<'a> {
                 loop {
                     let kind = self.ident()?;
                     ensure!(
-                        matches!(kind.as_str(), "IOError" | "DecodeError" | "EncodeError")
-                            && throws.insert(kind.clone()),
+                        matches!(
+                            kind.as_str(),
+                            "IOError" | "DecodeError" | "EncodeError" | "ModuleError"
+                        ) && throws.insert(kind.clone()),
                         "invalid error {kind}"
                     );
                     if !self.eat("|") {
@@ -626,6 +602,7 @@ impl<'a> Parser<'a> {
             } else if self.eat("throw") {
                 let kind = match self.ident()?.as_str() {
                     "IOError" => "IOError",
+                    "ModuleError" => "ModuleError",
                     "EncodeError" => "EncodeError",
                     "DecodeError" => "DecodeError",
                     other => anyhow::bail!("unknown error {other}"),
@@ -897,6 +874,16 @@ impl<'a> Parser<'a> {
                 Record(name, fields)
             } else if self.peek() == "."
                 && self
+                    .handles
+                    .get(&name)
+                    .and_then(|kind| crate::module::for_kind(kind))
+                    .is_some()
+            {
+                self.i += 1;
+                let method = self.ident()?;
+                ModuleCall(name, method, self.call_args()?)
+            } else if self.peek() == "."
+                && self
                     .tokens
                     .get(self.i + 2)
                     .is_some_and(|t| matches!(t.text, "(" | "<"))
@@ -970,6 +957,36 @@ impl<'a> Parser<'a> {
         Ok(e)
     }
 }
+pub fn keyword(s: &str) -> bool {
+    matches!(
+        s,
+        "let"
+            | "task"
+            | "function"
+            | "for"
+            | "in"
+            | "if"
+            | "return"
+            | "try"
+            | "needs"
+            | "else"
+            | "true"
+            | "false"
+            | "and"
+            | "or"
+            | "not"
+            | "while"
+            | "break"
+            | "continue"
+            | "type"
+            | "match"
+            | "null"
+            | "catch"
+            | "throws"
+            | "throw"
+    )
+}
+
 pub fn parse(src: &str, inline: bool) -> Result<Program> {
     let mut p = Parser {
         tokens: lex(src)?,

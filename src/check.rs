@@ -426,7 +426,7 @@ impl Checker<'_, '_> {
     }
     fn expr(&mut self, e: &Expr, propagate: bool) -> Result<Ty> {
         use Expr::*;
-        let fallible = matches!(e, Decode(..))
+        let fallible = matches!(e, Decode(..) | ModuleCall(..))
             || matches!(e,Method(n,..) if n!="text")
             || matches!(e, Call(n,_) if self.program.items.iter().any(|f| f.name==*n && !f.throws.is_empty()));
         ensure!(
@@ -581,6 +581,36 @@ impl Checker<'_, '_> {
                 }
             }
             Call(n, args) => self.call(n, args)?,
+            ModuleCall(n, op, args) => {
+                let spec = self
+                    .item
+                    .needs
+                    .get(n)
+                    .and_then(|kind| crate::module::for_kind(kind))
+                    .and_then(|m| m.methods.get(op))
+                    .context("unknown module method")?;
+                ensure!(
+                    args.len() == spec.params.len(),
+                    "wrong module argument count"
+                );
+                ensure!(
+                    args.len() <= 1 || args.iter().all(|(name, _)| name.is_some()),
+                    "multiple module arguments require labels"
+                );
+                for ((_, arg), index) in args
+                    .iter()
+                    .zip(crate::syntax::positions(args, &spec.params)?)
+                {
+                    self.expect(arg, &spec.params[index].1)?;
+                }
+                self.info
+                    .uses
+                    .entry(n.clone())
+                    .or_default()
+                    .insert(op.clone());
+                self.info.errors.insert("ModuleError");
+                spec.result.clone()
+            }
             Method(n, m, args) => self.method(n, m, args)?,
             Field(x, key) | OptionalField(x, key) => {
                 let mut ty = self.expr(x, false)?;
@@ -864,7 +894,7 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
 pub fn check(program: &Program) -> Result<(&Item, Ty, Contract)> {
     let mut names = BTreeSet::new();
     let mut selected = None;
-    for &(_, kind) in crate::catalog::HANDLES {
+    for (_, kind) in crate::catalog::handles() {
         ensure!(
             !program.records.contains_key(kind) && !program.records.variants.contains_key(kind),
             "reserved handle type {kind}"
@@ -892,7 +922,7 @@ pub fn check(program: &Program) -> Result<(&Item, Ty, Contract)> {
         );
         for kind in item.needs.values() {
             ensure!(
-                crate::catalog::HANDLES.iter().any(|h| h.1 == kind),
+                crate::catalog::handles().any(|h| h.1 == kind),
                 "unsupported handle type {kind}"
             );
         }

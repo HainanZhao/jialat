@@ -19,6 +19,7 @@ pub struct Grants {
     pub calls_left: usize,
     pub wait_ms: u64,
     pub git: crate::git::Git,
+    pub mcp: Option<crate::mcp::Binding>,
     pub tool: crate::process::Tool,
     pub project: Option<crate::project::Project>,
     pub proposal: Option<String>,
@@ -289,6 +290,15 @@ struct Host<'a> {
     wait_deadline: Option<std::time::Instant>,
 }
 impl<'a> Host<'a> {
+    fn charge_call(&mut self) -> Result<()> {
+        crate::limits::checkpoint();
+        self.grants.calls_left = self
+            .grants
+            .calls_left
+            .checked_sub(1)
+            .context("toolkit call budget exhausted")?;
+        Ok(())
+    }
     fn tick(&mut self) -> Result<()> {
         self.remaining = self
             .remaining
@@ -665,15 +675,48 @@ impl<'a> Host<'a> {
             }
             Call(name, args) => self.invoke(name, args)?,
             Try(x) => self.eval(x)?,
+            ModuleCall(n, op, args) => {
+                let spec = crate::module::for_kind(&self.entry.needs[n])
+                    .and_then(|m| m.methods.get(op))
+                    .context("missing module method")?;
+                let mut inputs = json!({});
+                for ((_, arg), i) in args
+                    .iter()
+                    .zip(crate::syntax::positions(args, &spec.params)?)
+                {
+                    let (name, ty) = &spec.params[i];
+                    let mut v = self.eval(arg)?.value();
+                    check::validate(&self.program.records, ty, &mut v, "module input")?;
+                    inputs[name] = v;
+                }
+                self.charge_call()?;
+                privacy::value(&inputs)?;
+                let mut result = self
+                    .grants
+                    .mcp
+                    .as_ref()
+                    .context("missing module grant")?
+                    .call(op, spec, inputs)
+                    .map_err(|e| recoverable("ModuleError", e))?;
+                privacy::value(&result)?;
+                check::validate(
+                    &self.program.records,
+                    &spec.result,
+                    &mut result,
+                    "module response",
+                )
+                .map_err(|_| {
+                    recoverable(
+                        "ModuleError",
+                        anyhow::anyhow!("invalid module result shape"),
+                    )
+                })?;
+                result.into()
+            }
             Method(n, m, args) => {
                 let inputs = args.iter().map(|x| self.eval(x)).collect::<Result<_>>()?;
                 if !matches!(n.as_str(), "text" | "json") {
-                    crate::limits::checkpoint();
-                    self.grants.calls_left = self
-                        .grants
-                        .calls_left
-                        .checked_sub(1)
-                        .context("toolkit call budget exhausted")?;
+                    self.charge_call()?;
                 }
                 self.method(n, m, inputs).map_err(|error| {
                     recoverable(

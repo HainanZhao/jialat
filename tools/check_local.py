@@ -51,6 +51,13 @@ def check(binary, node, root):
         f.truncate(11 * 1024 * 1024)
     shutil.copyfile(EXAMPLES / "latency.json", repo / "latency.json")
     read = ["--root", repo]
+    provider = EXAMPLES.parent / "tools/issues_server.py"
+    binding = root / "issues-binding.json"
+    binding.write_bytes(subprocess.check_output(
+        [sys.executable, "-I", "-B", provider, "--binding"], timeout=10))
+    issues = script("issues", "--module", EXAMPLES.parent / "modules/issues.json",
+                    "--mcp", binding, "--allow", "issues.search", args={"query": "parser"})
+    require(issues == ["Parser rejects tabs", "Parser accepts trailing bytes"], "MCP titles")
     require(script("compute", args={"values": [2, 3, 4]}) == 29, "JIT")
     require(script("latency", *read, args={"path": "latency.json", "limitMs": 100}) == 55,
             "typed decode")

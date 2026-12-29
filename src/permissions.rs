@@ -13,9 +13,11 @@ pub fn fingerprint(source: &str) -> String {
 
 fn validate(key: &str) -> Result<()> {
     let (alias, method) = key.split_once('.').context("expected handle.method")?;
-    let valid = catalog::HANDLES
-        .iter()
-        .any(|&(name, kind)| name == alias && catalog::find(kind, method).is_some());
+    let valid = catalog::handles().any(|(name, kind)| {
+        name == alias
+            && (catalog::find(kind, method).is_some()
+                || crate::module::for_kind(kind).is_some_and(|m| m.methods.contains_key(method)))
+    });
     ensure!(valid, "unknown permission '{key}'");
     Ok(())
 }
@@ -24,9 +26,8 @@ pub fn required(entry: &Item, contract: &Contract) -> Result<Policy> {
     let mut required = Policy::new();
     for (name, methods) in &contract.uses {
         let kind = &entry.needs[name];
-        let (alias, _) = catalog::HANDLES
-            .iter()
-            .find(|(_, ty)| ty == kind)
+        let (alias, _) = catalog::handles()
+            .find(|(_, ty)| *ty == kind)
             .context("unknown resource type")?;
         for method in methods {
             let key = format!("{alias}.{method}");

@@ -1,0 +1,68 @@
+"""Independent stdio peer used by the native CLI integration tests."""
+from pathlib import Path
+import json
+import os
+import sys
+import time
+
+mode = sys.argv[1]
+marker = Path(sys.argv[2])
+assert "HOME" not in os.environ
+marker.write_text("started")
+integer = {"type": "integer"}
+tool = {"name": "add_numbers", "inputSchema": {
+    "type": "object", "required": ["y", "x"], "additionalProperties": False,
+    "properties": {"x": dict(integer, title="First"), "y": integer}},
+    "outputSchema": {"type": "object", "required": ["sum"], "additionalProperties": False,
+                     "properties": {"sum": integer}}}
+for line in sys.stdin.buffer:
+    req = json.loads(line)
+    params = req["params"]
+    assert params["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+    result = dict(resultType="complete")
+    packet = dict(jsonrpc="2.0", id=req["id"], result=result)
+    if req["method"] == "tools/list":
+        result["tools"] = [tool]
+        if mode == "schema":
+            tool["inputSchema"]["properties"]["x"]["minimum"] = 0
+        elif mode == "cursor":
+            result.update(tools=[], nextCursor="same")
+        elif mode == "duplicate":
+            result["tools"].append(tool)
+        elif mode == "unknown":
+            tool["name"] = "other"
+        elif mode == "rpc":
+            del packet["result"]
+            packet["error"] = {"code": -32603, "message": "private-marker"}
+        elif mode == "malformed":
+            print('{"jsonrpc":"2.0","id":1,"id":1}', flush=True)
+            continue
+        elif mode == "oversize":
+            result["junk"] = "x" * 1048576
+    else:
+        assert req["method"] == "tools/call" and params["name"] == "add_numbers"
+        with marker.open("a") as stream:
+            stream.write(" called")
+        assert params["arguments"] == {"x": 9, "y": 3}
+        result.update(structuredContent={"sum": 12},
+                      content=[dict(type="text", text="private-marker")])
+        print("private-marker", file=sys.stderr, flush=True)
+        if mode == "shape":
+            result["structuredContent"]["sum"] = True
+        elif mode == "extra":
+            result["structuredContent"]["private-marker"] = 42
+        elif mode == "sensitive":
+            result["structuredContent"]["sum"] = "password=synthetic"
+        elif mode == "error":
+            result["isError"] = True
+        elif mode == "input":
+            result["resultType"] = "input_required"
+        elif mode == "text":
+            del result["structuredContent"]
+        elif mode == "wrong-id":
+            packet["id"] = 0
+        elif mode == "drop":
+            break
+        elif mode == "hang":
+            time.sleep(30)
+    print(json.dumps(packet), flush=True)

@@ -14,10 +14,15 @@ pub const HANDLES: &[(&str, &str)] = &[
     ("remote", "SSH"),
     ("cron", "Cron"),
 ];
-pub fn bindings() -> BTreeMap<String, String> {
+pub fn handles() -> impl Iterator<Item = (&'static str, &'static str)> {
     HANDLES
         .iter()
-        .map(|&(name, kind)| (name.into(), kind.into()))
+        .copied()
+        .chain(crate::module::current().map(|m| (m.alias.as_str(), m.name.as_str())))
+}
+pub fn bindings() -> BTreeMap<String, String> {
+    handles()
+        .map(|(name, kind)| (name.into(), kind.into()))
         .collect()
 }
 pub struct Method {

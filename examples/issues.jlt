@@ -1,3 +1,5 @@
+permissions { issues.search }
+
 task openTitles(query: string) needs issues: Issues {
   return [issue.title for issue in try issues.search(query) if issue.open]
 }

@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{
     ffi::OsString,
     io::{self, Read, Write},
-    process::{Command, Stdio},
+    process::{ChildStderr, ChildStdin, ChildStdout, Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
@@ -68,81 +68,39 @@ pub fn capture(cmd: Command, timeout_ms: u64, limit: usize) -> Result<Output> {
     capture_input(cmd, None, timeout_ms, limit)
 }
 pub fn capture_input(
-    mut cmd: Command,
+    cmd: Command,
     input: Option<Vec<u8>>,
     timeout_ms: u64,
     limit: usize,
 ) -> Result<Output> {
-    crate::limits::charge_launch()?;
-    cmd.stdin(if input.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    })
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
-    #[cfg(windows)]
-    let (mut child, stdin, stdout, stderr) = {
-        use process_wrap::std::{CommandWrap, JobObject, KillOnDrop};
-        // The wrapper starts suspended and assigns the job before resume.
-        // Closing the last handle also kills the job if this runner exits.
-        let mut command = CommandWrap::from(cmd);
-        command.wrap(JobObject).wrap(KillOnDrop);
-        let mut child = command.spawn()?;
-        let pipes = (
-            child.stdin().take(),
-            child.stdout().take(),
-            child.stderr().take(),
-        );
-        (child, pipes.0, pipes.1, pipes.2)
-    };
-    #[cfg(not(windows))]
-    let (mut child, stdin, stdout, stderr) = {
-        #[cfg(unix)]
-        let mut child = crate::limits::spawn(&mut cmd)?;
-        #[cfg(not(unix))]
-        let mut child = cmd.spawn()?;
-        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-        (child, pipes.0, pipes.1, pipes.2)
-    };
-    let writer = input.map(|input| {
-        let mut pipe = stdin.unwrap();
-        thread::spawn(move || pipe.write_all(&input))
-    });
-    let out = drain(stdout.unwrap(), limit);
-    let err = drain(stderr.unwrap(), limit);
-    let start = Instant::now();
-    let timeout = Duration::from_millis(timeout_ms);
-    let code = loop {
-        // Keep the group leader unreaped while descendants hold the pipes.
-        // That keeps its process group ID from being recycled during cleanup.
-        if out.is_finished() && err.is_finished() && writer.as_ref().is_none_or(|t| t.is_finished())
-        {
-            #[cfg(unix)]
-            let status = crate::limits::poll(&mut child)?;
-            #[cfg(not(unix))]
-            let status = child.try_wait()?;
-            if let Some(exit) = status {
-                break exit.code().unwrap_or(-1);
-            }
-        }
-        if start.elapsed() >= timeout {
-            #[cfg(unix)]
-            crate::limits::kill(&mut child)?;
-            #[cfg(not(unix))]
-            {
-                child.kill()?;
-                child.wait()?;
-            }
-            return Ok(Output {
-                code: -1,
-                timeout: true,
-                stdout: vec![],
-                stderr: vec![],
-                complete: false,
+    let Some(((writer, out, err), code)) = supervise(
+        cmd,
+        input.is_some(),
+        timeout_ms,
+        |stdin, stdout, stderr| {
+            let writer = input.map(|input| {
+                let mut pipe = stdin.unwrap();
+                thread::spawn(move || pipe.write_all(&input))
             });
-        }
-        thread::sleep(Duration::from_millis(3));
+            let out = drain(stdout, limit);
+            let err = drain(stderr, limit);
+
+            (writer, out, err)
+        },
+        |(writer, out, err)| {
+            out.is_finished()
+                && err.is_finished()
+                && writer.as_ref().is_none_or(|t| t.is_finished())
+        },
+    )?
+    else {
+        return Ok(Output {
+            code: -1,
+            timeout: true,
+            stdout: vec![],
+            stderr: vec![],
+            complete: false,
+        });
     };
     if let Some(writer) = writer {
         writer.join().ok().context("stdin writer failed")??;
@@ -190,4 +148,94 @@ impl Tool {
             "stdout":stdout,"stderr":stderr,
             "complete":output.complete}))
     }
+}
+
+// A framed exchange and a one-shot capture use the same process budget,
+// tree supervision and timeout. Keep protocol I/O off the watchdog thread.
+pub fn exchange(
+    cmd: Command,
+    timeout_ms: u64,
+    exchange: impl FnOnce(ChildStdin, ChildStdout) -> Result<Value> + Send + 'static,
+) -> Result<Value> {
+    let Some(((worker, _), code)) = supervise(
+        cmd,
+        true,
+        timeout_ms,
+        |stdin, stdout, stderr| {
+            let err = drain(stderr, 0);
+            (thread::spawn(move || exchange(stdin.unwrap(), stdout)), err)
+        },
+        |(worker, err)| worker.is_finished() && err.is_finished(),
+    )?
+    else {
+        anyhow::bail!("MCP provider timed out");
+    };
+    let result = worker.join().ok().context("MCP exchange failed")??;
+    ensure!(code == 0, "MCP provider exited unsuccessfully");
+    Ok(result)
+}
+
+fn supervise<T>(
+    mut cmd: Command,
+    piped: bool,
+    timeout_ms: u64,
+    start_io: impl FnOnce(Option<ChildStdin>, ChildStdout, ChildStderr) -> T,
+    done: impl Fn(&T) -> bool,
+) -> Result<Option<(T, i32)>> {
+    crate::limits::charge_launch()?;
+    cmd.stdin(if piped { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    let (mut child, stdin, stdout, stderr) = {
+        use process_wrap::std::{CommandWrap, JobObject, KillOnDrop};
+        // The wrapper starts suspended and assigns the job before resume.
+        // Closing the last handle also kills the job if this runner exits.
+        let mut command = CommandWrap::from(cmd);
+        command.wrap(JobObject).wrap(KillOnDrop);
+        let mut child = command.spawn()?;
+        let pipes = (
+            child.stdin().take(),
+            child.stdout().take(),
+            child.stderr().take(),
+        );
+        (child, pipes.0, pipes.1, pipes.2)
+    };
+    #[cfg(not(windows))]
+    let (mut child, stdin, stdout, stderr) = {
+        #[cfg(unix)]
+        let mut child = crate::limits::spawn(&mut cmd)?;
+        #[cfg(not(unix))]
+        let mut child = cmd.spawn()?;
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        (child, pipes.0, pipes.1, pipes.2)
+    };
+    let workers = start_io(stdin, stdout.unwrap(), stderr.unwrap());
+    let start = Instant::now();
+    let timeout = Duration::from_millis(timeout_ms);
+    let code = loop {
+        // Keep the group leader unreaped while descendants hold the pipes.
+        // That keeps its process group ID from being recycled during cleanup.
+        if done(&workers) {
+            #[cfg(unix)]
+            let status = crate::limits::poll(&mut child)?;
+            #[cfg(not(unix))]
+            let status = child.try_wait()?;
+            if let Some(exit) = status {
+                break exit.code().unwrap_or(-1);
+            }
+        }
+        if start.elapsed() >= timeout {
+            #[cfg(unix)]
+            crate::limits::kill(&mut child)?;
+            #[cfg(not(unix))]
+            {
+                child.kill()?;
+                child.wait()?;
+            }
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(3));
+    };
+    Ok(Some((workers, code)))
 }
