@@ -1,0 +1,117 @@
+use super::{invoke, Workspace};
+use serde_json::{json, Value};
+use std::fs;
+
+fn probe(source: &str, mode: &str, ok: bool) -> Value {
+    let python = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|p| {
+            p.join(if cfg!(windows) {
+                "python.exe"
+            } else {
+                "python3"
+            })
+        })
+        .find(|p| p.is_absolute() && p.is_file())
+        .expect("Python 3 for test peer");
+    let ws = Workspace::new();
+    let program = r#"import sys,time
+with open('calls','a') as f: f.write('x')
+mode=sys.argv[1]
+sys.stdout.buffer.write(b'x'*{'overflow':140000,'large':18424,'limit':131072}.get(mode,0))
+sys.stderr.buffer.write(b'error: example\n')
+sys.stderr.flush()
+if mode=='timeout': time.sleep(20)
+sys.exit(1)"#;
+    let args = json!(["-I", "-B", "-c", program, mode]).to_string();
+    let result = invoke(
+        &[
+            "run",
+            "-",
+            "--tool",
+            python.to_str().unwrap(),
+            "--tool-cwd",
+            ws.path(),
+            "--tool-args",
+            &args,
+            "--timeout-ms",
+            if mode == "timeout" { "1500" } else { "10000" },
+        ],
+        source,
+        ok,
+    );
+    assert_eq!(fs::read_to_string(ws.0.join("calls")).unwrap(), "x");
+    result
+}
+
+#[test]
+fn incomplete_stream_access_is_fatal_even_through_a_helper_or_catch() {
+    for mode in ["overflow", "timeout"] {
+        for source in [
+            "let r = tool.run()\nreturn r.stderr",
+            "return text.lines(tool.run().stdout)",
+            "function read(r: Run): string { return r.stderr }\ntask test() needs tool: Tool { let r = try tool.run()\nreturn read(r) }",
+            "let r = tool.run() catch err => tool.run()\nreturn r.stderr",
+        ] {
+            let error=probe(source,mode,false);
+            assert_eq!(error["phase"],"execute");
+            assert!(error["error"].as_str().unwrap().contains("incomplete capture"));
+        }
+        let result = probe(
+            "let r = tool.run()\nreturn {code:r.exitCode, timed:r.timedOut, complete:r.complete}",
+            mode,
+            true,
+        );
+        assert_eq!(
+            result,
+            json!({"code":if mode=="timeout" {-1} else {1},"timed":mode=="timeout","complete":false})
+        );
+    }
+}
+
+#[test]
+fn direct_run_preserves_outcome_and_omitted_bytes_without_reexecution() {
+    for (mode, size) in [("large", 18424), ("limit", 131072), ("overflow", 140000)] {
+        let reply = probe("return tool.run()", mode, true);
+        assert_eq!(
+            reply,
+            json!({"exitCode":1,"timedOut":false,"complete":mode!="overflow",
+            "stdoutOmittedBytes":size,"stderrOmittedBytes":15})
+        );
+    }
+    assert_eq!(
+        probe("return tool.run().stderr", "large", true),
+        "error: example\n"
+    );
+    assert_eq!(probe("return tool.run().stdout", "empty", true), "");
+    let reply = probe("return tool.run()", "timeout", true);
+    assert_eq!(reply["timedOut"], true);
+    assert_eq!(reply["complete"], false);
+    assert!(reply.get("stdout").is_none() && reply.get("stderr").is_none());
+    assert_eq!(reply.get("stdoutOmittedBytes"), Some(&Value::Null));
+}
+
+#[test]
+fn oversized_nested_run_keeps_the_surrounding_result() {
+    let result = probe(
+        "let r = tool.run()\nreturn {build:r, code:r.exitCode}",
+        "large",
+        true,
+    );
+    assert_eq!(result["build"]["stdoutOmittedBytes"], 18424);
+    assert_eq!(result["code"], 1);
+}
+
+#[test]
+fn incomplete_run_round_trips_through_a_typed_record() {
+    let source = "type Result = { build: Run }\nlet r = tool.run()\nlet t = Result { build: r }\nreturn t.build.complete";
+    assert_eq!(probe(source, "overflow", true), false);
+    let error = probe(
+        &source.replace("t.build.complete", "t.build.stdout"),
+        "overflow",
+        false,
+    );
+    assert!(error["error"]
+        .as_str()
+        .unwrap()
+        .contains("incomplete capture"));
+}

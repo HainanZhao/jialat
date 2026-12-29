@@ -182,6 +182,20 @@ pub fn validate(records: &Records, ty: &Ty, v: &mut Value, path: &str) -> Result
             true
         }
         Ty::Record(n) => {
+            // A Run with no readable streams is still a valid nested result.
+            // Reject missing, extra or mistyped metadata on this alternative.
+            if n == "Run" && v.get("complete") == Some(&Value::Bool(false)) {
+                let count = |field: &str| v.get(field).is_some_and(|n| n.is_null() || n.is_u64());
+                ensure!(
+                    v.as_object().is_some_and(|obj| obj.len() == 5)
+                        && v["exitCode"].is_i64()
+                        && v["timedOut"].is_boolean()
+                        && count("stdoutOmittedBytes")
+                        && count("stderrOmittedBytes"),
+                    "{path}: expected incomplete Run metadata"
+                );
+                return Ok(());
+            }
             if let Some(cases) = records.variants.get(n) {
                 let obj = v
                     .as_object_mut()

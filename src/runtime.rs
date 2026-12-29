@@ -97,7 +97,7 @@ impl Data {
             Self::Hits(_) => unreachable!(),
         }
     }
-    fn output(self, compact: bool) -> Result<Value> {
+    fn output(self, compact: bool, ty: &Ty, records: &crate::syntax::Records) -> Result<Value> {
         if let Self::Hits(s) = self {
             let mut rows = s.rows.clone();
             let report = |hits: Value, count: usize| {
@@ -121,6 +121,13 @@ impl Data {
         }
         let mut value = self.value();
         privacy::value(&value)?;
+        if (matches!(
+            ty,
+            Ty::Record(_) | Ty::Output(_) | Ty::Optional(_) | Ty::List(_)
+        )) && crate::json::bounded(&value, 4096).is_err()
+        {
+            omit_streams(&mut value, ty, records);
+        }
         if let Value::Array(rows) = &mut value {
             let total = rows.len();
             if compact && total <= 1024 {
@@ -142,6 +149,59 @@ impl Data {
         Ok(value)
     }
 }
+// Render only typed Run values. A user object with fields named stdout
+// and stderr must never be silently rewritten. Projection happens earlier.
+fn omit_streams(value: &mut Value, ty: &Ty, records: &crate::syntax::Records) {
+    if value.is_null() {
+        return;
+    }
+    match ty {
+        Ty::Record(n) if n == "Run" => {
+            if let Some(obj) = value.as_object_mut() {
+                for stream in ["stdout", "stderr"] {
+                    if let Some(Value::String(s)) = obj.remove(stream) {
+                        obj.insert(format!("{stream}OmittedBytes"), json!(s.len()));
+                    }
+                }
+            }
+        }
+        Ty::Optional(t) => omit_streams(value, t, records),
+        Ty::List(t) => {
+            if let Some(items) = value.as_array_mut() {
+                for item in items {
+                    omit_streams(item, t, records);
+                }
+            }
+        }
+        Ty::Output(fields) => {
+            for (key, t) in fields {
+                if let Some(v) = value.get_mut(key) {
+                    omit_streams(v, t, records);
+                }
+            }
+        }
+        Ty::Record(n) => {
+            if let Some(fields) = records.get(n) {
+                for (key, (t, _)) in fields {
+                    if let Some(v) = value.get_mut(key) {
+                        omit_streams(v, t, records);
+                    }
+                }
+            } else if let Some(fields) = value["kind"]
+                .as_str()
+                .and_then(|tag| records.variants.get(n)?.get(tag))
+            {
+                for (key, t) in fields {
+                    if let Some(v) = value.get_mut(key) {
+                        omit_streams(v, t, records);
+                    }
+                }
+            }
+        }
+        _ => (),
+    }
+}
+
 fn trim(rows: &mut Vec<Value>) -> Result<()> {
     while !rows.is_empty() && crate::json::bounded(rows, 3800).is_err() {
         rows.pop();
@@ -837,6 +897,9 @@ impl<'a> Host<'a> {
                 if obj.is_null() {
                     return Ok(Value::Null.into());
                 }
+                if matches!(k.as_str(), "stdout" | "stderr") && obj.get(k).is_none() {
+                    bail!("incomplete capture: {k} unavailable, check complete before reading streams");
+                }
                 if let Some(v) = Rc::get_mut(&mut obj) {
                     v[k].take().into()
                 } else {
@@ -984,7 +1047,10 @@ pub fn run(
         preview: result == Ty::Hits,
     };
     if contract.kernels.contains(&entry.name) {
-        return host.call(entry, inputs)?.output(compact);
+        return host
+            .call(entry, inputs)?
+            .output(compact, &result, &program.records);
     }
-    host.interpret(entry, inputs)?.output(compact)
+    host.interpret(entry, inputs)?
+        .output(compact, &result, &program.records)
 }

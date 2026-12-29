@@ -79,7 +79,30 @@ fn document(
             }
             object(props, required)
         };
-        definitions[&name] = definition;
+        if name == "Run" {
+            let omitted = json!({"type":["integer","null"],"minimum":0});
+            let mut summary = object(
+                json!({"exitCode":{"type":"integer"},"timedOut":{"type":"boolean"},
+                "complete":{"type":"boolean"},"stdoutOmittedBytes":omitted,"stderrOmittedBytes":omitted}),
+                [
+                    "exitCode",
+                    "timedOut",
+                    "complete",
+                    "stdoutOmittedBytes",
+                    "stderrOmittedBytes",
+                ]
+                .map(String::from)
+                .to_vec(),
+            );
+            let mut full = definition;
+            full["properties"]["complete"] = json!({"const":true});
+            if input {
+                summary["properties"]["complete"] = json!({"const":false});
+            }
+            definitions[&name] = json!({"oneOf":[full,summary]});
+        } else {
+            definitions[&name] = definition;
+        }
     }
     if definitions != json!({}) {
         schema["$defs"] = definitions;

@@ -511,7 +511,15 @@ The host selects one executable and a fixed JSON array of string arguments. `too
 
 External commands start with a cleared environment. Windows keeps `SystemRoot`. Git receives fixed noninteractive settings. The host can pass selected variables by name with `--tool-env PATH,HOME` or `--test-env PATH`. The two lists are independent. Missing names, invalid names and duplicate entries fail during authorization. The host must trust every variable it forwards and the program that receives it. A child can still read files under its OS account. Cron and SSH clients receive no ambient credentials, including the SSH agent socket. Configure trusted client programs accordingly.
 
-The result contains `exitCode`, `timedOut`, `complete`, `stdout` and `stderr`. A nonzero exit is a result. A timeout reports -1 and incomplete output. The runner accepts UTF-8 and retains at most 128 KiB per stream. If either stream overflows, both are withheld and `complete` is false. Filter large results before returning them. The diagnostics example looks for the literal word fragment `error` and preserves the process status.
+A nonzero child exit is a result. Check `r.complete` before reading `r.stdout` or `r.stderr`. Each stream is capped at 128 KiB. A timeout, invalid UTF-8 or overflow withholds both streams. Reading either stops the run with an incomplete-capture error. The script can still inspect `exitCode`, `timedOut` and `complete`. A timeout has exit code −1.
+
+When a returned `Run` exceeds the 4,096-byte display budget, JIALAT replaces both streams with `stdoutOmittedBytes` and `stderrOmittedBytes`. Counts use original bytes, including newlines. An interrupted capture with unknown lengths reports null. A complete capture still supports in-script filtering before rendering. For example, 18,424 bytes on stdout and 15 on stderr can return the following summary.
+
+```json
+{"complete":true,"exitCode":1,"stderrOmittedBytes":15,"stdoutOmittedBytes":18424,"timedOut":false}
+```
+
+The display optimization applies to typed runs, including nested ones. A projected string or unrelated oversized value still has to fit the output limit. No command is relaunched and no stream is stored on disk.
 
 ### Compact output
 

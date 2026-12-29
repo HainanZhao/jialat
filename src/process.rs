@@ -47,14 +47,14 @@ pub fn environment(names: Option<&str>) -> Result<Environment> {
 fn drain(
     mut pipe: impl Read + Send + 'static,
     limit: usize,
-) -> thread::JoinHandle<io::Result<Vec<u8>>> {
+) -> thread::JoinHandle<io::Result<(Vec<u8>, u64)>> {
     thread::spawn(move || {
         let mut bytes = vec![];
         pipe.by_ref()
             .take(limit as u64 + 1)
             .read_to_end(&mut bytes)?;
-        io::copy(&mut pipe, &mut io::sink())?;
-        Ok(bytes)
+        let total = bytes.len() as u64 + io::copy(&mut pipe, &mut io::sink())?;
+        Ok((bytes, total))
     })
 }
 pub struct Output {
@@ -63,6 +63,7 @@ pub struct Output {
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
     pub complete: bool,
+    totals: Option<(u64, u64)>,
 }
 pub fn capture(cmd: Command, timeout_ms: u64, limit: usize) -> Result<Output> {
     capture_input(cmd, None, timeout_ms, limit)
@@ -100,13 +101,14 @@ pub fn capture_input(
             stdout: vec![],
             stderr: vec![],
             complete: false,
+            totals: None,
         });
     };
     if let Some(writer) = writer {
         writer.join().ok().context("stdin writer failed")??;
     }
-    let mut stdout = out.join().ok().context("stdout reader failed")??;
-    let mut stderr = err.join().ok().context("stderr reader failed")??;
+    let (mut stdout, stdout_len) = out.join().ok().context("stdout reader failed")??;
+    let (mut stderr, stderr_len) = err.join().ok().context("stderr reader failed")??;
     let complete = stdout.len() <= limit && stderr.len() <= limit;
     stdout.truncate(limit);
     stderr.truncate(limit);
@@ -116,6 +118,7 @@ pub fn capture_input(
         stdout,
         stderr,
         complete,
+        totals: Some((stdout_len, stderr_len)),
     })
 }
 
@@ -136,17 +139,22 @@ impl Tool {
         let output = capture(cmd, self.timeout_ms, 128 * 1024)?;
         // A truncated stream can separate a credential from the label that
         // identifies it. Release neither stream unless both are complete.
-        let (stdout, stderr) = if output.complete {
-            (
-                String::from_utf8(output.stdout)?,
-                String::from_utf8(output.stderr)?,
-            )
-        } else {
-            (String::new(), String::new())
-        };
-        Ok(json!({"exitCode":output.code,"timedOut":output.timeout,
-            "stdout":stdout,"stderr":stderr,
-            "complete":output.complete}))
+        if output.complete {
+            if let (Ok(stdout), Ok(stderr)) = (
+                String::from_utf8(output.stdout),
+                String::from_utf8(output.stderr),
+            ) {
+                return Ok(json!({"exitCode":output.code,"timedOut":false,
+                    "stdout":stdout,"stderr":stderr,"complete":true}));
+            }
+        }
+        // EOF is not guaranteed on timeout. Never invent a byte count or
+        // turn an unavailable stream into an ordinary empty string.
+        Ok(
+            json!({"exitCode":output.code,"timedOut":output.timeout,"complete":false,
+            "stdoutOmittedBytes":output.totals.map(|t|t.0),
+            "stderrOmittedBytes":output.totals.map(|t|t.1)}),
+        )
     }
 }
 

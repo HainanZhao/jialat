@@ -2099,7 +2099,7 @@ printf '%140000s' marker"#,
     let result = run(&["eval", "tool.run()", "--tool", &tool]);
     assert_eq!(
         result,
-        json!({"exitCode":0,"timedOut":false,"complete":false,"stdout":"","stderr":""})
+        json!({"exitCode":0,"timedOut":false,"complete":false,"stdoutOmittedBytes":140000,"stderrOmittedBytes":13})
     );
 }
 
@@ -2757,7 +2757,7 @@ fn check_tree_limit(limit: &str) {
         );
         let data: Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(data["timedOut"], true);
-        assert_eq!(data["stdout"], "");
+        assert!(data.get("stdout").is_none());
     }
     assert!(ws.0.join("started").exists());
     std::thread::sleep(std::time::Duration::from_millis(850));
@@ -3109,3 +3109,6 @@ mod mcp;
 
 #[path = "cli/privacy.rs"]
 mod privacy;
+
+#[path = "cli/capture.rs"]
+mod capture;
