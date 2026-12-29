@@ -55,7 +55,7 @@ impl std::error::Error for Blocked {}
 #[derive(Clone, Copy, PartialEq)]
 enum Origin {
     // A file with a supported source extension, including its comments.
-    Source,
+    Source(source::Language),
     // Configuration, logs, child output and provider replies. A bare word
     // after a label is a secret here, never an identifier.
     External,

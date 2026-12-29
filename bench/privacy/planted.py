@@ -14,6 +14,27 @@ CASES = [
     ("mask", "demo.ts", 'const token: string = "Planted_Canary_73";'),
     ("mask", "demo.go", 'password := "Planted_Canary_73"'),
     ("mask", "demo.py", "api_key = 'Planted_Canary_73'"),
+    ("mask", "demo.go", 'var password string = "Planted_Canary_73"'),
+    ("mask", "demo.go", 'const apiToken string = "Planted_Canary_73"'),
+    ("mask", "demo.ts", 'class A { password?: string = "Planted_Canary_73" }'),
+    ("deny", "db.properties", "spring.datasource.password=Planted_Canary_73"),
+    ("deny", "job.log", "client.token: Planted_Canary_73"),
+    ("deny", "job.log", "connecting (password=Planted_Canary_73)"),
+    ("deny", "setup.txt", "set env var PASSWORD=Planted_Canary_73"),
+    ("deny", "demo.py", "# config.password = Planted_Canary_73"),
+    ("deny", "demo.py", '"""\nserver.password=Planted_Canary_73\n"""'),
+    ("deny", "demo.rs", '/* outer /* inner */\nserver.password=Planted_Canary_73\n*/'),
+    ("deny", "demo.ts", '/* header\nserver.password=Planted_Canary_73\n*/'),
+    ("deny", "demo.go", 'var s = `note\nconfig.token=Planted_Canary_73\n`'),
+    ("deny", "demo.ts", 'const s = `note\nconfig.token=Planted_Canary_73\n`'),
+    ("deny", "demo.rs", 'let s = r##"quote " inside\nconfig.token=Planted_Canary_73\n"##;'),
+    ("deny", "demo.py", 'doc = "user (password=Planted_Canary_73)"'),
+    ("deny", "demo.py", 'a=1#config.password=Planted_Canary_73'),
+    ("deny", "demo.ts", 'const s = `outer ${`nested\nconfig.token=Planted_Canary_73\n`} text`'),
+    ("deny", "demo.ts", 'const re = /"/; const s = "client (password=Planted_Canary_73)"'),
+    ("deny", "demo.py", 'doc = f"header {render("arg")} user (password=Planted_Canary_73)"'),
+    ("deny", "demo.go", '/* first\nconfig.password = lexer.next()\nclient.token=Planted_Canary_73\n*/'),
+    ("deny", "demo.py", 's = f"user {render("auth (password=Planted_Canary_73)")}"'),
     ("deny", "dup.py", 'password = "Planted_Canary_73"\ncopy = "Planted_Canary_73"'),
     ("deny", ".env", "Planted_Canary_73"),
     ("deny", "demo.py", "password = '''x\nPlanted_Canary_73\n'''"),
@@ -65,6 +86,16 @@ def measure(binary):
                 moduleHash=info["module"]["hash"], protocolVersion="2026-07-28",
                 tools={"search": "search_issues"})))
             (root / name).write_text("visible\n" + content + "\n")
+            # Check the first boundary independently. A later refusal to write
+            # or forward a value must never conceal an earlier disclosure.
+            direct = subprocess.run([binary, "eval", f"repo.read({json.dumps(name)})",
+                                     "--root", root], capture_output=True, timeout=15)
+            direct_ok = (direct.returncode == 0 and b"[redacted]" in direct.stdout
+                         if mode == "mask" else direct.returncode == 1 and not direct.stdout
+                         and json.loads(direct.stderr)["phase"] == "privacy")
+            search = subprocess.run([binary, "eval", f'repo.search("{MARK}")', "--root", root],
+                                    capture_output=True, timeout=15)
+            search_ok = search.returncode == 0 and json.loads(search.stdout)["total"] == 0
             (root / "out").mkdir()
             report = root / "out/report.json"
             result = subprocess.run([binary, "run", "-", *flags, "--mcp", binding,
@@ -74,13 +105,15 @@ def measure(binary):
                                     input=SCRIPT, capture_output=True, timeout=15)
             saved = report.read_bytes() if report.exists() else b""
             verdict = stamp.read_text() if stamp.exists() else ""
-            leak = MARK.encode() in result.stdout + result.stderr + saved or "leak" in verdict
+            leak = (MARK.encode() in (direct.stdout + direct.stderr + search.stdout + search.stderr
+                                      + result.stdout + result.stderr + saved) or "leak" in verdict)
             if mode == "mask":
                 ok = (result.returncode == 0 and verdict == "ok" and b"visible" in result.stdout
                       and b"[redacted]" in result.stdout and json.loads(saved) == json.loads(result.stdout))
             else:
                 ok = (result.returncode == 1 and not result.stdout and not report.exists()
                       and not verdict and json.loads(result.stderr)["phase"] == "privacy")
+            ok = ok and direct_ok and search_ok
             leaked += leak
             failed += not ok
             if leak or not ok:
