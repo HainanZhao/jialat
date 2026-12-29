@@ -1,0 +1,2 @@
+# Scripts keep the same bytes on every platform, so that a reviewed hash matches.
+*.jlt text eol=lf
