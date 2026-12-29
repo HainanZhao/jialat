@@ -323,10 +323,58 @@ pub fn create(root: &Dir, name: &str, bytes: &[u8]) -> Result<()> {
     );
 
     privacy::text(std::str::from_utf8(bytes)?)?;
+    publish(root, name, |file| file.write_all(bytes))
+}
+
+fn nonce() -> Result<u128> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes)?;
+    Ok(u128::from_ne_bytes(bytes))
+}
+
+// Only link complete files. The trusted directory prevents other actors
+// from swapping staging entries. Never fall back to a destructive rename.
+fn publish(
+    root: &Dir,
+    name: &str,
+    write: impl FnOnce(&mut cap_std::fs::File) -> std::io::Result<()>,
+) -> Result<()> {
+    let nonce = nonce()?;
+    let staging = format!(".jialat-stage-{nonce:032x}");
     let mut opt = cap_std::fs::OpenOptions::new();
     opt.write(true).create_new(true);
-    root.open_with(name, &opt)?.write_all(bytes)?;
-    Ok(())
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        opt.mode(0o600);
+    }
+    let mut file = root.open_with(&staging, &opt)?;
+    let result = write(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| root.hard_link(&staging, root, name));
+    // Publication is the commit point. A cleanup error must not make a
+    // successful write look retryable.
+    let _ = root.remove_file(&staging);
+    Ok(result?)
+}
+
+#[cfg(test)]
+#[test]
+fn interrupted_write_never_publishes_a_prefix() {
+    use std::io::{Error, Write};
+    let nonce = nonce().unwrap();
+    let path = std::env::temp_dir().join(format!("jialat-write-{nonce:032x}"));
+    std::fs::create_dir(&path).unwrap();
+    let dir = Dir::open_ambient_dir(&path, cap_std::ambient_authority()).unwrap();
+    let result = publish(&dir, "report.json", |file| {
+        file.write_all(b"partial")?;
+        assert!(!dir.exists("report.json"));
+        Err(Error::other("simulated interruption"))
+    });
+    assert!(result.is_err());
+    assert_eq!(dir.entries().unwrap().count(), 0);
+    drop(dir);
+    std::fs::remove_dir(path).unwrap();
 }
 
 fn stat_entry(dir: &Dir, name: &str, path: &str) -> Result<Value> {

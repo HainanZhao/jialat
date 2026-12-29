@@ -17,7 +17,7 @@ impl std::error::Error for Blocked {}
 pub fn protected(name: &str) -> bool {
     let lower = name.trim_end_matches([' ', '.']).to_ascii_lowercase();
     let name = lower.as_str();
-    if name.contains(".env.") || name.starts_with(".env~") {
+    if name.starts_with(".jialat-stage-") || name.contains(".env.") || name.starts_with(".env~") {
         return true;
     }
     matches!(

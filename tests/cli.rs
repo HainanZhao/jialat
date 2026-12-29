@@ -2106,3 +2106,58 @@ fn native_loops_and_fused_reductions_share_the_host_budget() {
     assert_eq!(run(&mixed, args, "6", true), 11.0);
     invoke(&["eval", "1", "--max-steps", "0"], "", false);
 }
+
+#[test]
+fn concurrent_reports_have_one_winner_and_no_staging_residue() {
+    let out = Workspace::new();
+    let args = [
+        "eval",
+        r#"out.writeJson("report.json", 42)"#,
+        "--write-root",
+        out.path(),
+    ];
+    let writers: Vec<_> = (0..5)
+        .map(|_| {
+            Command::new(env!("CARGO_BIN_EXE_jialat"))
+                .args(args)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let mut winners = 0;
+    for mut writer in writers {
+        match writer.wait().unwrap().code() {
+            Some(0) => winners += 1,
+            Some(1) => (),
+            other => panic!("unexpected exit {other:?}"),
+        }
+    }
+    assert_eq!(winners, 1);
+    assert_eq!(fs::read_to_string(out.0.join("report.json")).unwrap(), "42");
+    assert_eq!(fs::read_dir(&out.0).unwrap().count(), 1);
+    out.write(".jialat-stage-1234", "partial");
+    invoke(
+        &[
+            "eval",
+            r#"repo.read(".jialat-stage-1234")"#,
+            "--root",
+            out.path(),
+        ],
+        "",
+        false,
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(out.0.join("report.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o077,
+            0
+        );
+    }
+}
