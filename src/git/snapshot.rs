@@ -174,7 +174,7 @@ impl Git {
             remaining = rest
                 .strip_prefix(b"\n")
                 .context("missing blob terminator")?;
-            privacy::text(&String::from_utf8_lossy(body))?;
+            privacy::file(file.name, &String::from_utf8_lossy(body))?;
             // A case-insensitive or normalizing filesystem may collapse
             // distinct Git directories. Never silently merge them.
             for (index, _) in file.name.match_indices('/') {

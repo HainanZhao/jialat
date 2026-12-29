@@ -20,11 +20,11 @@ fn screened(output: &Output) -> Option<(String, String)> {
         if stream.contains('\0') {
             return None;
         }
-        privacy::text(stream).ok()?;
+        privacy::external(stream).ok()?;
     }
     if !stdout.is_empty() && !stderr.is_empty() {
-        privacy::text(&format!("{stdout}{stderr}")).ok()?;
-        privacy::text(&format!("{stderr}{stdout}")).ok()?;
+        privacy::external(&format!("{stdout}{stderr}")).ok()?;
+        privacy::external(&format!("{stderr}{stdout}")).ok()?;
     }
     Some((
         privacy::unstyled(stdout).into_owned(),

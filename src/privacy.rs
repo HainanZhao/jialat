@@ -51,6 +51,19 @@ impl fmt::Display for Blocked {
 }
 impl std::error::Error for Blocked {}
 
+// Where text comes from decides what a bare word after a label can mean.
+#[derive(Clone, Copy, PartialEq)]
+enum Origin {
+    // A file with a supported source extension, including its comments.
+    Source,
+    // Configuration, logs, child output and provider replies. A bare word
+    // after a label is a secret here, never an identifier.
+    External,
+    // Text that already passed one of the checks above. A window can start
+    // inside a comment, so its position in the original file is unknown.
+    Released,
+}
+
 pub fn protected(name: &str) -> bool {
     let lower = name.trim_end_matches([' ', '.']).to_ascii_lowercase();
     let name = lower.as_str();
@@ -137,8 +150,13 @@ const KEYS: &str = concat!(
     r"email(?:[_ -]?address)?|date[_ -]?of[_ -]?birth|dob|home[_ -]?address|full[_ -]?name)"
 );
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i-u){KEYS}$")).unwrap());
-static LABEL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(&format!(r#"(?i-u){KEYS}["']?\s*[:=]"#)).unwrap());
+static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+    // Include Go's typed declarations and TypeScript's optional members.
+    Regex::new(&format!(
+        r#"(?i-u){KEYS}["']?(?:\?|[ \t]+(?:string|\[\]byte))?\s*[:=]"#
+    ))
+    .unwrap()
+});
 static CREDENTIAL: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
     regex::bytes::Regex::new(concat!(
         r"(?i-u)(?:-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY|PuTTY-User-Key-File-[0-9]+:|",
@@ -165,7 +183,7 @@ static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
 static BASIC: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i-u)basic[ \t]+([a-z0-9._+/=-]{8,})").unwrap());
 
-fn category(text: &str) -> Option<&'static str> {
+fn category(text: &str, origin: Origin) -> Option<&'static str> {
     if text.len() < 4 {
         return None;
     }
@@ -220,18 +238,20 @@ fn category(text: &str) -> Option<&'static str> {
     {
         return Some("personalData");
     }
-    if (text.contains(':') || text.contains('='))
-        && LABEL
+    if text.contains(':') || text.contains('=') {
+        let mut context = source::Context::new(text, origin);
+        if LABEL
             .find_iter(text)
-            .any(|hit| strict() || !source::declaration(text, hit))
-    {
-        return Some("literalCredential");
+            .any(|hit| strict() || !context.declaration(hit))
+        {
+            return Some("literalCredential");
+        }
     }
     None
 }
 
 pub fn sensitive(text: &str) -> bool {
-    category(text).is_some()
+    category(text, Origin::Released).is_some()
 }
 
 // Terminal colors can otherwise split a sensitive label into harmless pieces.
@@ -243,16 +263,30 @@ pub fn unstyled(s: &str) -> std::borrow::Cow<'_, str> {
     CSI.replace_all(s, "")
 }
 
+// Recheck text at an output boundary. Use `external` or `file` where text
+// first enters the process.
 pub fn text(s: &str) -> Result<()> {
-    let plain = unstyled(s);
-    if plain.len() != s.len() {
-        check_text(&plain)?;
-    }
-    check_text(s)
+    check(s, Origin::Released)
 }
 
-fn check_text(s: &str) -> Result<()> {
-    if let Some(reason) = category(s) {
+pub fn external(s: &str) -> Result<()> {
+    check(s, Origin::External)
+}
+
+pub fn file(path: &str, s: &str) -> Result<()> {
+    check(s, source::origin(path))
+}
+
+fn check(s: &str, origin: Origin) -> Result<()> {
+    let plain = unstyled(s);
+    if plain.len() != s.len() {
+        check_text(&plain, origin)?;
+    }
+    check_text(s, origin)
+}
+
+fn check_text(s: &str, origin: Origin) -> Result<()> {
+    if let Some(reason) = category(s, origin) {
         return Err(Blocked::new(reason).into());
     }
     // Detect escaped ASCII labels and addresses without allocating an
@@ -271,7 +305,7 @@ fn check_text(s: &str) -> Result<()> {
             }
         }
         normalized.push_str(rest);
-        if let Some(reason) = category(&normalized) {
+        if let Some(reason) = category(&normalized, origin) {
             return Err(Blocked::new(reason).into());
         }
     }
@@ -279,19 +313,27 @@ fn check_text(s: &str) -> Result<()> {
 }
 
 pub fn value(data: &Value) -> Result<()> {
+    check_value(data, Origin::Released)
+}
+
+pub fn external_value(data: &Value) -> Result<()> {
+    check_value(data, Origin::External)
+}
+
+fn check_value(data: &Value, origin: Origin) -> Result<()> {
     match data {
-        Value::String(s) => text(s)?,
+        Value::String(s) => check(s, origin)?,
         Value::Object(map) => {
             for (key, item) in map {
                 if KEY.is_match(key) || sensitive(key) {
                     return Err(Blocked::new("sensitiveField").into());
                 }
-                value(item)?;
+                check_value(item, origin)?;
             }
         }
         Value::Array(items) => {
             for item in items {
-                value(item)?;
+                check_value(item, origin)?;
             }
         }
         Value::Number(n)

@@ -1,6 +1,6 @@
 // Classification is deliberately narrower than a parser. A source extension
 // allows bounded replacement of a literal, never bypassing a hard denial.
-use super::{strict, text, Blocked, LABEL};
+use super::{file, strict, Blocked, Origin, LABEL};
 use anyhow::Result;
 use regex::{Match, Regex};
 use std::{ops::Range, sync::LazyLock};
@@ -30,7 +30,77 @@ static LITERAL: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-pub(super) fn declaration(s: &str, hit: Match<'_>) -> bool {
+pub(super) fn origin(path: &str) -> Origin {
+    match path.rsplit_once('.').map(|p| p.1) {
+        Some("rs" | "ts" | "go" | "py") => Origin::Source,
+        _ => Origin::External,
+    }
+}
+
+// Hits arrive in order, so track docstrings without rescanning the file.
+pub(super) struct Context<'a> {
+    text: &'a str,
+    origin: Origin,
+    scanned: usize,
+    docstring: Option<&'static str>,
+}
+impl<'a> Context<'a> {
+    pub fn new(text: &'a str, origin: Origin) -> Self {
+        Self {
+            text,
+            origin,
+            scanned: 0,
+            docstring: None,
+        }
+    }
+
+    pub fn declaration(&mut self, hit: Match<'_>) -> bool {
+        let code = match self.origin {
+            Origin::Released => true,
+            Origin::External => false,
+            Origin::Source => !self.prose(hit.start()),
+        };
+        declaration(self.text, hit, code)
+    }
+
+    // Err toward prose. An address in code can look like a line comment, and
+    // the cost is a refused file, never a disclosed value.
+    fn prose(&mut self, at: usize) -> bool {
+        while let Some((i, quote)) = match self.docstring {
+            Some(q) => self.text[self.scanned..at].find(q).map(|i| (i, q)),
+            None => ["\"\"\"", "'''"]
+                .into_iter()
+                .filter_map(|q| self.text[self.scanned..at].find(q).map(|i| (i, q)))
+                .min(),
+        } {
+            self.scanned += i + quote.len();
+            self.docstring = match self.docstring {
+                Some(_) => None,
+                None => Some(quote),
+            };
+        }
+        // Resume here for the next hit. A delimiter can straddle this one.
+        let resume = self.text.floor_char_boundary(at.saturating_sub(2));
+        self.scanned = self.scanned.max(resume);
+        let window = self.text.ceil_char_boundary(at.saturating_sub(4096));
+        let Some(line) = self.text[window..at]
+            .rfind(['\n', '\r'])
+            .map(|i| &self.text[window + i + 1..at])
+            .or((window == 0).then(|| &self.text[..at]))
+        else {
+            return true; // too long to tell
+        };
+        let start = line.trim_start();
+        self.docstring.is_some()
+            || line.contains("//")
+            || line.contains("/*")
+            || line.contains(" #")
+            || start.starts_with("* ")
+            || (start.starts_with('#') && !start.starts_with("#["))
+    }
+}
+
+fn declaration(s: &str, hit: Match<'_>, code: bool) -> bool {
     let rest = &s[hit.end()..];
     let colon = hit.as_str().ends_with(':');
     if (colon
@@ -57,8 +127,21 @@ pub(super) fn declaration(s: &str, hit: Match<'_>) -> bool {
     } else {
         rhs
     };
-    if colon && TYPE.is_match(rhs) || CALL.is_match(rhs) && !rhs.contains(['"', '\'', '\x60']) {
+    let quoted = rhs.contains(['"', '\'', '\x60']);
+    if colon && TYPE.is_match(rhs) {
         return true;
+    }
+    if CALL.is_match(rhs) && !quoted {
+        // Compilers quote source. Outside a source file accept only a method
+        // or path call, since "word(1)" is a plausible password.
+        let name = rhs.split('(').next().unwrap_or("");
+        return code || name.contains('.') || name.contains("::");
+    }
+    if !code {
+        return false;
+    }
+    if hit.as_str().contains('?') && !quoted {
+        return true; // optional member with a type
     }
     let start = prefix.trim_start();
     // Placeholders used to construct dotted module names have no literal value.
@@ -98,7 +181,7 @@ pub(super) fn declaration(s: &str, hit: Match<'_>) -> bool {
     {
         return true;
     }
-    let code = prefix.ends_with("let ")
+    let binding = prefix.ends_with("let ")
         || prefix.ends_with("var ")
         || prefix.ends_with("const ")
         || prefix.ends_with("mut ")
@@ -119,12 +202,12 @@ pub(super) fn declaration(s: &str, hit: Match<'_>) -> bool {
         if IDENT.is_match(name)
             && tail.contains(')')
             && !tail.contains(['"', '\'', '\x60'])
-            && (code || tail.contains(" if "))
+            && (binding || tail.contains(" if "))
         {
             return true;
         }
     }
-    (code || rhs.contains('[') || prefix.ends_with('(')) && IDENT.is_match(rhs)
+    (binding || rhs.contains('[') || prefix.ends_with('(')) && IDENT.is_match(rhs)
 }
 
 pub struct View {
@@ -133,7 +216,7 @@ pub struct View {
 }
 
 pub fn screen(path: &str, raw: String) -> Result<View> {
-    let error = match text(&raw) {
+    let error = match file(path, &raw) {
         Ok(()) => {
             return Ok(View {
                 text: raw,
@@ -143,10 +226,7 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
         Err(e) => e,
     };
     if strict()
-        || !matches!(
-            path.rsplit_once('.').map(|p| p.1),
-            Some("rs" | "ts" | "go" | "py")
-        )
+        || origin(path) != Origin::Source
         || raw.contains('\x1b')
         || raw.contains("\\u00")
         || !error
@@ -159,8 +239,9 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
     let mut hidden = Vec::new();
     let mut literals = Vec::new();
     let mut start = 0;
+    let mut context = Context::new(&raw, Origin::Source);
     for hit in LABEL.find_iter(&raw) {
-        if hit.start() < start || declaration(&raw, hit) {
+        if hit.start() < start || context.declaration(hit) {
             continue;
         }
         let rest = raw[hit.end()..].trim_start_matches([' ', '\t']);
@@ -190,7 +271,7 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
     {
         return Err(error);
     }
-    text(&cleaned)?;
+    file(path, &cleaned)?;
     Ok(View {
         text: cleaned,
         hidden,

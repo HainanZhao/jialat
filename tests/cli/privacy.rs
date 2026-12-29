@@ -252,3 +252,126 @@ fn hidden_ranges_have_no_search_or_cursor_side_channel() {
         assert!(!blocked.to_string().contains(planted));
     }
 }
+
+// A bare word after a label is a secret in configuration, logs and prose.
+// Only code in a supported source file can treat it as an identifier.
+const LABELLED: &[(&str, &str)] = &[
+    (
+        "app.properties",
+        "spring.datasource.password=Planted_Canary_73",
+    ),
+    ("db.properties", "db.password = Planted_Canary_73"),
+    ("job.log", "connecting (password=Planted_Canary_73)"),
+    ("job.log", "client.token: Planted_Canary_73"),
+    ("setup.txt", "set env var PASSWORD=Planted_Canary_73"),
+    ("setup.txt", "let password = Planted_Canary_73"),
+    ("setup.txt", "db.password = hunter(73)"),
+    ("app.conf", "const api_key = Planted_Canary_73"),
+    ("code.py", "# config.password = Planted_Canary_73"),
+    ("code.py", "x = 1  # config.password = Planted_Canary_73"),
+    (
+        "code.py",
+        "\"\"\"\nserver.password=Planted_Canary_73\n\"\"\"\nx = 1",
+    ),
+    ("code.rs", "// config.password = Planted_Canary_73"),
+    ("code.ts", "/*\n * config.token = Planted_Canary_73\n */"),
+    ("code.go", "var password string = `Planted_Canary_73`"),
+];
+
+#[test]
+fn bare_words_after_labels_are_secrets_outside_code() {
+    let ws = Workspace::new();
+    for (name, text) in LABELLED {
+        ws.write(name, format!("before\n{text}\n"));
+        let quoted = json!(name);
+        for expr in [
+            format!("repo.read({quoted})"),
+            format!("repo.lines({quoted},1,1)"),
+            format!("repo.log({quoted},finished:true)"),
+            format!("repo.waitText({quoted},\"before\")"),
+        ] {
+            let err = invoke(&["eval", &expr, "--root", ws.path()], "", false);
+            assert_eq!(err["phase"], "privacy", "{expr} {text}");
+            assert_eq!(err["category"], "literalCredential", "{expr} {text}");
+        }
+        let hits = run(&["eval", r#"repo.search("before")"#, "--root", ws.path()]);
+        assert_eq!(
+            (&hits["total"], &hits["sensitiveSkipped"]),
+            (&json!(0), &json!(1))
+        );
+        fs::remove_file(ws.0.join(name)).unwrap();
+    }
+}
+
+#[test]
+fn labelled_words_in_child_output_are_withheld() {
+    let Some(python) = python() else { return };
+    let ws = Workspace::new();
+    let input = ws.0.join("output.txt");
+    for (_, text) in LABELLED
+        .iter()
+        .filter(|(name, _)| !name.starts_with("code"))
+    {
+        fs::write(&input, text).unwrap();
+        for stream in ["stdout", "stderr"] {
+            let code =
+                format!("import sys;sys.{stream}.buffer.write(open(sys.argv[1],'rb').read())");
+            let args = json!(["-I", "-B", "-c", code, input]).to_string();
+            for expr in ["tool.run()", "tool.run().stdout", "tool.run().exitCode"] {
+                let err = invoke(
+                    &[
+                        "eval",
+                        expr,
+                        "--tool",
+                        python.to_str().unwrap(),
+                        "--tool-args",
+                        &args,
+                    ],
+                    "",
+                    false,
+                );
+                assert_eq!(err["phase"], "privacy", "{stream} {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn typed_declarations_are_masked_and_identifiers_stay_readable() {
+    let ws = Workspace::new();
+    for (name, text) in [
+        ("code.go", "var password string = \"Planted_Canary_73\""),
+        ("code.go", "const apiToken string = \"Planted_Canary_73\""),
+        (
+            "code.ts",
+            "class A { password?: string = \"Planted_Canary_73\" }",
+        ),
+    ] {
+        ws.write(name, format!("{text}\nvisible\n"));
+        let doc = run(&[
+            "eval",
+            &format!("repo.read({})", json!(name)),
+            "--root",
+            ws.path(),
+        ]);
+        assert_eq!(doc["redactions"], 1, "{text}");
+        assert!(doc["text"].as_str().unwrap().contains("visible"));
+        assert!(!doc.to_string().contains("Planted"));
+    }
+    for (name, text) in [
+        (
+            "code.rs",
+            "self.token = token;\nlet password = input.password;",
+        ),
+        ("code.py", "\"\"\"Docs.\"\"\"\nself.token = token"),
+        (
+            "code.ts",
+            "interface A { token?: Lexeme; password?: string }",
+        ),
+        ("code.go", "func open(password string) error { return nil }"),
+    ] {
+        ws.write(name, text);
+        let expr = format!("repo.read({}).text", json!(name));
+        assert_eq!(run(&["eval", &expr, "--root", ws.path()]), text);
+    }
+}

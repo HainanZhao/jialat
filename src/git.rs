@@ -194,6 +194,10 @@ impl Git {
         let mut full = args.clone();
         full.extend(["--unified=4194304", "--", path]);
         let context = self.run(&full)?;
+        // One patch can mix file types, so check it under each file's rule.
+        for path in &paths {
+            crate::privacy::file(path, &context)?;
+        }
         crate::privacy::text(&context)?;
         args.extend(["--", path]);
         let patch = self.run(&args)?;
