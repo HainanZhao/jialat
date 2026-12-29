@@ -2859,3 +2859,157 @@ fn unsupported_memory_monitoring_fails_closed() {
         json!({"phase":"limit","error":"peak memory unavailable"})
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn proposal_checks_approval_and_withdrawal_without_touching_the_checkout() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let Some(client) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|p| p.join("git"))
+        .find(|p| p.is_absolute() && p.is_file())
+    else {
+        return;
+    };
+    let ws = Workspace::new();
+    let git = |args: &[&str]| {
+        let result = Command::new(&client)
+            .current_dir(&ws.0)
+            .env_clear()
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    let name = "src/-π file";
+    ws.write(name, "first\r\nπold!\r\n");
+    fs::set_permissions(ws.0.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+    ws.write("other", "original");
+    ws.write(".env", "harmless");
+    ws.write("private", "hello\npassword=synthetic");
+    ws.write("ambiguous", "aaa");
+    ws.write("label", "passXsynthetic");
+    ws.write("binary", b"hello\0");
+    symlink("other", ws.0.join("link")).unwrap();
+    git(&["add", "-f", "."]);
+    git(&["commit", "-qm", "base"]);
+    ws.write("other", "staged");
+    git(&["add", "other"]);
+    ws.write(name, "local changes");
+    let before = git(&["status", "--porcelain"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    let evaluate = |expr: &str, flags: &[&str], ok: bool| {
+        let mut args = vec![
+            "eval",
+            expr,
+            "--git-root",
+            ws.path(),
+            "--git-client",
+            client.to_str().unwrap(),
+        ];
+        args.extend_from_slice(flags);
+        invoke(&args, "", ok)
+    };
+    let preview = r#"git.plan("src/-π file","old","new")"#;
+    let edit = r#"git.propose("src/-π file","old","new")"#;
+    assert_eq!(evaluate(preview, &[], false)["phase"], "authorize");
+    assert_eq!(
+        evaluate(edit, &["--allow", "git.propose"], false)["phase"],
+        "authorize"
+    );
+    for (path, old, new) in [
+        ("link", "other", "x"),
+        ("../other", "original", "x"),
+        ("binary", "hello", "x"),
+        ("ambiguous", "aa", "x"),
+        ("private", "hello", "x"),
+        (".env", "harmless", "x"),
+        ("label", "X", "word="),
+    ] {
+        let expr = format!("git.plan({path:?},{old:?},{new:?})");
+        let failure = evaluate(&expr, &["--allow", "git.plan"], false);
+        assert!(!failure.to_string().contains("synthetic"));
+        if matches!(path, "private" | ".env" | "label") {
+            assert_eq!(failure["phase"], "privacy");
+        }
+    }
+    let plan = evaluate(preview, &["--allow", "git.plan"], true);
+    assert_eq!(plan["line"], 2);
+    assert_eq!(plan["column"], 2);
+    let id = plan["id"].as_str().unwrap();
+    let flags = ["--allow", "git.propose", "--approve-edit", id];
+    evaluate(&edit.replace("new", "changed"), &flags, false);
+    assert!(git(&["for-each-ref", "refs/jialat"]).is_empty());
+    let reference = format!("refs/jialat/edits/{id}");
+    // Race two real CLI processes with the same authorization. The loser
+    // cannot update the winner's proposal, even with the same input.
+    let launch = || {
+        Command::new(env!("CARGO_BIN_EXE_jialat"))
+            .args([
+                "eval",
+                edit,
+                "--git-root",
+                ws.path(),
+                "--git-client",
+                client.to_str().unwrap(),
+            ])
+            .args(flags)
+            .env("PATH", "")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut attempts = [launch(), launch()].map(|p| p.wait_with_output().unwrap());
+    attempts.sort_by_key(|r| !r.status.success());
+    assert!(attempts[0].status.success());
+    assert_eq!(attempts[1].status.code(), Some(1));
+    assert!(attempts[1].stdout.is_empty());
+    assert!(String::from_utf8_lossy(&attempts[1].stderr).contains("could not publish proposal"));
+    let proposal: Value = serde_json::from_slice(&attempts[0].stdout).unwrap();
+    let commit = proposal["commit"].as_str().unwrap();
+    assert_eq!(git(&["rev-parse", &reference]).trim(), commit);
+    assert_eq!(
+        git(&["show", &format!("{commit}:{name}")]),
+        "first\r\nπnew!\r\n"
+    );
+    assert!(git(&["ls-tree", commit, "--", name]).starts_with("100755 blob"));
+    assert_eq!(git(&["show", &format!("{commit}:other")]), "original");
+    assert_eq!(git(&["rev-parse", "HEAD"]), base);
+    assert_eq!(git(&["status", "--porcelain"]), before);
+    assert_eq!(git(&["show", ":other"]), "staged");
+    assert_eq!(fs::read(ws.0.join(name)).unwrap(), b"local changes");
+    let withdraw = |p: &Value, ok| {
+        evaluate(
+            "git.withdraw()",
+            &[
+                "--allow",
+                "git.withdraw",
+                "--withdraw-edit",
+                p["receipt"].as_str().unwrap(),
+            ],
+            ok,
+        )
+    };
+    withdraw(
+        &json!({"receipt":format!("{id}:{}", "0".repeat(40))}),
+        false,
+    );
+    assert_eq!(withdraw(&proposal, true), id);
+    let second = evaluate(edit, &flags, true);
+    assert_ne!(proposal, second);
+    withdraw(&proposal, false);
+    assert_eq!(git(&["rev-parse", &reference]).trim(), second["commit"]);
+    withdraw(&second, true);
+    git(&["commit", "-qm", "advance"]);
+    evaluate(edit, &flags, false);
+    assert!(git(&["for-each-ref", "refs/jialat"]).is_empty());
+}

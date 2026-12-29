@@ -41,6 +41,14 @@ The script can list paths and sizes in `./build`. It can’t open a file with `r
 
 The host must control the launch command. An agent with independent shell access can still run commands outside JIALAT. External programs start with a cleared environment and retain the host’s OS permissions. The host can [pass selected variables](runtime.md#run-a-host-selected-program) to tools and tests. Use OS isolation for untrusted code.
 
+### What if I already have unfinished changes?
+
+An agent can [propose a Git edit](runtime.md#propose-a-git-edit) while you
+keep working. Review an exact replacement against HEAD and approve its ID.
+JIALAT saves the proposal as a separate local commit without touching your
+branch, staging area or files. If HEAD moves before publication, the edit
+fails. A receipt lets you withdraw that specific draft.
+
 ### Can a search leak a password?
 
 You ask an agent to find a failed login. One matching line in a log also contains a customer’s email address and a bearer token. Returning that line would copy both into the model’s context.

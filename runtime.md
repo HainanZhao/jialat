@@ -57,7 +57,7 @@ return out.writeJson("large.json", large)
 Use the canonical names from [the toolkit](#agent-toolkit), even when a task renames a handle. For instance, `logs: ReadDir` uses `repo.read`. The shorthand `repo.json<T>` requires `repo.read`. In-memory text, JSON and arithmetic need no permissions. Use `permissions {}` and `--allow none` for computation alone.
 
 - Without a header the checker infers requirements. With a header, undeclared calls always fail. `--require-permissions` also rejects missing headers and unused declarations.
-- `--allow` limits all resource methods, including tools, Git, writes, scheduling and SSH. The older spelling `--allow files` means `--allow repo.files`. The list rejects wildcards, duplicate and unknown operations. Without this flag the resource grants determine the available methods.
+- `--allow` limits all resource methods, including tools, Git, writes, scheduling and SSH. The older spelling `--allow files` means `--allow repo.files`. The list rejects wildcards, duplicate and unknown operations. Without this flag the resource grants determine the available methods, except that the Git edit methods always require an explicit allowlist.
 - A method name never supplies a resource. For example, `--allow out.create` still requires both `--write-root` and `--allow-create`. Search can reveal matching content, paths may be sensitive and external tools can act with the host’s privileges. Use a separate OS boundary for untrusted workloads.
 
 ## Privacy
@@ -84,7 +84,7 @@ This limits the response size and type. Repeated yes-or-no questions can still r
 | Files | A top-level script or one task with helper functions, or a single standalone function. Line comments use `//`. One statement per line and a final return |
 | Task body | Scalar argument defaults, `needs` with one handle per kind, `let`, typed reassignment, `if` and `else`, `while`, `for x in binding`, `break`, `continue`, `try` and early returns in blocks before a final return |
 | Task values | Strings, checked signed 64-bit integers, float64, booleans with short-circuit `and` and `or`, named records with scalar defaults, tagged variants, nullable values, nested arrays, checked indexing, filtered comprehensions and field access |
-| Toolkit | Workspace discovery, search, excerpts, JSON, text, new files, Git inspection, process results, local and remote telemetry and cron |
+| Toolkit | Workspace discovery, search, excerpts, JSON, text, new files, Git inspection and draft commits, process results, local and remote telemetry and cron |
 | Numeric body | Float64 scalars and arrays, numeric locals, arithmetic, comparisons, assignments, `if` and `else`, non-nested `for x in array`, final float64 return |
 
 Local declarations cannot shadow visible names. Parameters and loop variables are read-only. Use `--max-steps N` to set a positive execution budget (default 1,000,000). Each interpreted loop iteration, comprehension element and interpreted helper call costs one step. Native loops and fused reductions charge their input length on the executed branch. A named native helper costs at least one step. This limits iteration counts. It does not bound elapsed time, memory or work inside toolkit calls. Integer division truncates toward zero. Task arithmetic requires matching operand types. Use `100.0` to compare with a float. Integer overflow, out-of-bounds indices and nonfinite floating-point intermediates or results in either execution engine fail execution.
@@ -128,7 +128,7 @@ Use `jialat tools` for all runtime signatures. Filter with `jialat tools git`, `
 | --- | --- | --- | --- |
 | `repo` | ReadDir | exists, waitFile, waitText, log, failures, stat, list, files, projects, instructions, read, lines, tail, search, json | `--root DIR`, optionally `--allow` |
 | `out` | WriteDir | writeJson, create, copy | `--write-root DIR`, plus `--allow-create` for create and copy |
-| `git` | Git | branch, status, changed, diff, log | `--git-client ABSOLUTE_PATH --git-root DIR` |
+| `git` | Git | branch, status, changed, diff, log, [plan, propose, withdraw](#propose-a-git-edit) | `--git-client ABSOLUTE_PATH --git-root DIR` |
 | `project` | Project | test | `--test-program ABSOLUTE_PATH --project-root DIR`, optionally `--test-files GLOB` |
 | `tool` | Tool | run | `--tool ABSOLUTE_PATH` |
 | `os` | OS | info, disk, memory, uptime, cpuTemperature | `--os` |
@@ -279,6 +279,63 @@ read. Use a dedicated completion marker if log text could be ambiguous.
 
 Use a trusted worktree and Git executable. The Git grant covers the whole repository independently of the read directory. Status preserves index and worktree codes, rename origins and untracked state. Missing codes and origins use an empty string. A detached branch name is empty. Changed paths compare the worktree with HEAD and exclude deletions. Add `untracked: true` to include new files. Diff uses literal paths, returns paths and patch text, and defaults to unstaged changes. Log returns up to 100 commit IDs and subjects. Git operations have a 15-second timeout and 4 MiB capture limit. Repository configuration and installed filters are part of the trust boundary.
 
+### Propose a Git edit
+
+A host can authorize one exact text change against the committed version of a
+file. All three operations require an explicit `--allow` and a trusted local
+Git worktree. Staged, unstaged and untracked files stay outside the proposal.
+Use a reviewed script for the preview so the agent cannot substitute a
+different description for the edit you approve.
+
+In a repository containing `src/main.ts` with one `timeout = 500` in HEAD,
+run the [read-only preview](examples/plan.jlt) from the examples package.
+Set `repo` to the absolute path of that repository.
+
+```sh
+client=$(command -v git)
+edit='{"path":"src/main.ts","old":"timeout = 500","replacement":"timeout = 1000"}'
+"$J" examples/plan.jlt --args "$edit" --git-client "$client" --git-root "$repo" --allow git.plan
+```
+
+Review the path, base commit, one-based line and Unicode column, old text and
+replacement. Set `id` to the returned ID only after review. A different
+repository path, HEAD, file path or replacement invalidates approval.
+
+```sh
+"$J" examples/propose.jlt --args "$edit" --git-client "$client" --git-root "$repo" \
+  --allow git.propose --approve-edit "$id"
+```
+
+[Propose](examples/propose.jlt) returns `commit` and `receipt`. It creates
+`refs/jialat/edits/<id>` locally and verifies HEAD in the same Git transaction.
+Another proposal at that name blocks publication. The new commit uses a
+synthetic author. Git hooks, replacement objects and signing are disabled for
+these draft operations. Use only where repository policy permits local draft
+objects. The proposal changes neither the index nor the checked-out branch.
+A test run in your existing checkout still sees the existing checkout.
+
+Inspect the proposed change locally with `git -C "$repo" show "$commit"`.
+To discard the draft, set `receipt` to the returned receipt and run
+
+```sh
+"$J" eval 'git.withdraw()' --git-client "$client" --git-root "$repo" \
+  --allow git.withdraw --withdraw-edit "$receipt"
+```
+
+Withdrawal removes just the named draft ref if it still points to that commit.
+It cannot reverse a cherry-pick, remove a branch or erase stored Git objects.
+An interrupted request may have published a draft. Inspect the ref before
+retrying. To recover the receipt, join the approved ID and the ref's current
+commit with a colon after confirming the commit is the intended draft.
+
+The edit must match exactly once, including overlapping occurrences. The file
+must be tracked, ordinary UTF-8 text without NUL bytes. Sensitive paths,
+sensitive content before or after editing, links and unchanged replacements
+are refused. The path can have up to 24 components and 512 bytes. The old and
+new strings together can occupy 2,048 bytes within the 4,096-byte preview.
+Each file version and the combined tree listings are limited to 4 MiB.
+Git objects from failed attempts may remain until Git garbage collection.
+
 ### Test changed files
 
 [The changed-test task](examples/changed.jlt) reads changed paths from Git and passes them to a host-approved test program. For a project using a Node test runner with TypeScript support, run from the project root.
@@ -390,7 +447,7 @@ python3 -B tools/check_local.py --node "$(node -p process.execPath)" --ssh
 The [local check](tools/check_local.py) uses `jialat` from PATH. Pass
 `target/release/jialat` as the first argument to check a new build or `./jialat` to check the extracted package. It
 creates a temporary Git repository and exercises the runnable examples with
-a cleared PATH, including a real passing and failing test, log continuation,
+a cleared PATH, including a real passing and failing test, Git proposal and withdrawal, log continuation,
 scoped output and a cron preview. Omit `--ssh` to skip the loopback service.
 No existing checkout or schedule is modified. The editing and module
 examples remain proposals.

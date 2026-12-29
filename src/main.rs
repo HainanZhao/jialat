@@ -45,6 +45,8 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --reviewed sha256:HEX pins the source bytes returned by inspect.
 --write-root DIR grants new JSON files. Add --allow-create for other new text files.
 --git-client PATH --git-root DIR grants Git inspection.
+Git edits require explicit --allow. Use git.plan before --approve-edit ID
+for git.propose. Use --withdraw-edit RECEIPT for git.withdraw.
 --tool PATH [--tool-args JSON_ARRAY] [--tool-env NAMES] [--tool-cwd DIR] [--timeout-ms N] grants a fixed program.
 --test-program PATH --project-root DIR [--test-args JSON_ARRAY] [--test-env NAMES] [--test-files GLOB] grants tests.
 --wait-ms N limits workspace waits across the run (default 30000, maximum 600000).
@@ -175,16 +177,17 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 .filter(|v| !v.starts_with("--"))
                 .context("missing wait value")?,
             "--require-permissions" | "--os" | "--compact" | "--allow-create" => String::new(),
-            "--deadline-ms" | "--max-memory-mib" | "--max-calls" | "--max-processes"
-            | "--wait-ms" | "--max-steps" | "--tool-env" | "--test-env" | "--test-program"
-            | "--test-args" | "--project-root" | "--test-files" | "--reviewed" | "--git-client"
-            | "--git-root" | "--tool" | "--tool-args" | "--tool-cwd" | "--timeout-ms"
-            | "--install-cron" | "--args" | "--allow" | "--root" | "--write-root" | "--os-root"
-            | "--temperature-file" | "--cron-program" | "--crontab" | "--ssh-config"
-            | "--ssh-client" | "--ssh-host" => args
-                .next()
-                .filter(|v| !v.starts_with("--"))
-                .with_context(|| format!("missing value for {key}"))?,
+            "--approve-edit" | "--withdraw-edit" | "--deadline-ms" | "--max-memory-mib"
+            | "--max-calls" | "--max-processes" | "--wait-ms" | "--max-steps" | "--tool-env"
+            | "--test-env" | "--test-program" | "--test-args" | "--project-root"
+            | "--test-files" | "--reviewed" | "--git-client" | "--git-root" | "--tool"
+            | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron" | "--args"
+            | "--allow" | "--root" | "--write-root" | "--os-root" | "--temperature-file"
+            | "--cron-program" | "--crontab" | "--ssh-config" | "--ssh-client" | "--ssh-host" => {
+                args.next()
+                    .filter(|v| !v.starts_with("--"))
+                    .with_context(|| format!("missing value for {key}"))?
+            }
             _ => bail!("unknown option {key}"),
         };
         ensure!(
@@ -310,6 +313,19 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 )?);
             }
             "Git" => {
+                if uses
+                    .iter()
+                    .any(|m| matches!(m.as_str(), "plan" | "propose" | "withdraw"))
+                {
+                    require("--allow")?;
+                    privacy::path(require("--git-root")?)?;
+                }
+                if uses.contains("propose") {
+                    grants.git.approval = Some(require("--approve-edit")?.into());
+                }
+                if uses.contains("withdraw") {
+                    grants.git.withdrawal = Some(require("--withdraw-edit")?.into());
+                }
                 grants.git.client = require("--git-client")?.into();
                 grants.git.root = require("--git-root")?.into();
                 adapters::executable(&grants.git.client)?;

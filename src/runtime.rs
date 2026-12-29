@@ -518,6 +518,13 @@ impl<'a> Host<'a> {
                 toolkit::create(g.output.as_ref().unwrap(), path, text.as_bytes())?;
                 json!(path)
             }
+            ("Git", "plan" | "propose") => g.git.edit(
+                args[0].text(),
+                args[1].text(),
+                args[2].text(),
+                op == "propose",
+            )?,
+            ("Git", "withdraw") => g.git.withdraw()?,
             ("Git", "branch") => g.git.branch()?,
             ("Git", "status") => g.git.status()?,
             ("Git", "changed") => g.git.changed(args[0].text(), args[1].truth())?,

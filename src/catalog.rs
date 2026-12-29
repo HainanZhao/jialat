@@ -130,6 +130,15 @@ pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
     for method in ["plan", "install"] {
         add("Cron", method, only("schedule"), rec("Schedule"));
     }
+    for (method, result) in [("plan", "EditPlan"), ("propose", "Proposal")] {
+        add(
+            "Git",
+            method,
+            vec![path(), string("old"), string("replacement")],
+            rec(result),
+        );
+    }
+    add("Git", "withdraw", vec![], String);
     add("Git", "status", vec![], rec("Change").list());
     add("Git", "branch", vec![], String);
     add(

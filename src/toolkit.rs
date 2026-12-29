@@ -29,7 +29,7 @@ fn load(dir: &Dir, name: &str, limit: u64) -> Result<Vec<u8>> {
     ensure!((bytes.len() as u64) <= limit, "file exceeds {limit} bytes");
     Ok(bytes)
 }
-fn checked_parts(path: &str) -> Result<Vec<&str>> {
+pub(crate) fn checked_parts(path: &str) -> Result<Vec<&str>> {
     privacy::path(path)?;
     let parts: Vec<_> = path.split('/').collect();
     ensure!(
@@ -337,7 +337,7 @@ pub fn create(root: &Dir, name: &str, bytes: &[u8]) -> Result<()> {
     publish(root, name, |file| file.write_all(bytes))
 }
 
-fn nonce() -> Result<u128> {
+pub(crate) fn nonce() -> Result<u128> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes)?;
     Ok(u128::from_ne_bytes(bytes))

@@ -19,7 +19,8 @@ FILES = (
     "examples/compute.jlt", "examples/cron.jlt", "examples/diagnostics.jlt",
     "examples/find.jlt", "examples/health.jlt", "examples/input.jlt",
     "examples/latency.jlt", "examples/latency.json", "examples/log.jlt",
-    "examples/oversized.jlt", "examples/ready.jlt", "examples/remote.jlt",
+    "examples/oversized.jlt", "examples/plan.jlt", "examples/propose.jlt",
+    "examples/ready.jlt", "examples/remote.jlt",
     "examples/report.jlt", "examples/review.jlt", "examples/workspace.jlt",
 )
 

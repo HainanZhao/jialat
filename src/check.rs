@@ -59,6 +59,19 @@ pub fn builtins(records: &mut Records) -> Result<()> {
                 ("original", String),
             ],
         ),
+        (
+            "EditPlan",
+            vec![
+                ("id", String),
+                ("base", String),
+                ("path", String),
+                ("line", Int),
+                ("column", Int),
+                ("old", String),
+                ("replacement", String),
+            ],
+        ),
+        ("Proposal", vec![("commit", String), ("receipt", String)]),
         ("Commit", vec![("id", String), ("subject", String)]),
         ("Diff", vec![("paths", String.list()), ("text", String)]),
         (

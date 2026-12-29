@@ -77,13 +77,29 @@ def check(binary, node, root):
     require(run["complete"] and run["errors"] == ["error: example"], "child diagnostics")
 
     def git_run(*args):
-        subprocess.run([git, *args], cwd=repo, env=dict(PATH=os.defpath, HOME=str(root),
+        return subprocess.run([git, *args], cwd=repo, env=dict(PATH=os.defpath, HOME=str(root),
                        GIT_CONFIG_NOSYSTEM="1"), check=True, capture_output=True, timeout=10)
 
     git_run("init", "-q")
     git_run("add", "--", "src/main.rs")
     vcs = ["--git-client", git, "--git-root", repo]
     require("src/main.rs" in script("review", *vcs)["staged"], "Git staged paths")
+    git_run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+            "commit", "-qm", "initial")
+    edit = dict(path="src/main.rs", old="add tests", replacement="add coverage")
+    draft = script("plan", *vcs, "--allow", "git.plan", args=edit)
+    require(draft["line"] == 1 and draft["column"] == 9, "exact match")
+    receipt = script("propose", *vcs, "--allow", "git.propose", "--approve-edit", draft["id"],
+                     args=edit)
+    require(git_run("show", receipt["commit"] + ":src/main.rs").stdout ==
+            b"// TODO add coverage\n", "proposal content")
+    require(git_run("rev-parse", "HEAD").stdout.decode().strip() == draft["base"] and
+            (repo / edit["path"]).read_text() == "// TODO add tests\n", "checkout unchanged")
+    withdrawal = subprocess.run([binary, "eval", "git.withdraw()", *vcs, "--allow", "git.withdraw",
+                                 "--withdraw-edit", receipt["receipt"]], cwd=root, env=dict(PATH=""),
+                                capture_output=True, timeout=20, check=True)
+    require(json.loads(withdrawal.stdout) == draft["id"] and
+            not git_run("for-each-ref", "refs/jialat/edits").stdout, "withdraw proposal")
     runner = [*vcs, "--test-program", node, "--test-args", '["--test","--test-reporter=tap"]',
               "--test-files", "**/*.test.ts", "--project-root", repo]
     require(script("changed", *runner)["status"] == "skipped", "empty test selection")

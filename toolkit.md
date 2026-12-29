@@ -119,6 +119,8 @@ WriteDir.writeJson(path: string, value: Json, parents: bool = false): Receipt th
 ```
 
 ```types
+type EditPlan = { id: string, base: string, path: string, line: int, column: int, old: string, replacement: string }
+type Proposal = { commit: string, receipt: string }
 type Receipt = { id: string, paths: string[] }
 ```
 
@@ -130,6 +132,9 @@ type Receipt = { id: string, paths: string[] }
 ### Review and navigate
 
 ```api
+Git.plan(path: string, old: string, replacement: string): EditPlan throws IOError
+Git.propose(path: string, old: string, replacement: string): Proposal throws IOError
+Git.withdraw(): string throws IOError
 Git.status(): Change[] throws IOError
 Git.diff(path: string = ".", staged: bool = false): Diff throws IOError
 Git.changed(pattern: string = "**/*", since: string = "HEAD", untracked: bool = false): string[] throws IOError

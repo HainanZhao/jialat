@@ -1,0 +1,5 @@
+permissions { git.propose }
+
+task proposeEdit(path: string, old: string, replacement: string) needs git: Git {
+  return try git.propose(path, old, replacement)
+}

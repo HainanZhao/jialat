@@ -1,3 +1,4 @@
+mod edit;
 use crate::{process, toolkit};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -7,9 +8,14 @@ use std::path::Path;
 pub struct Git {
     pub client: String,
     pub root: String,
+    pub approval: Option<String>,
+    pub withdrawal: Option<String>,
 }
 impl Git {
     fn run(&self, args: &[&str]) -> Result<String> {
+        self.invoke(args, None, false)
+    }
+    fn invoke(&self, args: &[&str], input: Option<Vec<u8>>, edit: bool) -> Result<String> {
         let mut cmd = process::command(&self.client);
         cmd.current_dir(&self.root)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -22,9 +28,25 @@ impl Git {
                 "core.fsmonitor=false",
                 "-c",
                 "color.ui=false",
-            ])
-            .args(args);
-        let output = process::capture(cmd, 15000, 4 * 1024 * 1024)?;
+            ]);
+        if edit {
+            cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "JIALAT")
+                .env("GIT_COMMITTER_NAME", "JIALAT")
+                .env("GIT_AUTHOR_EMAIL", "draft@jialat.invalid")
+                .env("GIT_COMMITTER_EMAIL", "draft@jialat.invalid")
+                .args([
+                    "--no-replace-objects",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "commit.gpgSign=false",
+                    "-c",
+                    "gc.auto=0",
+                ]);
+        }
+        cmd.args(args);
+        let output = process::capture_input(cmd, input, 15000, 4 * 1024 * 1024)?;
         ensure!(!output.timeout, "Git timed out");
         ensure!(output.complete, "Git output exceeds 4 MiB");
         ensure!(
