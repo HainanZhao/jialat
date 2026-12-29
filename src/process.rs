@@ -64,32 +64,51 @@ pub struct Output {
     pub stderr: Vec<u8>,
     pub complete: bool,
 }
-pub fn capture(cmd: &mut Command, timeout_ms: u64, limit: usize) -> Result<Output> {
+pub fn capture(cmd: Command, timeout_ms: u64, limit: usize) -> Result<Output> {
     capture_input(cmd, None, timeout_ms, limit)
 }
 pub fn capture_input(
-    cmd: &mut Command,
+    mut cmd: Command,
     input: Option<Vec<u8>>,
     timeout_ms: u64,
     limit: usize,
 ) -> Result<Output> {
     #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(cmd, 0);
-    let mut child = cmd
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    cmd.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    #[cfg(windows)]
+    let (mut child, stdin, stdout, stderr) = {
+        use process_wrap::std::{CommandWrap, JobObject, KillOnDrop};
+        // The wrapper starts suspended and assigns the job before resume.
+        // Closing the last handle also kills the job if this runner exits.
+        let mut command = CommandWrap::from(cmd);
+        command.wrap(JobObject).wrap(KillOnDrop);
+        let mut child = command.spawn()?;
+        let pipes = (
+            child.stdin().take(),
+            child.stdout().take(),
+            child.stderr().take(),
+        );
+        (child, pipes.0, pipes.1, pipes.2)
+    };
+    #[cfg(not(windows))]
+    let (mut child, stdin, stdout, stderr) = {
+        let mut child = cmd.spawn()?;
+        let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
+        (child, pipes.0, pipes.1, pipes.2)
+    };
     let writer = input.map(|input| {
-        let mut pipe = child.stdin.take().unwrap();
+        let mut pipe = stdin.unwrap();
         thread::spawn(move || pipe.write_all(&input))
     });
-    let out = drain(child.stdout.take().unwrap(), limit);
-    let err = drain(child.stderr.take().unwrap(), limit);
+    let out = drain(stdout.unwrap(), limit);
+    let err = drain(stderr.unwrap(), limit);
     let start = Instant::now();
     let timeout = Duration::from_millis(timeout_ms);
     let code = loop {
@@ -146,14 +165,11 @@ pub struct Tool {
 }
 impl Tool {
     pub fn run(&self) -> Result<Value> {
-        let output = capture(
-            command(&self.executable)
-                .envs(self.environment.iter().map(|(k, v)| (k, v)))
-                .args(&self.args)
-                .current_dir(&self.cwd),
-            self.timeout_ms,
-            128 * 1024,
-        )?;
+        let mut cmd = command(&self.executable);
+        cmd.envs(self.environment.iter().map(|(k, v)| (k, v)))
+            .args(&self.args)
+            .current_dir(&self.cwd);
+        let output = capture(cmd, self.timeout_ms, 128 * 1024)?;
         // A truncated stream can separate a credential from the label that
         // identifies it. Release neither stream unless both are complete.
         let (stdout, stderr) = if output.complete {

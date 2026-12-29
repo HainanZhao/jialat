@@ -13,6 +13,7 @@ SSH as experimental until their integration tests pass on disposable hosts.
 ### Completed safeguards
 
 - [x] Reject duplicate JSON keys before projection. Check intermediate floating-point results and charge native loops against the same iteration budget as tasks.
+- [x] Manage tool, Git, SSH, cron and test process trees with Unix process groups and Windows Job Objects.
 - [x] Restrict child environments, withhold partial captures and limit text expansion and serialized diagnostics.
 - [x] Publish complete files without overwriting concurrent writers. Exercise failed writes and competing processes.
 - [x] Separate metadata and text waits. Test timeout, late creation, protected files and denied grants.
@@ -78,7 +79,7 @@ Nested arrays, bounds checks and nullable lookup are implemented. Extend type ch
 - [x] Workspace discovery, instructions, ranged text, JSON key lookup, regex, read-only Git operations, fixed program execution and grouped JSON output.
 - [x] Enforce method restrictions and source review pins. Block protected credential paths and detected sensitive data before projection or output.
 - [x] Run changed.jlt with a restricted project runner. Skip empty targets and handle spaces, Unicode and leading dashes. Stop timed-out tool process groups on Unix.
-- [ ] Add cancellation, Windows process trees, project formatting and retained output. Keep external programs explicit.
+- [ ] Add cancellation, project formatting and retained output. Keep external programs explicit.
 
 ## 0.6 · Editing and recovery
 

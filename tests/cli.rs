@@ -2569,3 +2569,62 @@ fn build_summary_preserves_exit_status_when_diagnostics_are_absent_or_incomplete
         invoke(&args, "", false);
     }
 }
+
+// The CLI integration test executable doubles as a portable fixture, so
+// process-tree cleanup is exercised even with no shell available.
+#[test]
+fn supervised_child_fixture() {
+    if !std::path::Path::new("jialat-supervisor-fixture").is_file() {
+        return;
+    }
+    match std::env::var("JIALAT_FIXTURE_STAGE").as_deref() {
+        Ok("leader") => {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "supervised_child_fixture", "--nocapture"])
+                .env("JIALAT_FIXTURE_STAGE", "worker")
+                .spawn()
+                .unwrap();
+            child.wait().unwrap();
+        }
+        Ok("worker") => {
+            fs::write("started", "yes").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1800));
+            fs::write("late-write", "unexpected").unwrap();
+        }
+        _ => (),
+    }
+}
+
+#[test]
+fn supervised_process_tree_stops_at_timeout() {
+    let ws = Workspace::new();
+    ws.write("jialat-supervisor-fixture", "");
+    let result = Command::new(env!("CARGO_BIN_EXE_jialat"))
+        .env("PATH", "")
+        .env("JIALAT_FIXTURE_STAGE", "leader")
+        .args(["eval", "tool.run()", "--tool"])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--tool-args",
+            r#"["--exact","supervised_child_fixture","--nocapture"]"#,
+            "--tool-env",
+            "JIALAT_FIXTURE_STAGE",
+            "--tool-cwd",
+            ws.path(),
+            "--timeout-ms",
+            "1200",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let data: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(data["timedOut"], true);
+    assert_eq!(data["stdout"], "");
+    assert!(ws.0.join("started").exists());
+    std::thread::sleep(std::time::Duration::from_millis(850));
+    assert!(!ws.0.join("late-write").exists());
+}

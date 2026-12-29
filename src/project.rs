@@ -82,7 +82,7 @@ impl Project {
             }
         }
 
-        let result = process::capture(&mut cmd, self.timeout.min(timeout as u64), 128 * 1024)?;
+        let result = process::capture(cmd, self.timeout.min(timeout as u64), 128 * 1024)?;
         // Logs stay inside the runner. Only recognized counts and status
         // cross the adapter boundary. Never infer success from exit code alone.
         let counts = if result.complete {

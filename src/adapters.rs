@@ -23,12 +23,9 @@ pub fn executable(path: &str) -> Result<()> {
 }
 
 fn adapter(path: &str, args: &[&str], input: Option<Vec<u8>>, limit: u64) -> Result<Vec<u8>> {
-    let response = crate::process::capture_input(
-        crate::process::command(path).args(args),
-        input,
-        15000,
-        usize::try_from(limit)?,
-    )?;
+    let mut cmd = crate::process::command(path);
+    cmd.args(args);
+    let response = crate::process::capture_input(cmd, input, 15000, usize::try_from(limit)?)?;
     ensure!(
         !response.timeout,
         "adapter timed out, check state before retrying"

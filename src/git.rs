@@ -24,7 +24,7 @@ impl Git {
                 "color.ui=false",
             ])
             .args(args);
-        let output = process::capture(&mut cmd, 15000, 4 * 1024 * 1024)?;
+        let output = process::capture(cmd, 15000, 4 * 1024 * 1024)?;
         ensure!(!output.timeout, "Git timed out");
         ensure!(output.complete, "Git output exceeds 4 MiB");
         ensure!(
