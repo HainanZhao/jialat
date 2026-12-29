@@ -49,6 +49,8 @@ Git edits require explicit --allow. Use git.plan before --approve-edit ID
 for git.propose. Use --withdraw-edit RECEIPT for git.withdraw.
 --tool PATH [--tool-args JSON_ARRAY] [--tool-env NAMES] [--tool-cwd DIR] [--timeout-ms N] grants a fixed program.
 --test-program PATH --project-root DIR [--test-args JSON_ARRAY] [--test-env NAMES] [--test-files GLOB] grants tests.
+--test-proposal RECEIPT grants project.verify with --allow project.verify,
+  --test-program, --git-client and --git-root. Uses a temporary snapshot.
 --wait-ms N limits workspace waits across the run (default 30000, maximum 600000).
 --deadline-ms N bounds elapsed run time, including source and argument reads.
 --max-memory-mib N stops runs over a peak resident memory threshold (macOS and Linux).
@@ -180,14 +182,14 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             "--approve-edit" | "--withdraw-edit" | "--deadline-ms" | "--max-memory-mib"
             | "--max-calls" | "--max-processes" | "--wait-ms" | "--max-steps" | "--tool-env"
             | "--test-env" | "--test-program" | "--test-args" | "--project-root"
-            | "--test-files" | "--reviewed" | "--git-client" | "--git-root" | "--tool"
-            | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron" | "--args"
-            | "--allow" | "--root" | "--write-root" | "--os-root" | "--temperature-file"
-            | "--cron-program" | "--crontab" | "--ssh-config" | "--ssh-client" | "--ssh-host" => {
-                args.next()
-                    .filter(|v| !v.starts_with("--"))
-                    .with_context(|| format!("missing value for {key}"))?
-            }
+            | "--test-proposal" | "--test-files" | "--reviewed" | "--git-client" | "--git-root"
+            | "--tool" | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron"
+            | "--args" | "--allow" | "--root" | "--write-root" | "--os-root"
+            | "--temperature-file" | "--cron-program" | "--crontab" | "--ssh-config"
+            | "--ssh-client" | "--ssh-host" => args
+                .next()
+                .filter(|v| !v.starts_with("--"))
+                .with_context(|| format!("missing value for {key}"))?,
             _ => bail!("unknown option {key}"),
         };
         ensure!(
@@ -303,6 +305,31 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
         answer_only: cmd == "ask",
         ..Default::default()
     };
+    let verify = required.contains("project.verify");
+    if verify {
+        require("--allow")?;
+        ensure!(
+            !required.contains("project.test")
+                && get("--project-root").is_none()
+                && get("--test-files").is_none(),
+            "proposal verification requires a separate fixed suite"
+        );
+        grants.proposal = Some(require("--test-proposal")?.to_owned());
+    } else {
+        ensure!(
+            get("--test-proposal").is_none(),
+            "--test-proposal requires project.verify"
+        );
+    }
+    if verify || required.iter().any(|key| key.starts_with("git.")) {
+        grants.git.client = require("--git-client")?.into();
+        grants.git.root = require("--git-root")?.into();
+        adapters::executable(&grants.git.client)?;
+        ensure!(
+            std::path::Path::new(&grants.git.root).join(".git").exists(),
+            "expected Git root"
+        );
+    }
     for (name, uses) in &contract.uses {
         match entry.needs[name].as_str() {
             "ReadDir" => {
@@ -326,20 +353,17 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 if uses.contains("withdraw") {
                     grants.git.withdrawal = Some(require("--withdraw-edit")?.into());
                 }
-                grants.git.client = require("--git-client")?.into();
-                grants.git.root = require("--git-root")?.into();
-                adapters::executable(&grants.git.client)?;
-                ensure!(
-                    std::path::Path::new(&grants.git.root).join(".git").exists(),
-                    "expected Git root"
-                );
             }
             "Project" => {
                 grants.project = Some(project::Project::new(
                     require("--test-program")?,
                     process::environment(get("--test-env"))?,
                     get("--test-args").unwrap_or("[]"),
-                    require("--project-root")?,
+                    if verify {
+                        &grants.git.root
+                    } else {
+                        require("--project-root")?
+                    },
                     get("--test-files"),
                     get("--timeout-ms").unwrap_or("120000").parse()?,
                 )?);

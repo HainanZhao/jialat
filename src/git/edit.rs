@@ -12,7 +12,7 @@ fn hex(s: &str) -> bool {
         .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
-fn oid(raw: &str) -> Result<&str> {
+pub(super) fn oid(raw: &str) -> Result<&str> {
     ensure!(
         matches!(raw.len(), 40 | 64) && hex(raw) && raw.bytes().any(|b| b != b'0'),
         "invalid Git object id"
@@ -71,6 +71,13 @@ fn position(source: &str, old: &str, replacement: &str) -> Result<usize> {
     let next = at + old.chars().next().unwrap().len_utf8();
     ensure!(!source[next..].contains(old), "edit text is ambiguous");
     Ok(at)
+}
+
+pub(super) fn receipt(value: &str) -> Result<(&str, &str)> {
+    let (id, commit) = value.split_once(':').context("expected proposal receipt")?;
+    ensure!(id.len() == 64 && hex(id), "invalid proposal id");
+    privacy::text(id)?;
+    Ok((id, oid(commit)?))
 }
 
 impl Git {
@@ -154,15 +161,12 @@ impl Git {
     }
 
     pub fn withdraw(&self) -> Result<Value> {
-        let (id, commit) = self
-            .withdrawal
-            .as_deref()
-            .and_then(|r| r.split_once(':'))
-            .context("expected proposal receipt")?;
-        ensure!(id.len() == 64 && hex(id), "invalid proposal id");
-        privacy::text(id)?;
+        let (id, commit) = receipt(
+            self.withdrawal
+                .as_deref()
+                .context("missing withdrawal receipt")?,
+        )?;
         let reference = format!("refs/jialat/edits/{id}");
-        let commit = oid(commit)?;
         // A conditional deletion is limited to this one namespaced ref.
         self.invoke(
             &["update-ref", "--no-deref", "-d", &reference, commit],

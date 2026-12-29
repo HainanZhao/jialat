@@ -21,6 +21,7 @@ pub struct Grants {
     pub git: crate::git::Git,
     pub tool: crate::process::Tool,
     pub project: Option<crate::project::Project>,
+    pub proposal: Option<String>,
     pub root: Option<Dir>,
     pub output: Option<Dir>,
     pub disk: String,
@@ -531,6 +532,11 @@ impl<'a> Host<'a> {
             ("Git", "diff") => g.git.diff(args[0].text(), args[1].truth())?,
             ("Git", "log") => g.git.log(args[0].int())?,
             ("Tool", "run") => g.tool.run()?,
+            ("Project", "verify") => g.project.as_ref().context("missing project")?.verify(
+                &g.git,
+                g.proposal.as_deref().context("missing proposal")?,
+                args[0].int(),
+            )?,
             ("Project", "test") => g
                 .project
                 .as_ref()

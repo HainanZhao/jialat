@@ -21,7 +21,7 @@ FILES = (
     "examples/latency.jlt", "examples/latency.json", "examples/log.jlt",
     "examples/oversized.jlt", "examples/plan.jlt", "examples/propose.jlt",
     "examples/ready.jlt", "examples/remote.jlt",
-    "examples/report.jlt", "examples/review.jlt", "examples/workspace.jlt",
+    "examples/report.jlt", "examples/review.jlt", "examples/verify.jlt", "examples/workspace.jlt",
 )
 
 

@@ -1,0 +1,3 @@
+permissions { project.verify }
+
+return project.verify()

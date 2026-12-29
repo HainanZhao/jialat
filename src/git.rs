@@ -1,4 +1,5 @@
 mod edit;
+mod snapshot;
 use crate::{process, toolkit};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -16,6 +17,16 @@ impl Git {
         self.invoke(args, None, false)
     }
     fn invoke(&self, args: &[&str], input: Option<Vec<u8>>, edit: bool) -> Result<String> {
+        String::from_utf8(self.bytes(args, input, edit, 4 * 1024 * 1024)?)
+            .context("expected UTF-8 Git output")
+    }
+    fn bytes(
+        &self,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+        edit: bool,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
         let mut cmd = process::command(&self.client);
         cmd.current_dir(&self.root)
             .env("GIT_TERMINAL_PROMPT", "0")
@@ -46,15 +57,15 @@ impl Git {
                 ]);
         }
         cmd.args(args);
-        let output = process::capture_input(cmd, input, 15000, 4 * 1024 * 1024)?;
+        let output = process::capture_input(cmd, input, 15000, limit)?;
         ensure!(!output.timeout, "Git timed out");
-        ensure!(output.complete, "Git output exceeds 4 MiB");
+        ensure!(output.complete, "Git output exceeds {limit} bytes");
         ensure!(
             output.code == 0,
             "Git failed with exit code {}",
             output.code
         );
-        Ok(String::from_utf8(output.stdout)?)
+        Ok(output.stdout)
     }
     pub fn validate(&self) -> Result<()> {
         ensure!(

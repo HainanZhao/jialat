@@ -85,7 +85,8 @@ Nested arrays, bounds checks and nullable lookup are implemented. Extend type ch
 ## 0.6 · Editing and recovery
 
 - [x] Plan an exact replacement against HEAD, publish it as an isolated Git proposal and withdraw it conditionally. Test concurrent proposals, stale receipts and dirty worktrees.
-- [ ] Implement versioned documents, patch planning, checked apply, receipts, undo, snapshots and optional language services. Require conditional update support for guarded writes. Test a stale edit, overlap, denied paths and a failed test after writing. Run verify.jlt against an isolated checkout. New-file creation in 0.2 does not imply support for overwrites or transactions.
+- [x] Run a fixed test suite against the proposed commit in a private temporary directory. Check receipts before and after tests, cover withdrawal during execution and exercise timeout cleanup.
+- [ ] Implement versioned documents, patch planning, checked apply, receipts, undo, snapshots and optional language services. Require conditional update support for guarded writes. Test a stale edit, overlap, denied paths and a failed test after writing. Run the full edit and recovery flow in proposals/verify.jlt against a disposable checkout. New-file creation in 0.2 does not imply support for overwrites or transactions.
 
 ## 0.7 · Extension host and MCP
 

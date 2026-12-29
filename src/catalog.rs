@@ -165,6 +165,12 @@ pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
     add("Tool", "run", vec![], rec("Run"));
     add(
         "Project",
+        "verify",
+        vec![("timeoutMs", Int, Some(Expr::Int(120000)))],
+        rec("Verification"),
+    );
+    add(
+        "Project",
         "test",
         vec![
             (

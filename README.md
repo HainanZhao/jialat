@@ -49,6 +49,12 @@ JIALAT saves the proposal as a separate local commit without touching your
 branch, staging area or files. If HEAD moves before publication, the edit
 fails. A receipt lets you withdraw that specific draft.
 
+A passing test in your checkout could miss a bug in the proposal.
+[Verify the draft](runtime.md#test-a-proposed-commit) with its receipt and an
+approved test command. JIALAT runs the suite in a temporary copy of the
+committed files and reports which commit it tested. If someone withdraws the
+proposal during the run, the verifier withholds the result.
+
 ### Can a search leak a password?
 
 You ask an agent to find a failed login. One matching line in a log also contains a customer’s email address and a bearer token. Returning that line would copy both into the model’s context.

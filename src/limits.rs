@@ -47,6 +47,7 @@ fn peak_bytes() -> Option<u64> {
 }
 
 struct Run {
+    scratch: Option<std::path::PathBuf>,
     memory: Option<u64>,
     deadline: Option<Instant>,
     operation: &'static str,
@@ -55,6 +56,7 @@ struct Run {
 }
 
 static RUN: Mutex<Run> = Mutex::new(Run {
+    scratch: None,
     deadline: None,
     memory: None,
     operation: "limit",
@@ -82,6 +84,10 @@ impl Run {
         if let Some(group) = self.active {
             use rustix::process::{kill_process_group, Signal};
             let _ = kill_process_group(group, Signal::KILL);
+        }
+        // A watchdog exit skips Drop, including the snapshot guard.
+        if let Some(path) = &self.scratch {
+            let _ = std::fs::remove_dir_all(path);
         }
         let error = if self.operation == "limit" {
             reason
@@ -204,4 +210,45 @@ pub fn kill(child: &mut std::process::Child) -> std::io::Result<()> {
     drop(run);
     child.wait()?;
     Ok(())
+}
+
+// The CLI runs one synchronous suite at a time. Register the private
+// directory before releasing the watchdog lock, even during export.
+pub struct Scratch(std::path::PathBuf);
+impl Scratch {
+    pub fn new() -> Result<Self> {
+        let path =
+            std::env::temp_dir().join(format!("jialat-verify-{:032x}", crate::toolkit::nonce()?));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        let mut run = RUN.lock().unwrap();
+        run.check();
+        ensure!(run.scratch.is_none(), "another snapshot is active");
+        builder.create(&path)?;
+        run.scratch = Some(path.clone());
+        Ok(Self(path))
+    }
+    pub fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn remove(&self) -> std::io::Result<()> {
+        let mut run = RUN.lock().unwrap();
+        if run.scratch.as_ref() == Some(&self.0) {
+            std::fs::remove_dir_all(&self.0)?;
+            run.scratch = None;
+        }
+        Ok(())
+    }
+    pub fn close(self) -> Result<()> {
+        Ok(self.remove()?)
+    }
+}
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = self.remove();
+    }
 }

@@ -42,9 +42,7 @@ impl Project {
 
     pub fn test(&self, targets: &Value, timeout: i64) -> Result<Value> {
         ensure!(timeout > 0, "expected positive timeout");
-        let mut cmd = process::command(&self.program);
-        cmd.envs(self.environment.iter().map(|(k, v)| (k, v)));
-        cmd.current_dir(&self.cwd).args(&self.args);
+        let mut cmd = self.command(&self.cwd);
         if targets.is_null() {
             ensure!(
                 self.targets.is_none(),
@@ -82,6 +80,34 @@ impl Project {
             }
         }
 
+        self.run(cmd, timeout)
+    }
+
+    fn command(&self, cwd: &std::path::Path) -> std::process::Command {
+        let mut cmd = process::command(&self.program);
+        cmd.envs(self.environment.iter().map(|(k, v)| (k, v)));
+        cmd.current_dir(cwd).args(&self.args);
+        cmd
+    }
+
+    pub fn verify(&self, git: &crate::git::Git, receipt: &str, timeout: i64) -> Result<Value> {
+        ensure!(timeout > 0, "expected positive timeout");
+        ensure!(
+            self.targets.is_none(),
+            "verification requires a fixed test command"
+        );
+        let commit = git.proposal_commit(receipt)?;
+        let snapshot = crate::limits::Scratch::new()?;
+        git.export(&commit, snapshot.path())?;
+        git.proposal_commit(receipt)?;
+        let result = self.run(self.command(snapshot.path()), timeout);
+        snapshot.close()?;
+        let tests = result?;
+        git.proposal_commit(receipt)?;
+        Ok(json!({"commit":commit,"tests":tests}))
+    }
+
+    fn run(&self, cmd: std::process::Command, timeout: i64) -> Result<Value> {
         let result = process::capture(cmd, self.timeout.min(timeout as u64), 128 * 1024)?;
         // Logs stay inside the runner. Only recognized counts and status
         // cross the adapter boundary. Never infer success from exit code alone.

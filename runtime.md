@@ -57,7 +57,7 @@ return out.writeJson("large.json", large)
 Use the canonical names from [the toolkit](#agent-toolkit), even when a task renames a handle. For instance, `logs: ReadDir` uses `repo.read`. The shorthand `repo.json<T>` requires `repo.read`. In-memory text, JSON and arithmetic need no permissions. Use `permissions {}` and `--allow none` for computation alone.
 
 - Without a header the checker infers requirements. With a header, undeclared calls always fail. `--require-permissions` also rejects missing headers and unused declarations.
-- `--allow` limits all resource methods, including tools, Git, writes, scheduling and SSH. The older spelling `--allow files` means `--allow repo.files`. The list rejects wildcards, duplicate and unknown operations. Without this flag the resource grants determine the available methods, except that the Git edit methods always require an explicit allowlist.
+- `--allow` limits all resource methods, including tools, Git, writes, scheduling and SSH. The older spelling `--allow files` means `--allow repo.files`. The list rejects wildcards, duplicate and unknown operations. Without this flag the resource grants determine the available methods, except that Git edits and `project.verify` always require an explicit allowlist.
 - A method name never supplies a resource. For example, `--allow out.create` still requires both `--write-root` and `--allow-create`. Search can reveal matching content, paths may be sensitive and external tools can act with the host’s privileges. Use a separate OS boundary for untrusted workloads.
 
 ## Privacy
@@ -129,6 +129,7 @@ Use `jialat tools` for all runtime signatures. Filter with `jialat tools git`, `
 | `repo` | ReadDir | exists, waitFile, waitText, log, failures, stat, list, files, projects, instructions, read, lines, tail, search, json | `--root DIR`, optionally `--allow` |
 | `out` | WriteDir | writeJson, create, copy | `--write-root DIR`, plus `--allow-create` for create and copy |
 | `git` | Git | branch, status, changed, diff, log, [plan, propose, withdraw](#propose-a-git-edit) | `--git-client ABSOLUTE_PATH --git-root DIR` |
+| `project` | Project | [verify](#test-a-proposed-commit) | `--allow project.verify --test-proposal RECEIPT --git-client ABSOLUTE_PATH --git-root DIR --test-program ABSOLUTE_PATH` |
 | `project` | Project | test | `--test-program ABSOLUTE_PATH --project-root DIR`, optionally `--test-files GLOB` |
 | `tool` | Tool | run | `--tool ABSOLUTE_PATH` |
 | `os` | OS | info, disk, memory, uptime, cpuTemperature | `--os` |
@@ -312,7 +313,7 @@ Another proposal at that name blocks publication. The new commit uses a
 synthetic author. Git hooks, replacement objects and signing are disabled for
 these draft operations. Use only where repository policy permits local draft
 objects. The proposal changes neither the index nor the checked-out branch.
-A test run in your existing checkout still sees the existing checkout.
+Use [proposal verification](#test-a-proposed-commit) to test the draft before deciding whether to keep it.
 
 Inspect the proposed change locally with `git -C "$repo" show "$commit"`.
 To discard the draft, set `receipt` to the returned receipt and run
@@ -335,6 +336,45 @@ are refused. The path can have up to 24 components and 512 bytes. The old and
 new strings together can occupy 2,048 bytes within the 4,096-byte preview.
 Each file version and the combined tree listings are limited to 4 MiB.
 Git objects from failed attempts may remain until Git garbage collection.
+
+### Test a proposed commit
+
+After reviewing the proposal and the test program, set `receipt` to the value
+from `git.propose`. This example assumes the proposed commit contains Python
+tests under `tests/`. Run [verify.jlt](examples/verify.jlt) with the same Git
+client and repository used to create the proposal.
+
+```sh
+"$J" examples/verify.jlt --require-permissions --allow project.verify \
+  --git-client "$client" --git-root "$repo" --test-proposal "$receipt" \
+  --test-program "$(command -v python3)" --test-args '["-B","-m","unittest","discover","-s","tests"]' \
+  --timeout-ms 30000 --deadline-ms 60000
+```
+
+`project.verify(timeoutMs: 120000)` returns `{ commit, tests }`. Check
+`tests.status` for the outcome. It uses the same evidence rules and compact
+counts as `project.test()`. A failed suite returns a result. A missing or stale
+receipt raises an error. The verifier checks the named Git ref before export,
+again before launching the suite and once more before returning its result.
+The commit ID identifies the tested version even if HEAD subsequently moves.
+
+The suite starts in a fresh temporary directory containing committed file
+bytes and executable flags on Unix. Git metadata, checkout filters, local
+changes and untracked dependencies are absent. Use relative test paths.
+Choose a self-contained suite or provide the required runtime through the
+host. The command has the same OS access as other test programs, so only run
+trusted tests and trusted proposed code. A temporary directory does not
+sandbox an executable or confine absolute paths.
+
+Verification requires a separate invocation from `project.test()`. It
+rejects `--project-root` and `--test-files` to avoid testing the wrong tree.
+The host pins the receipt and test command. Only ordinary files are supported.
+A protected path, detected sensitive content, symlink or submodule stops the
+whole export before tests launch. The limits are 4,096 files, 4 MiB per file,
+32 MiB total and 4 MiB of tree listings. Directories can be up to 64 path
+components deep including the filename. The verifier removes the temporary
+copy after testing and attempts cleanup on errors and watchdog cancellation.
+An external kill or OS failure can leave temporary files behind.
 
 ### Test changed files
 
@@ -447,7 +487,7 @@ python3 -B tools/check_local.py --node "$(node -p process.execPath)" --ssh
 The [local check](tools/check_local.py) uses `jialat` from PATH. Pass
 `target/release/jialat` as the first argument to check a new build or `./jialat` to check the extracted package. It
 creates a temporary Git repository and exercises the runnable examples with
-a cleared PATH, including a real passing and failing test, Git proposal and withdrawal, log continuation,
+a cleared PATH, including a real passing and failing test, Git proposal verification and withdrawal, log continuation,
 scoped output and a cron preview. Omit `--ssh` to skip the loopback service.
 No existing checkout or schedule is modified. The editing and module
 examples remain proposals.

@@ -81,7 +81,16 @@ def check(binary, node, root):
                        GIT_CONFIG_NOSYSTEM="1"), check=True, capture_output=True, timeout=10)
 
     git_run("init", "-q")
-    git_run("add", "--", "src/main.rs")
+    for suite, expected in (("suite.cjs", "add coverage"), ("baseline.cjs", "add tests")):
+        (repo / suite).write_text(
+            "const fs = require('node:fs');\n"
+            "const test = require('node:test');\n"
+            "const assert = require('node:assert/strict');\n"
+            "test('tracked source', () => {\n"
+            "  const code = fs.readFileSync('src/main.rs', 'utf8');\n"
+            f"  assert.equal(code.includes('{expected}'), true);\n"
+            "});\n")
+    git_run("add", "--", "src/main.rs", "suite.cjs", "baseline.cjs")
     vcs = ["--git-client", git, "--git-root", repo]
     require("src/main.rs" in script("review", *vcs)["staged"], "Git staged paths")
     git_run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
@@ -95,6 +104,18 @@ def check(binary, node, root):
             b"// TODO add coverage\n", "proposal content")
     require(git_run("rev-parse", "HEAD").stdout.decode().strip() == draft["base"] and
             (repo / edit["path"]).read_text() == "// TODO add tests\n", "checkout unchanged")
+    for suite, local_status, draft_status in (("suite.cjs", "failed", "passed"),
+                                               ("baseline.cjs", "passed", "failed")):
+        command = ["--test-program", node, "--test-args",
+                   json.dumps(["--test", "--test-reporter=tap", suite])]
+        current = subprocess.run([binary, "eval", "project.test()", "--project-root", repo,
+                                  "--allow", "project.test", *command], cwd=root, env=dict(PATH=""),
+                                 capture_output=True, timeout=20, check=True)
+        checked_draft = script("verify", *vcs, *command, "--allow", "project.verify",
+                               "--test-proposal", receipt["receipt"])
+        require(json.loads(current.stdout)["status"] == local_status and
+                checked_draft["commit"] == receipt["commit"] and
+                checked_draft["tests"]["status"] == draft_status, "proposal suite")
     withdrawal = subprocess.run([binary, "eval", "git.withdraw()", *vcs, "--allow", "git.withdraw",
                                  "--withdraw-edit", receipt["receipt"]], cwd=root, env=dict(PATH=""),
                                 capture_output=True, timeout=20, check=True)

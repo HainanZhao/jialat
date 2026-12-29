@@ -3013,3 +3013,7 @@ fn proposal_checks_approval_and_withdrawal_without_touching_the_checkout() {
     evaluate(edit, &flags, false);
     assert!(git(&["for-each-ref", "refs/jialat"]).is_empty());
 }
+
+#[cfg(unix)]
+#[path = "cli/verify.rs"]
+mod verify;
