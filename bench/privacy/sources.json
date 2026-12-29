@@ -1,0 +1,112 @@
+[
+  {
+    "archive": "effect.tgz",
+    "url": "https://registry.npmjs.org/effect/-/effect-3.14.21.tgz",
+    "sha256": "255653520da83508254d32d17282e3712e36146f80ccaecbafa55bd6569b38cb",
+    "paths": [
+      "package/src/"
+    ],
+    "ext": "ts"
+  },
+  {
+    "archive": "go-src.tgz",
+    "url": "https://go.dev/dl/go1.24.4.src.tar.gz",
+    "sha256": "5a86a83a31f9fa81490b8c5420ac384fd3d95a3e71fba665c7b3f95d1dfef2b4",
+    "paths": [
+      "go/src/go/",
+      "go/src/encoding/",
+      "go/src/math/"
+    ],
+    "ext": "go"
+  },
+  {
+    "archive": "python.tgz",
+    "url": "https://www.python.org/ftp/python/3.13.5/Python-3.13.5.tgz",
+    "sha256": "e6190f52699b534ee203d9f417bdbca05a92f23e35c19c691a50ed2942835385",
+    "paths": [
+      "Python-3.13.5/Lib/asyncio/",
+      "Python-3.13.5/Lib/collections/",
+      "Python-3.13.5/Lib/concurrent/",
+      "Python-3.13.5/Lib/encodings/",
+      "Python-3.13.5/Lib/importlib/",
+      "Python-3.13.5/Lib/unittest/",
+      "Python-3.13.5/Lib/_pyrepl/",
+      "Python-3.13.5/Lib/ast.py",
+      "Python-3.13.5/Lib/tokenize.py",
+      "Python-3.13.5/Lib/token.py"
+    ],
+    "ext": "py"
+  },
+  {
+    "archive": "anyhow-1.0.105.crate",
+    "url": "https://static.crates.io/crates/anyhow/anyhow-1.0.105.crate",
+    "sha256": "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902",
+    "paths": [
+      "anyhow-1.0.105/"
+    ],
+    "ext": "rs"
+  },
+  {
+    "archive": "bstr-1.14.0.crate",
+    "url": "https://static.crates.io/crates/bstr/bstr-1.14.0.crate",
+    "sha256": "a680398c10c7bc0488067c4612226ea905a85f607134b69f3068d505d58c4214",
+    "paths": [
+      "bstr-1.14.0/"
+    ],
+    "ext": "rs"
+  },
+  {
+    "archive": "cap-std-4.0.3.crate",
+    "url": "https://static.crates.io/crates/cap-std/cap-std-4.0.3.crate",
+    "sha256": "c1ec78e242cfa2cfe276807ac2ecc00315a6c97786977414bcd1c3963b6c91b8",
+    "paths": [
+      "cap-std-4.0.3/"
+    ],
+    "ext": "rs"
+  },
+  {
+    "archive": "globset-0.4.22.crate",
+    "url": "https://static.crates.io/crates/globset/globset-0.4.22.crate",
+    "sha256": "71217a07f20b48b4938c14203b77b610f8a7fa6762c3f75394a10c5f31e5aee0",
+    "paths": [
+      "globset-0.4.22/"
+    ],
+    "ext": "rs"
+  },
+  {
+    "archive": "ignore-0.4.35.crate",
+    "url": "https://static.crates.io/crates/ignore/ignore-0.4.35.crate",
+    "sha256": "df0a7d5f105e76bda602bed0a44af048542d3c9af12ec35aaf16f106c6f34270",
+    "paths": [
+      "ignore-0.4.35/"
+    ],
+    "ext": "rs"
+  },
+  {
+    "archive": "regex-automata-0.4.19.crate",
+    "url": "https://static.crates.io/crates/regex-automata/regex-automata-0.4.19.crate",
+    "sha256": "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158",
+    "paths": [
+      "regex-automata-0.4.19/"
+    ],
+    "ext": "rs"
+  },
+  {
+    "archive": "serde_json-1.0.157.crate",
+    "url": "https://static.crates.io/crates/serde_json/serde_json-1.0.157.crate",
+    "sha256": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
+    "paths": [
+      "serde_json-1.0.157/"
+    ],
+    "ext": "rs"
+  },
+  {
+    "archive": "walkdir-2.5.1.crate",
+    "url": "https://static.crates.io/crates/walkdir/walkdir-2.5.1.crate",
+    "sha256": "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403",
+    "paths": [
+      "walkdir-2.5.1/"
+    ],
+    "ext": "rs"
+  }
+]

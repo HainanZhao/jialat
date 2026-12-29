@@ -1,0 +1,1 @@
+"  File \"lexer.py\", line 2\n    token = lexer.next() +\n                          ^\nSyntaxError: invalid syntax\n"

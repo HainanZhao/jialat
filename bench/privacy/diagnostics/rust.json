@@ -1,0 +1,1 @@
+"error[E0425]: cannot find value `lexer` in this scope\n --> lexer.rs:2:17\n  |\n2 |     let token = lexer.next();\n  |                 ^^^^^ not found in this scope\n\nerror: aborting due to 1 previous error\n\nFor more information about this error, try `rustc --explain E0425`.\n"

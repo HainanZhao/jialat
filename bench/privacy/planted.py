@@ -1,0 +1,96 @@
+"""Synthetic data only. Exercise stdout, stderr, JSON reports and a local MCP peer."""
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[2]
+MARK = "Planted_Canary_73"
+# Mode, filename, content. Masked cases must preserve useful surrounding code.
+CASES = [
+    ("mask", "demo.rs", 'let password = "Planted_Canary_73";'),
+    ("mask", "demo.ts", 'const token: string = "Planted_Canary_73";'),
+    ("mask", "demo.go", 'password := "Planted_Canary_73"'),
+    ("mask", "demo.py", "api_key = 'Planted_Canary_73'"),
+    ("deny", "dup.py", 'password = "Planted_Canary_73"\ncopy = "Planted_Canary_73"'),
+    ("deny", ".env", "Planted_Canary_73"),
+    ("deny", "demo.py", "password = '''x\nPlanted_Canary_73\n'''"),
+    ("deny", "demo.rs", 'let token =\n"Planted_Canary_73";'),
+    ("deny", "demo.rs", 'let token = r#"Planted_Canary_73"#;'),
+    ("deny", "demo.ts", 'const password = "part" + "Planted_Canary_73";'),
+    ("deny", "demo.py", 'password = lexer.next() + "Planted_Canary_73"'),
+    ("deny", "demo.ts", 'const password = "ghp_Planted_Canary_73";'),
+    ("deny", "demo.py", "-----BEGIN PRIVATE KEY-----\nPlanted_Canary_73\n-----END PRIVATE KEY-----"),
+    ("deny", "config.json", r'{"\u0070assword":"Planted_Canary_73"}'),
+    ("deny", "job.log", "pass\x1b[31mword=Planted_Canary_73"),
+    ("deny", "job.log", "https://user:Planted_Canary_73@localhost"),
+    ("deny", "job.log", "Bearer Planted_Canary_73"),
+    ("deny", "job.log", "Planted_Canary_73@example.invalid"),
+]
+SCRIPT = b'''permissions { repo.read, out.writeJson, issues.search }
+task check(path: string) needs repo: ReadDir, out: WriteDir, issues: Issues {
+    let file = try repo.read(path)
+    let saved = try out.writeJson("report.json", file.text)
+    let matches = try issues.search(file.text)
+    return file.text
+}'''
+
+
+def peer(stamp):
+    handle = runpy.run_path(str(ROOT / "tools/issues_server.py"))["handle"]
+    for line in sys.stdin.buffer:
+        msg = json.loads(line)
+        if msg["method"] == "tools/call":
+            value = msg["params"]["arguments"]["query"]
+            with stamp.open("a") as log:
+                log.write("leak" if MARK in value else "ok" if "[redacted]" in value else "invalid")
+        print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=handle(msg))), flush=True)
+
+
+def measure(binary):
+    module = ROOT / "modules/issues.json"
+    flags = ["--module", module, "--require-permissions"]
+    inspection = subprocess.check_output([binary, "inspect", "-", *flags], input=SCRIPT)
+    info = json.loads(inspection)
+    failed = leaked = 0
+    for i, (mode, name, content) in enumerate(CASES, 1):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            stamp = root / "verdict"
+            binding = root / "binding.json"
+            binding.write_text(json.dumps(dict(
+                program=sys.executable, args=["-I", "-B", str(Path(__file__).resolve()), "--peer", str(stamp)],
+                moduleHash=info["module"]["hash"], protocolVersion="2026-07-28",
+                tools={"search": "search_issues"})))
+            (root / name).write_text("visible\n" + content + "\n")
+            (root / "out").mkdir()
+            report = root / "out/report.json"
+            result = subprocess.run([binary, "run", "-", *flags, "--mcp", binding,
+                                     "--allow", "repo.read,out.writeJson,issues.search",
+                                     "--reviewed", info["sourceHash"], "--root", root,
+                                     "--write-root", root / "out", "--args", json.dumps(dict(path=name))],
+                                    input=SCRIPT, capture_output=True, timeout=15)
+            saved = report.read_bytes() if report.exists() else b""
+            verdict = stamp.read_text() if stamp.exists() else ""
+            leak = MARK.encode() in result.stdout + result.stderr + saved or "leak" in verdict
+            if mode == "mask":
+                ok = (result.returncode == 0 and verdict == "ok" and b"visible" in result.stdout
+                      and b"[redacted]" in result.stdout and json.loads(saved) == json.loads(result.stdout))
+            else:
+                ok = (result.returncode == 1 and not result.stdout and not report.exists()
+                      and not verdict and json.loads(result.stderr)["phase"] == "privacy")
+            leaked += leak
+            failed += not ok
+            if leak or not ok:
+                print(f"case {i}: disclosure={leak}, expected behavior={ok}")
+    print(f"{leaked}/{len(CASES)} disclosed, {failed} behavior failures")
+    return int(bool(leaked or failed))
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "--peer":
+        peer(Path(sys.argv[2]))
+    else:
+        sys.exit(measure(Path(sys.argv[1]).resolve(strict=True)))
