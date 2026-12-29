@@ -104,7 +104,6 @@ fn count_ignores_and_literal_search() {
     ws.write("src/node_modules/x.ts", "parse(");
     ws.write("src/.git/internal.ts", "parse(");
     ws.write(".gitignore", "node_modules/\n");
-    ws.write("src/bin.ts", b"parse(\nparse(\0");
     let args = r#"{"text":"parse("}"#;
     assert_eq!(
         run(&[
@@ -117,6 +116,7 @@ fn count_ignores_and_literal_search() {
         ]),
         5
     );
+    ws.write("src/bin.ts", b"parse(\nparse(\0");
     let v = run(&[
         "eval",
         r#"repo.search("parse(", inFiles: "src/**/*.ts")"#,
@@ -130,6 +130,50 @@ fn count_ignores_and_literal_search() {
         json!({"path":"src/a.ts","line":1,"column":3,"snippet":"π parse(parse("})
     );
     assert_eq!(v["hits"][3]["line"], 2);
+}
+
+#[test]
+fn incomplete_search_never_returns_an_exact_count() {
+    let ws = Workspace::new();
+    ws.write("readable.txt", "TODO");
+    let args = ["run", "-", "--root", ws.path()];
+    for (binary, sensitive) in [(1, 0), (0, 1), (1, 1)] {
+        ws.write("blob", if binary == 1 { "TODO\0" } else { "" });
+        ws.write(
+            "private.txt",
+            if sensitive == 1 {
+                "TODO\npassword=synthetic"
+            } else {
+                ""
+            },
+        );
+        for source in [
+            r#"return repo.search("TODO").count()"#,
+            r#"let h = repo.search("TODO")
+               return { n: h.count() }"#,
+            r#"let h = repo.search("TODO", regex: true)
+               return h.count() == 0"#,
+        ] {
+            let failure = invoke(&args, source, false);
+            assert!(failure["error"]
+                .as_str()
+                .unwrap()
+                .contains("incomplete search"));
+            assert!(!failure.to_string().contains("synthetic"));
+        }
+        for format in [vec![], vec!["--compact"]] {
+            let preview = invoke(
+                &[args.as_slice(), &format].concat(),
+                r#"let h = repo.search("TODO")
+                   return h"#,
+                true,
+            );
+            assert_eq!(preview["total"], 1);
+            assert_eq!(preview["binarySkipped"], binary);
+            assert_eq!(preview["sensitiveSkipped"].as_u64().unwrap_or(0), sensitive);
+            assert!(!preview.to_string().contains("synthetic"));
+        }
+    }
 }
 
 #[test]
@@ -1640,7 +1684,16 @@ fn private_paths_are_never_read_listed_or_counted() {
     let eval = |expr| run(&["eval", expr, "--root", ws.path()]);
     assert_eq!(eval("repo.files().count()"), 1);
     assert_eq!(eval("repo.list().count()"), 2);
-    assert_eq!(eval(r#"repo.search("marker").count()"#), 1);
+    invoke(
+        &[
+            "eval",
+            r#"repo.search("marker").count()"#,
+            "--root",
+            ws.path(),
+        ],
+        "",
+        false,
+    );
     let hits = eval(r#"repo.search("marker")"#);
     assert_eq!(hits["total"], 1);
     assert_eq!(hits["sensitiveSkipped"], paths.len());
@@ -1814,17 +1867,18 @@ fn literal_counts_keep_line_boundaries_and_retract_late_sensitive_hits() {
     let ws = Workspace::new();
     let data = format!("{}{}{}", "ok\r\n".repeat(16383), "π🙂marker\n", "marker");
     ws.write("data", data.as_bytes());
-    let count = || {
-        run(&[
-            "eval",
-            r#"repo.search("marker").count()"#,
-            "--root",
-            ws.path(),
-        ])
-    };
-    assert_eq!(count(), 2);
+    let args = [
+        "eval",
+        r#"repo.search("marker").count()"#,
+        "--root",
+        ws.path(),
+    ];
+    assert_eq!(run(&args), 2);
     ws.write("data", format!("{}\npassword=synthetic\n", data));
-    assert_eq!(count(), 0);
+    invoke(&args, "", false);
+    let preview = run(&["eval", r#"repo.search("marker")"#, "--root", ws.path()]);
+    assert_eq!(preview["total"], 0);
+    assert_eq!(preview["sensitiveSkipped"], 1);
 }
 
 #[test]

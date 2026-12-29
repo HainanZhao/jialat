@@ -63,6 +63,11 @@ You ask an agent to find a failed login. One matching line in a log also contain
 
 **JIALAT skips the whole file when it detects sensitive content.** It drops earlier matches from that file too. The search preview reports `sensitiveSkipped` without quoting the line or naming the file. Common credential paths such as `.env`, `.ssh/` and private key files are excluded by default. A direct read of a protected file fails.
 
+A search that skips sensitive or binary entries cannot give an exact
+`.count()`. The script fails with empty stdout. To see partial results,
+return `repo.search("TODO")` directly. Its preview includes the visible
+match total and the number of skipped entries.
+
 ```json
 {"error":"sensitive data blocked","phase":"privacy"}
 ```

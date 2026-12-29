@@ -513,12 +513,6 @@ impl<'a> Host<'a> {
                 if g.answer_only && (hits.protected != 0 || hits.binary != 0) {
                     return Err(privacy::Blocked.into());
                 }
-                if hits.protected != 0 && !self.preview {
-                    eprintln!("{}", json!({"sensitiveSkipped":hits.protected}));
-                }
-                if hits.binary != 0 && !self.preview {
-                    eprintln!("{}", json!({"binarySkipped":hits.binary}));
-                }
                 return Ok(Data::Hits(Rc::new(hits)));
             }
             ("WriteDir", "create" | "copy") => {
@@ -794,6 +788,11 @@ impl<'a> Host<'a> {
                     return Ok(Data::Float(sum));
                 }
                 let count = if let Data::Hits(h) = value {
+                    ensure!(
+                        h.protected == 0 && h.binary == 0,
+                        "incomplete search (sensitiveSkipped={}, binarySkipped={}). Return the search result directly for partial matches",
+                        h.protected, h.binary
+                    );
                     i64::try_from(h.total)?
                 } else {
                     i64::try_from(value.len())?
