@@ -122,8 +122,22 @@ impl Store {
         Ok(())
     }
     fn lock(&self) -> Result<std::fs::File> {
-        let lock = self.dir.open_dir(".")?.into_std_file();
-        identity(&lock.metadata()?, true)?;
+        // A capability directory can be O_PATH on Linux, which supports
+        // metadata but not flock. Open a readable handle and verify that
+        // the host path still identifies the granted directory.
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+        }
+        let lock = options.open(&self.path)?;
+        ensure!(
+            identity(&lock.metadata()?, true)?
+                == identity(&self.dir.try_clone()?.into_std_file().metadata()?, true)?,
+            "result store changed"
+        );
         fs2::FileExt::lock_exclusive(&lock)?;
         Ok(lock)
     }
