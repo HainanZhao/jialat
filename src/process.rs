@@ -73,8 +73,7 @@ pub fn capture_input(
     timeout_ms: u64,
     limit: usize,
 ) -> Result<Output> {
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    crate::limits::charge_launch()?;
     cmd.stdin(if input.is_some() {
         Stdio::piped()
     } else {
@@ -99,6 +98,9 @@ pub fn capture_input(
     };
     #[cfg(not(windows))]
     let (mut child, stdin, stdout, stderr) = {
+        #[cfg(unix)]
+        let mut child = crate::limits::spawn(&mut cmd)?;
+        #[cfg(not(unix))]
         let mut child = cmd.spawn()?;
         let pipes = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         (child, pipes.0, pipes.1, pipes.2)
@@ -116,18 +118,22 @@ pub fn capture_input(
         // That keeps its process group ID from being recycled during cleanup.
         if out.is_finished() && err.is_finished() && writer.as_ref().is_none_or(|t| t.is_finished())
         {
-            if let Some(exit) = child.try_wait()? {
+            #[cfg(unix)]
+            let status = crate::limits::poll(&mut child)?;
+            #[cfg(not(unix))]
+            let status = child.try_wait()?;
+            if let Some(exit) = status {
                 break exit.code().unwrap_or(-1);
             }
         }
         if start.elapsed() >= timeout {
             #[cfg(unix)]
+            crate::limits::kill(&mut child)?;
+            #[cfg(not(unix))]
             {
-                use rustix::process::{kill_process_group, Pid, Signal};
-                let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+                child.kill()?;
+                child.wait()?;
             }
-            let _ = child.kill();
-            child.wait()?;
             return Ok(Output {
                 code: -1,
                 timeout: true,

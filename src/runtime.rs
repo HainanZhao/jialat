@@ -16,6 +16,7 @@ use std::{collections::HashMap, path::Path, rc::Rc};
 pub struct Grants {
     pub answer_only: bool,
     pub max_steps: usize,
+    pub calls_left: usize,
     pub wait_ms: u64,
     pub git: crate::git::Git,
     pub tool: crate::process::Tool,
@@ -254,6 +255,9 @@ impl std::fmt::Display for Recoverable {
 }
 impl std::error::Error for Recoverable {}
 fn recoverable(code: &'static str, error: anyhow::Error) -> anyhow::Error {
+    if error.is::<crate::limits::LaunchLimit>() {
+        return error;
+    }
     if error.is::<privacy::Blocked>() || privacy::sensitive(&format!("{error:#}")) {
         return privacy::Blocked.into();
     }
@@ -647,6 +651,13 @@ impl<'a> Host<'a> {
             Try(x) => self.eval(x)?,
             Method(n, m, args) => {
                 let inputs = args.iter().map(|x| self.eval(x)).collect::<Result<_>>()?;
+                if !matches!(n.as_str(), "text" | "json") {
+                    self.grants.calls_left = self
+                        .grants
+                        .calls_left
+                        .checked_sub(1)
+                        .context("toolkit call budget exhausted")?;
+                }
                 self.method(n, m, inputs).map_err(|error| {
                     recoverable(
                         match (n.as_str(), m.as_str()) {

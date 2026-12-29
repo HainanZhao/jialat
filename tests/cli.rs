@@ -2597,6 +2597,15 @@ fn supervised_child_fixture() {
 
 #[test]
 fn supervised_process_tree_stops_at_timeout() {
+    check_tree_limit("--timeout-ms");
+}
+
+#[test]
+fn supervised_process_tree_stops_at_run_deadline() {
+    check_tree_limit("--deadline-ms");
+}
+
+fn check_tree_limit(limit: &str) {
     let ws = Workspace::new();
     ws.write("jialat-supervisor-fixture", "");
     let result = Command::new(env!("CARGO_BIN_EXE_jialat"))
@@ -2611,20 +2620,143 @@ fn supervised_process_tree_stops_at_timeout() {
             "JIALAT_FIXTURE_STAGE",
             "--tool-cwd",
             ws.path(),
-            "--timeout-ms",
+            limit,
             "1200",
         ])
         .output()
         .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    let data: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(data["timedOut"], true);
-    assert_eq!(data["stdout"], "");
+    if limit == "--deadline-ms" {
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&result.stderr).unwrap()["phase"],
+            "limit"
+        );
+    } else {
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let data: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(data["timedOut"], true);
+        assert_eq!(data["stdout"], "");
+    }
     assert!(ws.0.join("started").exists());
     std::thread::sleep(std::time::Duration::from_millis(850));
     assert!(!ws.0.join("late-write").exists());
+}
+
+#[test]
+fn run_limits_cannot_be_caught_or_reset_by_helpers() {
+    let ws = Workspace::new();
+    let src = r#"function exists(dir: ReadDir): bool throws IOError {
+        return try dir.exists("job")
+    }
+    let first = exists(repo)
+    return exists(repo) catch error => true"#;
+    let call = |count, ok| {
+        invoke(
+            &["run", "-", "--root", ws.path(), "--max-calls", count],
+            src,
+            ok,
+        )
+    };
+    assert_eq!(call("2", true), false);
+    assert!(call("1", false)["error"]
+        .as_str()
+        .unwrap()
+        .contains("toolkit call budget"));
+    assert_eq!(
+        run(&[
+            "eval",
+            r#"text.length("abc")"#,
+            "--max-calls",
+            "0",
+            "--max-processes",
+            "0"
+        ]),
+        3
+    );
+    let launch = |count, ok| {
+        invoke(
+            &[
+                "run",
+                "-",
+                "--tool",
+                env!("CARGO_BIN_EXE_jialat"),
+                "--tool-args",
+                r#"["--version"]"#,
+                "--max-processes",
+                count,
+            ],
+            r#"let first = tool.run()
+        return tool.run() catch err => first"#,
+            ok,
+        )
+    };
+    assert_eq!(launch("2", true)["exitCode"], 0);
+    for limit in ["0", "1"] {
+        assert!(launch(limit, false)["error"]
+            .as_str()
+            .unwrap()
+            .contains("external process budget"));
+    }
+}
+
+#[test]
+fn watchdog_covers_blocked_stdin_and_discloses_nothing_in_ask() {
+    use std::time::{Duration, Instant};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_jialat"))
+        .args(["ask", "-", "--allow", "none", "--deadline-ms", "100"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _open_stdin = child.stdin.take().unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(5) {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("watchdog did not stop a blocked read");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let result = child.wait_with_output().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&result.stderr).unwrap(),
+        json!({"phase":"ask","error":"no answer"})
+    );
+}
+
+#[test]
+fn deadline_preempts_retries_and_prevents_later_writes() {
+    let ws = Workspace::new();
+    let result = invoke(
+        &[
+            "run",
+            "-",
+            "--root",
+            ws.path(),
+            "--write-root",
+            ws.path(),
+            "--wait-ms",
+            "2000",
+            "--deadline-ms",
+            "100",
+        ],
+        r#"let ready = repo.waitFile("missing") catch err => false
+        return out.writeJson("late.json",ready)"#,
+        false,
+    );
+    assert_eq!(result["phase"], "limit");
+    assert!(!ws.0.join("late.json").exists());
+    for invalid in ["0", "86400001", "-1"] {
+        invoke(&["eval", "1", "--deadline-ms", invalid], "", false);
+    }
+    assert_eq!(run(&["eval", "1", "--deadline-ms", "5000"]), 1);
 }

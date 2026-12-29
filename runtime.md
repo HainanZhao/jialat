@@ -154,6 +154,29 @@ J=./target/release/jialat
 - `repo.json(path)` returns dynamic JSON. `repo.json<T>(path)` decodes a checked value. Both use the `read` grant. `json.at(value, keys)` looks up literal object keys. Missing keys fail and explicit null survives. Text length counts Unicode scalar values. Text functions have no external effects.
 - `out.create(name, text)` and `out.copy(document, name)` create a single new file in the granted directory. Copy uses the text captured by `repo.read`. Existing files are never replaced.
 
+### Bound a run
+
+```sh
+jialat examples/build.jlt --root ./build --deadline-ms 35000 --max-calls 3 --max-processes 0
+```
+
+- `--deadline-ms` sets a wall-clock limit from option parsing through answer
+  preparation, including source and argument input, compilation, waits and
+  child execution. It accepts 1–86,400,000 ms. Without it there is no overall
+  deadline. An expired run exits 1 with an error and no answer. `ask` and
+  `wait` retain their fixed error responses. Per-operation timeouts still
+  apply. A blocked final stdout write is outside this deadline.
+- `--max-calls` caps attempts to use granted methods across the task and its
+  helpers. It defaults to 10,000. Pure text and JSON operations cost no calls.
+- `--max-processes` caps external launch attempts across all adapters, including
+  Git validation and multi-command operations. The default is 128. Zero denies
+  external launches. Child programs can still create their own processes.
+- Budget failures bypass script error handlers. Earlier writes or external
+  effects can persist. Deadline cancellation can interrupt a write or remote
+  change. Inspect the destination before retrying. The watchdog is a backstop
+  for trusted scripts. It cannot guarantee hard real-time termination during
+  OS process creation, uninterruptible kernel work or blocked error output.
+
 ### Read new log lines
 
 ```sh

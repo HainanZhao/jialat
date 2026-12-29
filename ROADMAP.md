@@ -21,7 +21,7 @@ SSH as experimental until their integration tests pass on disposable hosts.
 
 ### Before tagging a stable CLI
 
-1. **Bound each run.** Add a wall-clock deadline and peak memory and child-process limits. Cover repeated tool calls, large nested values, blocked I/O and cancellation. Verify child cleanup on Windows as well as Unix.
+1. **Bound each run.** Add a peak memory limit and verify cancellation during large nested allocations. Test uninterruptible filesystem calls on isolated hosts.
 2. **Verify correctness and privacy.** Compare native and interpreted outcomes across generated inputs. Exercise malformed source, deep records, file rotation, aliases and sensitive data in every adapter. Require controlled errors and no partial answers.
 3. **Test adapters independently.** Exercise SSH host verification, connection loss, cron conflicts and rollback on disposable hosts. Document supported filesystems, missing sensors and platform-specific limitations.
 4. **Qualify a release.** Require a green Linux, Windows and macOS matrix for the exact commit. Verify the license and bundled dependency notices, sign packages, and check installation, upgrade and rollback on clean hosts. Keep a tested previous binary available.
@@ -30,7 +30,7 @@ SSH as experimental until their integration tests pass on disposable hosts.
 
 - [x] Resume paged logs across calls. Reject stale cursors and protect unfinished lines.
 - [x] Wait for a published exit code, report selected failure evidence and retain the actual outcome on unfamiliar logs. Compare [saved scripts](bench/tasks/jobs) with a shell filter and a log tail.
-- [ ] Bound repeated reads, waits and child launches across the run. Keep cancellation distinct from a failed build.
+- [x] Bound repeated reads, waits and child launches across the run. Keep cancellation distinct from a failed build.
 - [ ] Measure repeated follow-ups on growing logs. Reduce the cost of rescanning a large snapshot while preserving privacy and rotation checks.
 
 ## 0.1 · Native core — delivered
