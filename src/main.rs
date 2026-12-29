@@ -7,6 +7,7 @@ mod jit;
 mod json;
 mod limits;
 mod logs;
+mod loops;
 mod mcp;
 mod module;
 mod permissions;
@@ -559,3 +560,7 @@ fn main() -> ExitCode {
 #[cfg(test)]
 #[path = "../bench/loops/measure.rs"]
 mod loop_bench;
+
+#[cfg(test)]
+#[path = "../bench/loops/parity.rs"]
+mod loop_parity;

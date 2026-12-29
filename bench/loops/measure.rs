@@ -101,6 +101,7 @@ fn prepared() {
         let mut program = syntax::parse(source, false).unwrap();
         check::builtins(&mut program.records).unwrap();
         let (entry, ty, contract) = check::check(&program).unwrap();
+        let mut small_allocations = 0;
         for n in [0, 1000, 1_000_000] {
             let raw = input(kind, n);
             let args = format!(r#"{{"xs":{raw}}}"#);
@@ -143,6 +144,14 @@ fn prepared() {
                 },
                 &expected,
             );
+            if n == 1000 {
+                small_allocations = allocs;
+            } else if n == 1_000_000 {
+                assert!(
+                    allocs <= small_allocations,
+                    "{kind} allocations grew with loop length"
+                );
+            }
             println!(
                 "LOOP {}",
                 json!({"kind":kind,"n":n,"ns":ns,"first_ns":first,

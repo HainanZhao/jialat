@@ -1,0 +1,336 @@
+// Lower pure, checked integer and boolean loop bodies to a small slot machine.
+// Reject the entire plan before taking a step if anything needs the evaluator.
+use crate::{
+    rows::Rows,
+    runtime::Data,
+    syntax::{Expr, Statement, Stmt, Ty},
+};
+use anyhow::{Context, Result};
+use serde_json::Value;
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Int,
+    Bool,
+}
+
+fn scalar(v: &Value) -> Option<(Kind, i64)> {
+    if let Some(n) = v.as_i64() {
+        Some((Kind::Int, n))
+    } else {
+        v.as_bool().map(|b| (Kind::Bool, b as i64))
+    }
+}
+
+enum Input<'a> {
+    List(&'a [Value], Kind),
+    Table(&'a Rows),
+}
+
+impl<'a> Input<'a> {
+    fn prepare(data: &'a Data) -> Option<Self> {
+        match data {
+            Data::Table(t) if t.len() > 0 => Some(Self::Table(t)),
+            Data::Val(v) => {
+                let xs = v.as_array()?;
+                let kind = scalar(xs.first()?)?.0;
+                Some(Self::List(xs, kind))
+            }
+            _ => None,
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::List(xs, _) => xs.len(),
+            Self::Table(t) => t.len(),
+        }
+    }
+    fn value(&self, i: usize, col: usize) -> &Value {
+        match self {
+            Self::List(xs, _) => &xs[i],
+            Self::Table(t) => t.cell(i, col),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Slot {
+    index: usize,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy)]
+enum Op {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+}
+
+enum Step {
+    Copy(usize, usize),
+    Neg(usize, usize, usize),
+    Binary(usize, Op, usize, usize, usize),
+    // Only statement branches introduce another source line in diagnostics.
+    Branch(usize, Vec<Step>, Vec<Step>, Option<usize>),
+}
+
+struct Plan<'a, 'env> {
+    input: Input<'a>,
+    slots: Vec<i64>,
+    columns: Vec<(usize, Slot)>,
+    changed: HashMap<&'a str, Slot>,
+    names: HashMap<&'a str, Slot>,
+    captures: &'env HashMap<String, Data>,
+    item: &'a str,
+}
+
+impl<'a> Plan<'a, '_> {
+    fn slot(&mut self, kind: Kind, value: i64) -> Slot {
+        let index = self.slots.len();
+        self.slots.push(value);
+        Slot { index, kind }
+    }
+
+    fn column(&mut self, col: usize, kind: Kind) -> Slot {
+        if let Some((_, slot)) = self.columns.iter().find(|(c, _)| *c == col) {
+            return *slot;
+        }
+        let slot = self.slot(kind, 0);
+        self.columns.push((col, slot));
+        slot
+    }
+
+    fn resolve(&mut self, name: &'a str) -> Option<Slot> {
+        if let Some(slot) = self.names.get(name) {
+            return Some(*slot);
+        }
+        if name == self.item {
+            let Input::List(_, kind) = self.input else {
+                return None;
+            };
+            return Some(self.column(0, kind));
+        }
+        let Data::Val(value) = self.captures.get(name)? else {
+            return None;
+        };
+        let (kind, n) = scalar(value)?;
+        let slot = self.slot(kind, n);
+        self.names.insert(name, slot);
+        Some(slot)
+    }
+
+    fn expr(&mut self, expr: &'a Expr, code: &mut Vec<Step>, line: usize) -> Option<Slot> {
+        use Expr::*;
+        match expr {
+            Var(name) => self.resolve(name),
+            Int(n) => Some(self.slot(Kind::Int, *n)),
+            Bool(b) => Some(self.slot(Kind::Bool, *b as i64)),
+            Field(row, key) if matches!(row.as_ref(), Var(n) if n == self.item) => {
+                let Input::Table(table) = self.input else {
+                    return None;
+                };
+                let col = table.column(key);
+                let kind = scalar(table.cell(0, col))?.0;
+                Some(self.column(col, kind))
+            }
+            Neg(x) => {
+                let a = self.expr(x, code, line)?;
+                let dst = self.slot(Kind::Int, 0);
+                code.push(Step::Neg(dst.index, a.index, line));
+                Some(dst)
+            }
+            Not(x) => {
+                let a = self.expr(x, code, line)?;
+                let zero = self.slot(Kind::Bool, 0);
+                let dst = self.slot(Kind::Bool, 0);
+                code.push(Step::Binary(dst.index, Op::Eq, a.index, zero.index, line));
+                Some(dst)
+            }
+            Binary(op, l, r) if op == "and" || op == "or" => {
+                let a = self.expr(l, code, line)?;
+                let dst = self.slot(Kind::Bool, 0);
+                code.push(Step::Copy(dst.index, a.index));
+                let mut right = vec![];
+                let b = self.expr(r, &mut right, line)?;
+                right.push(Step::Copy(dst.index, b.index));
+                let (yes, no) = if op == "and" {
+                    (right, vec![])
+                } else {
+                    (vec![], right)
+                };
+                code.push(Step::Branch(a.index, yes, no, None));
+                Some(dst)
+            }
+            Binary(op, l, r) => {
+                let op = match op.as_str() {
+                    "+" => Op::Add,
+                    "-" => Op::Sub,
+                    "*" => Op::Mul,
+                    "/" => Op::Div,
+                    "==" => Op::Eq,
+                    "!=" => Op::Ne,
+                    "<" => Op::Lt,
+                    ">" => Op::Gt,
+                    "<=" => Op::Le,
+                    ">=" => Op::Ge,
+                    _ => return None,
+                };
+                let a = self.expr(l, code, line)?;
+                let b = self.expr(r, code, line)?;
+                let kind = match op {
+                    Op::Add | Op::Sub | Op::Mul | Op::Div => Kind::Int,
+                    _ => Kind::Bool,
+                };
+                let dst = self.slot(kind, 0);
+                code.push(Step::Binary(dst.index, op, a.index, b.index, line));
+                Some(dst)
+            }
+            _ => None,
+        }
+    }
+
+    fn block(&mut self, body: &'a [Stmt]) -> Option<Vec<Step>> {
+        let mut code = vec![];
+        for (line, s) in body {
+            match s {
+                Statement::Let(name, None | Some(Ty::Int | Ty::Bool), expr) => {
+                    let src = self.expr(expr, &mut code, *line)?;
+                    let dst = self.slot(src.kind, 0);
+                    self.names.insert(name, dst);
+                    code.push(Step::Copy(dst.index, src.index));
+                }
+                Statement::Set(name, expr) => {
+                    let dst = self.resolve(name)?;
+                    let src = self.expr(expr, &mut code, *line)?;
+                    if src.kind != dst.kind {
+                        return None;
+                    }
+                    if self.captures.contains_key(name) {
+                        self.changed.insert(name, dst);
+                    }
+                    code.push(Step::Copy(dst.index, src.index));
+                }
+                Statement::If(test, a, b) => {
+                    let condition = self.expr(test, &mut code, *line)?;
+                    let yes = self.block(a)?;
+                    let no = self.block(b)?;
+                    code.push(Step::Branch(condition.index, yes, no, Some(*line)));
+                }
+                _ => return None,
+            }
+        }
+        for (_, s) in body {
+            if let Statement::Let(name, _, _) = s {
+                self.names.remove(name.as_str());
+            }
+        }
+        Some(code)
+    }
+
+    fn run(&mut self, code: &[Step], remaining: &mut usize) -> Result<()> {
+        for i in 0..self.input.len() {
+            *remaining = remaining
+                .checked_sub(1)
+                .context("task iteration budget exhausted")?;
+            for &(column, slot) in &self.columns {
+                self.slots[slot.index] = scalar(self.input.value(i, column))
+                    .context("invalid checked loop input")?
+                    .1;
+            }
+            execute(code, &mut self.slots)?;
+        }
+        Ok(())
+    }
+}
+
+fn execute(code: &[Step], slots: &mut [i64]) -> Result<()> {
+    for step in code {
+        match *step {
+            Step::Copy(to, from) => slots[to] = slots[from],
+            Step::Neg(to, x, line) => {
+                slots[to] = slots[x]
+                    .checked_neg()
+                    .with_context(|| format!("line {line}: integer overflow"))?;
+            }
+            Step::Binary(to, op, x, y, line) => {
+                let (a, b) = (slots[x], slots[y]);
+                slots[to] = match op {
+                    Op::Add => a.checked_add(b),
+                    Op::Sub => a.checked_sub(b),
+                    Op::Mul => a.checked_mul(b),
+                    Op::Div => a.checked_div(b),
+                    Op::Eq => Some((a == b) as i64),
+                    Op::Ne => Some((a != b) as i64),
+                    Op::Lt => Some((a < b) as i64),
+                    Op::Gt => Some((a > b) as i64),
+                    Op::Le => Some((a <= b) as i64),
+                    Op::Ge => Some((a >= b) as i64),
+                }
+                .with_context(|| format!("line {line}: integer overflow or division by zero"))?;
+            }
+            Step::Branch(test, ref yes, ref no, line) => {
+                let result = execute(if slots[test] != 0 { yes } else { no }, slots);
+                if let Some(line) = line {
+                    result.with_context(|| format!("line {line}"))?;
+                } else {
+                    result?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn try_run(
+    item: &str,
+    data: &Data,
+    body: &[Stmt],
+    env: &mut HashMap<String, Data>,
+    remaining: &mut usize,
+) -> Option<Result<()>> {
+    let mut plan = Plan {
+        input: Input::prepare(data)?,
+        slots: vec![],
+        columns: vec![],
+        changed: HashMap::new(),
+        names: HashMap::new(),
+        captures: env,
+        item,
+    };
+    let code = plan.block(body)?;
+    // A JSON-backed list can be nullable. Check the reachable elements
+    // before committing to a slot kind. Never scan beyond the step budget
+    // or scan at all for unsupported bodies such as an early break.
+    if let Input::List(xs, kind) = plan.input {
+        if !plan.columns.is_empty()
+            && !xs
+                .iter()
+                .take(*remaining)
+                .all(|v| scalar(v).is_some_and(|(k, _)| k == kind))
+        {
+            return None;
+        }
+    }
+    if let Err(err) = plan.run(&code, remaining) {
+        return Some(Err(err));
+    }
+    let Plan { changed, slots, .. } = plan;
+    for (name, slot) in changed {
+        let n = slots[slot.index];
+        let value = match slot.kind {
+            Kind::Bool => Value::Bool(n != 0),
+            Kind::Int => Value::from(n),
+        };
+        *env.get_mut(name).unwrap() = value.into();
+    }
+    Some(Ok(()))
+}

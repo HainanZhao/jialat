@@ -12,7 +12,7 @@ Each program iterates in input order. The data repeats the integers from −50 t
 
 The reported time is the median of five samples per prepared call, after warm-up. The test parses and checks actual JIALAT source once. It decodes primitive task arguments through the runtime and flat records through the same decoder used by typed file reads. Python builds ordinary lists and dictionaries before timing. The task path includes the host frame and scalar output checks. The native float control calls the cached engine directly. First-call timings include compilation of a new kernel when applicable. Engine construction, parsing and input preparation are outside the timed region. The separate decode figure is one observation. These numbers do not predict CLI startup or end-to-end speed.
 
-The allocation probe counts allocator requests, including reallocations, during one additional untimed call. Run the test alone because the counter is process-wide. To reuse its output, save the following command's stdout and pass the file to `run.py --from-log FILE`.
+The allocation probe counts allocator requests, including reallocations, during one additional untimed call. The test fails if a million items require more allocations than a thousand. Run the test alone because the counter is process-wide. To reuse its output, save the following command's stdout and pass the file to `run.py --from-log FILE`.
 
 ```sh
 cargo test --release --locked --bin jialat loop_bench::prepared -- --exact --ignored --nocapture
