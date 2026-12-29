@@ -2,6 +2,16 @@
 
 The [15 open tasks](development.md) are available for development. An independent evaluator authors and runs five new held-out tasks. Before the first run the evaluator supplies only the SHA-256 digest of the private task set, including pass rules. Record the digest with the commit, fixtures, agent configuration and tool versions. The language team must never tune against the held-out prompts. Any earlier developer-authored holdout draft is retired.
 
+## Held-out task commitment
+
+On 2026-12-29 the independent evaluator supplied the SHA-256 digest below for the private file containing the five tasks, fixtures, expected results and pass rules. The evaluator retains the file and runs those trials. Check the file against this commitment before scoring. The digest records a commitment only. No trials or results are implied.
+
+```text
+bf86f32fb73ab4197f9f69e7e04def57a3a5bc03d4c2180ba17f8a27f5879d35
+```
+
+The agreed rules are those at `75fbc32`. Record later telemetry, including failed attempts and retention needs, alongside the original measures. Pin the exact implementation commit separately for each run.
+
 ## What the agent gets
 
 Each task starts in a new session without prior code or examples. Give the agent the task, input schemas, available grants, expected result, tool to submit a complete script, and the same time and output limits. The JIALAT side may consult only CLI help, the tool catalog and one guide of at most 500 words. Python gets equivalent helper signatures, help and a guide of the same size. Both guides and catalogs count whenever presented. Use Python's standard library and a preinstalled typed client exposing the same grant checks, data, failure modes and size limits. No task-specific helpers. Both environments must prevent access outside a disposable fixture, including network, shell and host credentials. Use a sandbox for Python. A restricted builtins dictionary is insufficient.
