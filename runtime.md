@@ -598,3 +598,10 @@ then verifies the ZIP, inspects every script and runs the extracted executable f
 with an empty PATH. The ZIP and its SHA-256 sidecar appear under `dist/`
 only after the checks pass. The checksum detects changes against a trusted
 digest. Publishing and signing are separate release steps.
+
+Each ZIP includes JIALAT's `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
+Run `python3 -B tools/notices.py` to review the notices separately.
+The generator uses `cargo metadata --locked` across all targets, so Cargo
+may download crates for other platforms on first use. It includes build
+dependencies and preserves separate entries for different versions of a
+crate. Review new license expressions and missing terms before packaging.

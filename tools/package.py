@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import acceptance
+import notices
 
 ROOT = Path(__file__).resolve().parents[1]
 # Keep an explicit distribution list. A stray local file in examples/
@@ -75,8 +76,9 @@ def unpack(path, digest, executable, expected, destination):
     with ZipFile(path) as package:
         if package.namelist() != sorted(expected):
             raise ValueError("archive members differ from manifest")
-        if not expected.get("LICENSE"):
-            raise ValueError("missing or empty LICENSE")
+        for required in ("LICENSE", notices.FILENAME):
+            if not expected.get(required):
+                raise ValueError(f"missing or empty {required}")
         for name, original in expected.items():
             data = package.read(name)
             if data != original:
@@ -93,6 +95,7 @@ def unpack(path, digest, executable, expected, destination):
 def main():
     binary, data = build()
     payload = {name: (ROOT / name).read_bytes() for name in FILES}
+    payload[notices.FILENAME] = notices.render(notices.locked_packages())
     payload[binary.name] = data
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)
