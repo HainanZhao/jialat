@@ -627,6 +627,10 @@ impl<'a> Host<'a> {
                 "startsWith" => json!(value().starts_with(param())),
                 "endsWith" => json!(value().ends_with(param())),
                 "lines" => parts(value().lines())?,
+                "matchLines" => {
+                    let regex = toolkit::line_regex(param())?;
+                    parts(value().lines().filter(|line| regex.is_match(line)))?
+                }
                 "split" => parts(value().split(param()))?,
                 "join" => join(
                     args[0]

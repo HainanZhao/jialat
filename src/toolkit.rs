@@ -75,6 +75,26 @@ pub struct Search {
     pub redactions: usize,
     pub protected: u64,
 }
+// Keep regex limits identical for searches and in-memory line filters.
+// A caller-supplied pattern must never be echoed in a parse error.
+pub(crate) fn line_regex(query: &str) -> Result<regex::Regex> {
+    ensure!(
+        !query.is_empty() && !query.contains(['\n', '\r', '\0']),
+        "expected nonempty single-line regex"
+    );
+    let expr = regex_syntax::Parser::new()
+        .parse(query)
+        .map_err(|_| anyhow::anyhow!("invalid regex"))?;
+    ensure!(
+        expr.properties().minimum_len().is_some_and(|n| n > 0),
+        "regex must consume at least one character"
+    );
+    regex::RegexBuilder::new(query)
+        .size_limit(4 * 1024 * 1024)
+        .build()
+        .map_err(|_| anyhow::anyhow!("invalid or oversized regex"))
+}
+
 pub fn search(
     root: &Dir,
     query: &str,
@@ -86,20 +106,7 @@ pub fn search(
         !query.is_empty() && !query.contains(['\n', '\r', '\0']),
         "expected nonempty single-line literal"
     );
-    let regex = if regex {
-        let expr = regex_syntax::Parser::new().parse(query)?;
-        ensure!(
-            expr.properties().minimum_len().is_some_and(|n| n > 0),
-            "regex must consume at least one character"
-        );
-        Some(
-            regex::RegexBuilder::new(query)
-                .size_limit(4 * 1024 * 1024)
-                .build()?,
-        )
-    } else {
-        None
-    };
+    let regex = regex.then(|| line_regex(query)).transpose()?;
     let matcher = glob(pattern)?;
     let mut scan = Scan {
         query,

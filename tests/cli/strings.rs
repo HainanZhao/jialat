@@ -73,3 +73,27 @@ fn method_mistakes_name_the_type_and_method() {
         );
     }
 }
+
+#[test]
+fn matching_lines_return_whole_lines_once_in_input_order() {
+    let text = r#""skip\nERR22 and ERR44\r\nπERR99\nERR7""#;
+    let pattern = r#""ERR[0-9]{{2}}""#;
+    let expected = json!(["ERR22 and ERR44", "πERR99"]);
+    for expr in [
+        format!("{text}.matchLines({pattern})"),
+        format!("text.matchLines({text},{pattern})"),
+    ] {
+        assert_eq!(run(&["eval", &expr]), expected);
+    }
+    assert_eq!(run(&["eval", r#""hello".matchLines("^none$")"#]), json!([]));
+    for pattern in ["", "a*", "[", "x\ny"] {
+        let expr = format!(r#""x".matchLines({})"#, json!(pattern));
+        invoke(&["eval", "-"], &expr, false);
+    }
+    let ws = Workspace::new();
+    ws.write("input.log", "ok\ncontact@example.com\n");
+    let src = r#"return repo.read("input.log").text.matchLines("ok")"#;
+    let err = invoke(&["run", "-", "--root", ws.path()], src, false);
+    assert_eq!(err["phase"], "privacy");
+    assert!(!err.to_string().contains("contact@"));
+}
