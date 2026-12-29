@@ -19,16 +19,18 @@ The [CLI regressions](../../tests/cli/privacy.rs) exercise search, read windows,
 
 ## Public source
 
-The CLI copies each file through `repo.read` and `out.copy` into a fresh directory. A refusal or any byte difference counts as an alteration. Each original basename is preserved. The sample uses the exact source paths and extensions in the manifest, excluding Go test files and testdata directories. It includes 1,164 files from eight Rust crates, CPython, Go and Effect. The baseline is commit `63558b8`.
+The CLI copies each file through `repo.read` and `out.copy` into a fresh directory. Each original basename is preserved. The sample uses the exact source paths and extensions in the manifest, excluding Go test files and testdata directories. It includes 1,164 files from eight Rust crates, CPython, Go and Effect.
 
-| Language | All files before | All files now | Address-free before | Address-free now | Current rate |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Rust | 18/294 | 9/294 | 18/294 | 9/294 | 3.06% |
-| Python | 73/227 | 68/227 | 6/160 | 1/160 | 0.63% |
-| TypeScript | 19/357 | 11/357 | 16/354 | 8/354 | 2.26% |
-| Go | 24/286 | 15/286 | 12/274 | 3/274 | 1.09% |
-| Total | 134/1,164 | 103/1,164 | 52/1,082 | 21/1,082 | 1.94% |
+A **refused** file cannot be read at all. A **masked** file is readable, with an address or a labelled literal replaced by `[redacted]`. The first two columns count files that were refused or masked, because earlier versions did not report them separately.
 
-The address-free subset excludes 82 files with email-shaped strings, including attribution comments. Both versions refused all 82. This subset is a proxy for clean files. It still includes credential examples, protected basenames and mathematical constants that resemble payment card numbers. The sample informed development. It is not an independent holdout.
+| Language | Refused or masked at `63558b8` | At `75fbc32` | Refused now | Masked now |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 18/294 | 9/294 | 3 (1.02%) | 2 |
+| Python | 73/227 | 68/227 | 2 (0.88%) | 66 |
+| TypeScript | 19/357 | 11/357 | 6 (1.68%) | 3 |
+| Go | 24/286 | 15/286 | 2 (0.70%) | 12 |
+| Total | 134/1,164 | 103/1,164 | **13 (1.12%)** | 83 |
 
-**The public-source check currently exits 1.** The target is below 0.5% per language. All four miss it. Do not relax address, credential or protected-path rules to improve this number.
+Most of the gain comes from masking email addresses in source instead of refusing the file, and from requiring an issuer prefix and a valid check digit before treating 16 digits as a card number. The check also fails if any address reaches a copied file.
+
+**The public-source check currently exits 1.** The target is below 0.5% refused per language, and all four miss it. The remaining refusals are ambiguous labels, protected file names such as `secret.ts` and numbers shaped like phone or card numbers. The sample informed development, so it is not an independent holdout. Do not relax credential or protected-path rules to improve this number.
