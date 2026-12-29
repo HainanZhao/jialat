@@ -1,11 +1,112 @@
-// Classification is deliberately narrower than a parser. A source extension
-// allows bounded replacement of a literal, never bypassing a hard denial.
-mod lex;
-use super::{file, strict, Blocked, Origin, EMAIL_PATTERN, LABEL};
+// File classification is independent of syntax. Non-source and strict
+// inputs are always checked before any text is registered for output.
+use super::{file, strict, Blocked, Origin, EMAIL_PATTERN};
 use anyhow::Result;
-pub(super) use lex::Language;
 use regex::{Match, Regex};
-use std::{ops::Range, sync::LazyLock};
+use sha2::{Digest, Sha256};
+use std::{collections::HashSet, ops::Range, sync::LazyLock};
+
+pub fn is_source(path: &str) -> bool {
+    let Some((_, ext)) = path.rsplit_once('.') else {
+        return false;
+    };
+    !strict()
+        && matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "rs" | "py"
+                | "pyi"
+                | "pyw"
+                | "ts"
+                | "tsx"
+                | "js"
+                | "jsx"
+                | "mjs"
+                | "cjs"
+                | "mts"
+                | "cts"
+                | "go"
+                | "java"
+                | "kt"
+                | "kts"
+                | "scala"
+                | "c"
+                | "h"
+                | "cc"
+                | "cpp"
+                | "cxx"
+                | "hh"
+                | "hpp"
+                | "hxx"
+                | "cs"
+                | "rb"
+                | "php"
+                | "swift"
+                | "m"
+                | "mm"
+                | "dart"
+                | "lua"
+                | "ex"
+                | "exs"
+                | "hs"
+                | "jlt"
+        )
+}
+
+// One invocation only. A fingerprint applies to the exact returned string,
+// never every string in the answer or a whole destination file.
+#[derive(Default)]
+pub struct Sources(HashSet<[u8; 32]>);
+
+impl Sources {
+    pub fn remember(&mut self, text: &str) {
+        if !strict() && text.len() >= 4 && self.0.len() < 131_072 {
+            self.0.insert(Sha256::digest(text.as_bytes()).into());
+        }
+    }
+    pub fn contains(&self, text: &str) -> bool {
+        if strict() || self.0.is_empty() || text.len() < 4 {
+            return false;
+        }
+        let id: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+        self.0.contains(&id)
+    }
+    pub fn value(&self, v: &serde_json::Value) -> Result<()> {
+        super::check_value(v, Origin::Released, Some(self))
+    }
+    pub fn text(&self, s: &str) -> Result<()> {
+        super::check(
+            s,
+            if self.contains(s) {
+                Origin::Source
+            } else {
+                Origin::Released
+            },
+        )
+    }
+    // Keep the second check over serialized JSON for all other strings.
+    pub fn hide_checked(&self, value: &mut serde_json::Value) -> bool {
+        use serde_json::Value;
+        let mut changed = false;
+        match value {
+            Value::String(s) if self.contains(s) => {
+                *s = "[source]".into();
+                changed = true;
+            }
+            Value::Array(xs) => {
+                for x in xs {
+                    changed |= self.hide_checked(x)
+                }
+            }
+            Value::Object(obj) => {
+                for v in obj.values_mut() {
+                    changed |= self.hide_checked(v)
+                }
+            }
+            _ => {}
+        }
+        changed
+    }
+}
 
 static TYPE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -28,64 +129,20 @@ static PIN: LazyLock<Regex> = LazyLock::new(|| {
 static IDENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)*|\w+\[\d+:\])[ \t]*(?:$|[;,)}])").unwrap()
 });
-static LITERAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"^(?:(?:&(?:'static[ \t]+)?str|String|str|string)[ \t]*=[ \t]*|=[ \t]*)?",
-        r#"("(?:[^"\\\r\n]|\\[^\r\n])*"|'(?:[^'\\\r\n]|\\[^\r\n])*')"#
-    ))
-    .unwrap()
-});
 
 pub(super) fn origin(path: &str) -> Origin {
-    match path.rsplit_once('.').map(|p| p.1) {
-        Some("rs") => Origin::Source(Language::Rust),
-        Some("go") => Origin::Source(Language::Go),
-        Some("ts") => Origin::Source(Language::TypeScript),
-        Some("py") => Origin::Source(Language::Python),
-        _ => Origin::External,
+    if is_source(path) {
+        Origin::Source
+    } else {
+        Origin::External
     }
 }
 
-pub(super) struct Context<'a> {
-    text: &'a str,
-    origin: Origin,
-    lexer: Option<lex::Lexer<'a>>,
-}
-
-impl<'a> Context<'a> {
-    pub fn new(text: &'a str, origin: Origin) -> Self {
-        let lexer = match origin {
-            Origin::Source(lang) => Some(lex::Lexer::new(text, lang)),
-            _ => None,
-        };
-        Self {
-            text,
-            origin,
-            lexer,
-        }
+// Non-source output can contain compiler diagnostics and package pins.
+pub(super) fn declaration(s: &str, hit: Match<'_>, code: bool) -> bool {
+    if PIN.is_match(&s[hit.end() - 1..]) {
+        return true;
     }
-
-    pub fn declaration(&mut self, hit: Match<'_>) -> bool {
-        if let Some(lexer) = &mut self.lexer {
-            if !lexer.code_at(hit.start()) {
-                return false;
-            }
-            // In code, a bare word after a label names a variable.
-            let line = self.text[hit.end()..].split(['\n', '\r']).next();
-            let line = line.unwrap_or("").trim_end();
-            let line = line.strip_prefix('=').unwrap_or(line);
-            if IDENT.is_match(line.trim_end_matches([':', '{', ' ']).trim_start()) {
-                return true;
-            }
-        }
-        if PIN.is_match(&self.text[hit.end() - 1..]) {
-            return true;
-        }
-        declaration(self.text, hit, self.origin != Origin::External)
-    }
-}
-
-fn declaration(s: &str, hit: Match<'_>, code: bool) -> bool {
     let rest = &s[hit.end()..];
     let colon = hit.as_str().ends_with(':');
     if code
@@ -203,7 +260,7 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
         || raw.contains("\\u00")
         || !error
             .downcast_ref::<Blocked>()
-            .is_some_and(|b| matches!(b.category, "literalCredential" | "personalData"))
+            .is_some_and(|b| b.category == "personalData")
     {
         return Err(error);
     }
@@ -216,56 +273,15 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
     };
     // In documents and configuration, hide only an address written as
     // "Name <address>". Text beside any other address could be its password.
-    let source = matches!(origin(path), Origin::Source(_));
     let bracketed =
         |e: &Range<usize>| raw[..e.start].ends_with('<') && raw[e.end..].starts_with('>');
-    if !source && !emails.iter().all(bracketed) {
+    if emails.is_empty() || (!is_source(path) && !emails.iter().all(bracketed)) {
         return Err(error);
     }
-    let mut spans: Vec<Range<usize>> = Vec::new();
-    let mut literals = Vec::new();
-    let mut start = 0;
-    let mut context = Context::new(&raw, origin(path));
-    for hit in LABEL.find_iter(&raw).filter(|_| source) {
-        if hit.start() < start || context.declaration(hit) {
-            continue;
-        }
-        let rest = raw[hit.end()..].trim_start_matches([' ', '\t']);
-        let value = raw.len() - rest.len();
-        let contact = hit.as_str().to_ascii_lowercase().contains("mail");
-        if let Some(email) = emails.iter().find(|e| contact && e.start == value) {
-            start = email.end;
-            spans.push(hit.start()..start);
-            continue;
-        }
-        let Some(literal) = LITERAL.captures(rest).and_then(|m| m.get(1)) else {
-            return Err(error);
-        };
-        // A second, unlabelled copy in the same file must not survive.
-        // Bound comparisons in case the source has many assignments.
-        if literals.len() >= 32 {
-            return Err(error);
-        }
-        literals.push(&rest[literal.start() + 1..literal.end() - 1]);
-        let suffix = rest[literal.end()..].trim_start_matches([' ', '\t']);
-        if !suffix.is_empty() && !suffix.starts_with([';', ',', ')', '}', '\r', '\n']) {
-            return Err(error);
-        }
-        start = value + literal.end();
-        spans.push(hit.start()..start);
-    }
-    spans.extend(emails);
-    spans.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
     let mut cleaned = String::new();
     let mut hidden = Vec::new();
     let mut end = 0;
-    for span in spans {
-        if span.end <= end {
-            continue; // inside a hidden value
-        }
-        if span.start < end {
-            return Err(error);
-        }
+    for span in emails {
         cleaned.push_str(&raw[end..span.start]);
         let at = cleaned.len();
         cleaned.push_str("[redacted]");
@@ -273,12 +289,6 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
         end = span.end;
     }
     cleaned.push_str(&raw[end..]);
-    if literals
-        .iter()
-        .any(|value| !value.is_empty() && cleaned.contains(value))
-    {
-        return Err(error);
-    }
     file(path, &cleaned)?;
     Ok(View {
         text: cleaned,

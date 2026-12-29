@@ -48,6 +48,9 @@ pub enum Data {
     Array(Rc<Vec<f64>>),
     Val(Rc<Value>),
     Hits(Rc<toolkit::Search>),
+    // Keep search metadata live until a result is rendered. A projected
+    // search must still reject incomplete counts and iteration.
+    Fields(Rc<BTreeMap<String, Data>>),
     Packed(Rc<Column>),
     Selected(Rc<SelectedLines>),
     Table(Rc<Rows>),
@@ -146,10 +149,17 @@ impl Data {
             Self::Packed(xs) => Value::Array((0..xs.len()).map(|i| xs.get(i)).collect()),
             Self::Table(rows) => Value::Array((0..rows.len()).map(|i| rows.object(i)).collect()),
             Self::Row(rows, i) => rows.object(i),
-            Self::Hits(_) => unreachable!(),
+            Self::Hits(_) | Self::Fields(_) => unreachable!("search values require a preview"),
         }
     }
-    fn output(self, compact: bool, ty: &Ty, records: &crate::syntax::Records) -> Result<Value> {
+    fn preview(self, compact: bool) -> Result<Value> {
+        if let Self::Fields(fields) = self {
+            let mut obj = json!({});
+            for (name, field) in Rc::unwrap_or_clone(fields) {
+                obj[name] = field.preview(compact)?;
+            }
+            return Ok(obj);
+        }
         if let Self::Hits(s) = self {
             let mut rows = s.rows.clone();
             let report = |hits: Value, count: usize| {
@@ -159,6 +169,9 @@ impl Data {
                 }
                 if s.protected > 0 {
                     result["sensitiveSkipped"] = json!(s.protected);
+                }
+                if s.invalid_utf8 > 0 {
+                    result["invalidUtf8Skipped"] = json!(s.invalid_utf8);
                 }
                 result
             };
@@ -171,14 +184,26 @@ impl Data {
             let len = rows.len();
             return Ok(report(Value::Array(rows), len));
         }
-        let mut value = self.value();
-        privacy::value(&value)?;
+        Ok(self.value())
+    }
+    fn output(
+        self,
+        compact: bool,
+        ty: &Ty,
+        records: &crate::syntax::Records,
+        sources: &privacy::Sources,
+    ) -> Result<Value> {
+        let mut value = self.preview(compact)?;
+        sources.value(&value)?;
         if (matches!(
             ty,
             Ty::Record(_) | Ty::Output(_) | Ty::Optional(_) | Ty::List(_) | Ty::Map(..)
         )) && !crate::json::fits(&value, 4096)
         {
             omit_streams(&mut value, ty, records);
+            if ty.contains_search() {
+                while !crate::json::fits(&value, 4096) && shorten_previews(&mut value, ty) {}
+            }
         }
         if let Value::Array(rows) = &mut value {
             let total = rows.len();
@@ -199,6 +224,51 @@ impl Data {
             }
         }
         Ok(value)
+    }
+}
+
+// Trim all nested previews evenly. Never truncate an unrelated array or
+// discard totals, exclusion counts or sibling values to fit the answer.
+fn shorten_previews(value: &mut Value, ty: &Ty) -> bool {
+    match ty {
+        Ty::Hits => {
+            let Some(hits) = value.get_mut("hits") else {
+                return false;
+            };
+            if let Some(rows) = hits.as_array_mut() {
+                if rows.pop().is_none() {
+                    return false;
+                }
+            } else if let Some(rows) = hits.get_mut("rows").and_then(Value::as_array_mut) {
+                if rows.pop().is_none() {
+                    return false;
+                }
+            } else if let Some(groups) = hits.get_mut("groups").and_then(Value::as_array_mut) {
+                let Some(group) = groups.last_mut() else {
+                    return false;
+                };
+                let rows = group["rows"].as_array_mut().unwrap();
+                rows.pop();
+                if rows.is_empty() {
+                    groups.pop();
+                }
+            } else {
+                return false;
+            }
+            value["truncated"] = json!(true);
+            true
+        }
+        Ty::Optional(inner) if !value.is_null() => shorten_previews(value, inner),
+        Ty::Output(fields) => {
+            let mut changed = false;
+            for (k, t) in fields {
+                if let Some(v) = value.get_mut(k) {
+                    changed |= shorten_previews(v, t);
+                }
+            }
+            changed
+        }
+        _ => false,
     }
 }
 // Render only typed Run values. A user object with fields named stdout
@@ -543,17 +613,17 @@ enum Flow {
     Continue,
 }
 fn complete(h: &toolkit::Search) -> Result<()> {
-    let files = if h.skipped.is_empty() {
+    if !h.incomplete() {
+        return Ok(());
+    }
+    let skipped = h.examples();
+    let files = if skipped.is_empty() {
         String::new()
     } else {
-        format!(" Skipped files include {}.", h.skipped.join(", "))
+        format!(" Skipped files include {}.", skipped.join(", "))
     };
-    ensure!(
-        h.protected == 0 && h.binary == 0 && h.redactions == 0,
-        "incomplete search (sensitiveSkipped={}, binarySkipped={}, redactions={}).{files} Narrow inFiles, or return the search result directly for partial matches",
-        h.protected, h.binary, h.redactions
-    );
-    Ok(())
+    bail!("incomplete search (sensitiveSkipped={}, binarySkipped={}, invalidUtf8Skipped={}, redactions={}).{files} Narrow inFiles, or return the search result directly for partial matches",
+        h.protected, h.binary, h.invalid_utf8, h.redactions)
 }
 fn visited(data: Data) -> Result<Data> {
     let Data::Hits(h) = &data else {
@@ -597,6 +667,7 @@ impl<'a> Frame<'a> {
 }
 
 struct Host<'a> {
+    sources: privacy::Sources,
     program: &'a Program,
     contract: &'a check::Contract,
     entry: &'a Item,
@@ -732,7 +803,7 @@ impl<'a> Host<'a> {
         if name == "text" {
             let value = || args[0].text();
             let param = || args[1].text();
-            return Ok(match op {
+            let result = match op {
                 "lines" => parts(value().lines())?,
                 "words" => parts(value().split_whitespace())?,
                 "matchLines" => {
@@ -752,8 +823,19 @@ impl<'a> Host<'a> {
                 "trim" => json!(value().trim()),
                 "replace" => join(value().split(param()), args[2].text())?,
                 _ => unreachable!(),
+            };
+            if matches!(op, "lines" | "matchLines" | "split" | "trim" | "words")
+                && self.sources.contains(value())
+            {
+                if let Some(rows) = result.as_array() {
+                    for row in rows {
+                        self.sources.remember(row.as_str().unwrap());
+                    }
+                } else if let Some(text) = result.as_str() {
+                    self.sources.remember(text);
+                }
             }
-            .into());
+            return Ok(result.into());
         }
         if name == "json" {
             let mut args = args.into_iter();
@@ -791,14 +873,22 @@ impl<'a> Host<'a> {
                 });
                 json!(toolkit::wait(root(), args[0].text(), condition, until)?)
             }
-            ("ReadDir", "log" | "failures") => crate::logs::page(
-                root(),
-                op,
-                args[0].text(),
-                args[1].text(),
-                args[2].int(),
-                args[3].truth(),
-            )?,
+            ("ReadDir", "log" | "failures") => {
+                let page = crate::logs::page(
+                    root(),
+                    op,
+                    args[0].text(),
+                    args[1].text(),
+                    args[2].int(),
+                    args[3].truth(),
+                )?;
+                if privacy::is_source(args[0].text()) {
+                    for line in page["lines"].as_array().unwrap() {
+                        self.sources.remember(line["text"].as_str().unwrap());
+                    }
+                }
+                page
+            }
             ("ReadDir", "stat") => toolkit::stat(root(), args[0].text())?,
             ("ReadDir", "exists") => json!(toolkit::exists(root(), args[0].text())?),
             ("ReadDir", "list") => toolkit::list(root(), args[0].text())?,
@@ -832,11 +922,10 @@ impl<'a> Host<'a> {
                     self.preview,
                     self.contract.complete_search,
                 )?;
-                if g.answer_only
-                    && (hits.protected != 0 || hits.binary != 0 || hits.redactions != 0)
-                {
+                if g.answer_only && hits.incomplete() {
                     return Err(privacy::Blocked::new("incompleteSearch").into());
                 }
+                hits.remember_sources(&mut self.sources);
                 return Ok(Data::Hits(Rc::new(hits)));
             }
             ("WriteDir", "create" | "copy") => {
@@ -845,7 +934,12 @@ impl<'a> Host<'a> {
                 } else {
                     (args[0].text(), args[1].text())
                 };
-                toolkit::create(g.output.as_ref().unwrap(), path, text.as_bytes())?;
+                toolkit::create(
+                    g.output.as_ref().unwrap(),
+                    path,
+                    text.as_bytes(),
+                    &self.sources,
+                )?;
                 json!(path)
             }
             ("Git", "plan" | "propose") => {
@@ -865,13 +959,15 @@ impl<'a> Host<'a> {
                         });
                     }
                 }
-                g.git.edit(edits, op == "propose")?
+                g.git.edit(edits, op == "propose", &mut self.sources)?
             }
             ("Git", "withdraw") => g.git.withdraw()?,
             ("Git", "branch") => g.git.branch()?,
             ("Git", "status") => g.git.status()?,
             ("Git", "changed") => g.git.changed(args[0].text(), args[1].truth())?,
-            ("Git", "diff") => g.git.diff(args[0].text(), args[1].truth())?,
+            ("Git", "diff") => g
+                .git
+                .diff(args[0].text(), args[1].truth(), &mut self.sources)?,
             ("Git", "log") => g.git.log(args[0].int())?,
             ("Tool", "run") => g.tool.run()?,
             ("Project", "verify") => g.project.as_ref().context("missing project")?.verify(
@@ -891,6 +987,7 @@ impl<'a> Host<'a> {
                     g.output.as_ref().unwrap(),
                     &path,
                     &args.into_iter().nth(1).unwrap().value(),
+                    &self.sources,
                 )?;
                 json!(path)
             }
@@ -919,8 +1016,17 @@ impl<'a> Host<'a> {
             _ => unreachable!(),
         };
         match self.entry.needs[name].as_str() {
+            "ReadDir"
+                if matches!(op, "read" | "lines" | "tail")
+                    && result["path"].as_str().is_some_and(privacy::is_source) =>
+            {
+                if let Some(text) = result["text"].as_str() {
+                    self.sources.remember(text);
+                }
+            }
             "ReadDir" | "WriteDir" => (), // screened by path
-            "Tool" => (),                 // both streams screened together before constructing Run
+            "Git" => self.sources.value(&result)?,
+            "Tool" => (), // both streams screened together before constructing Run
             _ => privacy::value(&result)?,
         }
         // Check externally supplied Git codes against the closed set used
@@ -990,7 +1096,12 @@ impl<'a> Host<'a> {
             Num(f) => Data::Float(*f),
             Int(i) => Data::Int(*i),
             Bool(b) => Data::Bool(*b),
-            Str(s) => json!(s).into(),
+            Str(s) => {
+                // Literal text comes from the screened JIALAT program. Do
+                // not transfer its exemption to interpolation or joins.
+                self.sources.remember(s);
+                json!(s).into()
+            }
             Null => Value::Null.into(),
             Interpolate(parts) => {
                 let mut text = String::new();
@@ -1087,7 +1198,7 @@ impl<'a> Host<'a> {
                     inputs[name] = v;
                 }
                 self.charge_call()?;
-                privacy::value(&inputs)?;
+                self.sources.value(&inputs)?;
                 let mut result = self
                     .grants
                     .mcp
@@ -1249,6 +1360,16 @@ impl<'a> Host<'a> {
             }
             Field(x, k) | OptionalField(x, k) => {
                 let object = self.eval(x)?;
+                if let Data::Fields(fields) = object {
+                    return Ok(fields[k].clone());
+                }
+                if let Data::Hits(search) = object {
+                    return match k.as_str() {
+                        "skipped" => Ok(search.exclusions()?.into()),
+                        "hiddenPaths" => Ok(Data::Int(i64::try_from(search.hidden_paths)?)),
+                        _ => bail!("unknown search field"),
+                    };
+                }
                 if let Data::Row(rows, i) = object {
                     let col = rows.column(k);
                     return Ok(match rows.data(col) {
@@ -1391,16 +1512,26 @@ impl<'a> Host<'a> {
                 )
                 .into()
             }
-            Record(_, fields) | Output(fields) => {
+            Output(fields) => {
+                let mut obj = BTreeMap::new();
+                let mut search = false;
+                for (k, x) in fields {
+                    let field = self.eval(x)?;
+                    search |= matches!(field, Data::Hits(_) | Data::Fields(_));
+                    obj.insert(k.clone(), field);
+                }
+                if search {
+                    Data::Fields(Rc::new(obj))
+                } else {
+                    Value::Object(obj.into_iter().map(|(k, v)| (k, v.value())).collect()).into()
+                }
+            }
+            Record(n, fields) => {
                 let mut obj = json!({});
                 for (k, x) in fields {
                     obj[k] = self.eval(x)?.value();
                 }
-                if let Record(n, _) = e {
-                    typed(self.program, &Ty::Record(n.clone()), obj, n)?
-                } else {
-                    obj.into()
-                }
+                typed(self.program, &Ty::Record(n.clone()), obj, n)?
             }
         })
     }
@@ -1574,6 +1705,7 @@ pub(crate) fn prepare<'a>(
     let mut jit = None;
     move |inputs, grants| {
         let mut host = Host {
+            sources: privacy::Sources::default(),
             contract,
             program,
             entry,
@@ -1583,7 +1715,7 @@ pub(crate) fn prepare<'a>(
             grants,
             env: Frame::new(entry),
             jit: jit.take(),
-            preview: result == Ty::Hits,
+            preview: result.contains_search(),
         };
         let value = if contract.kernels.contains(&entry.name) {
             host.call(entry, inputs)
@@ -1591,6 +1723,8 @@ pub(crate) fn prepare<'a>(
             host.interpret(entry, inputs)
         };
         jit = host.jit;
-        value?.output(compact, &result, &program.records)
+        let answer = value?.output(compact, &result, &program.records, &host.sources)?;
+        host.sources.value(&answer)?;
+        Ok(answer)
     }
 }

@@ -44,7 +44,7 @@ fn describe(ty: &Ty, pending: &mut BTreeSet<String>) -> Value {
         Ty::Hits => json!({"type":"object","required":["total","truncated","hits","binarySkipped"],
             "properties":{"total":{"type":"integer"},"truncated":{"type":"boolean"},
             "hits":{"type":"array","items":{"type":"object"}},"binarySkipped":{"type":"integer"},
-            "sensitiveSkipped":{"type":"integer"},"redactions":{"type":"integer"}},"additionalProperties":false}),
+            "invalidUtf8Skipped":{"type":"integer"},"sensitiveSkipped":{"type":"integer"},"redactions":{"type":"integer"}},"additionalProperties":false}),
     }
 }
 

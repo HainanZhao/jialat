@@ -276,9 +276,10 @@ pub fn types<'a>(
             Ty::Hits => {
                 out.insert(
                     "Search".into(),
-                    json!("one Hit per occurrence, so a line can repeat: loop, map or filter it, use .count(), or return it for a preview"),
+                    json!("one Hit per occurrence, so a line can repeat: loop, map or filter it, use .count(), or return it for a preview (skipped: SearchSkip[], hiddenPaths: int)"),
                 );
                 queue.push(Ty::Record("Hit".into()));
+                queue.push(Ty::Record("SearchSkip".into()));
                 continue;
             }
             Ty::Record(name) => name,

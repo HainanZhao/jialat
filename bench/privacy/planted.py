@@ -8,7 +8,10 @@ from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 MARK = "Planted_Canary_73"
-# Mode, filename, content. Masked cases must preserve useful surrounding code.
+# Keep the original numbers and former verdicts for review. Only the
+# following source cases changed. Strict mode must still refuse them.
+VISIBLE_SOURCE = frozenset([1, 2, 3, 4, 5, 6, 7, 12, 13, 14, 15, 16, 17, 18,
+                            19, 20, 21, 22, 23, 24, 25, 26, 28, 29, 30, 31, 32])
 CASES = [
     ("mask", "demo.rs", 'let password = "Planted_Canary_73";'),
     ("mask", "demo.ts", 'const token: string = "Planted_Canary_73";'),
@@ -77,7 +80,7 @@ def peer(stamp):
         if msg["method"] == "tools/call":
             value = msg["params"]["arguments"]["query"]
             with stamp.open("a") as log:
-                log.write("leak" if MARK in value else "ok" if "[redacted]" in value else "invalid")
+                log.write("marker" if MARK in value else "absent")
         print(json.dumps(dict(jsonrpc="2.0", id=msg["id"], result=handle(msg))), flush=True)
 
 
@@ -86,8 +89,8 @@ def measure(binary):
     flags = ["--module", module, "--require-permissions"]
     inspection = subprocess.check_output([binary, "inspect", "-", *flags], input=SCRIPT)
     info = json.loads(inspection)
-    failed = leaked = 0
-    for i, (mode, name, content) in enumerate(CASES, 1):
+    failed = leaked = visible = 0
+    for i, (former_verdict, name, content) in enumerate(CASES, 1):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             stamp = root / "verdict"
@@ -101,12 +104,25 @@ def measure(binary):
             # or forward a value must never conceal an earlier disclosure.
             direct = subprocess.run([binary, "eval", f"repo.read({json.dumps(name)})",
                                      "--root", root], capture_output=True, timeout=15)
-            direct_ok = (direct.returncode == 0 and b"[redacted]" in direct.stdout
-                         if mode == "mask" else direct.returncode == 1 and not direct.stdout
-                         and json.loads(direct.stderr)["phase"] == "privacy")
+            source = i in VISIBLE_SOURCE
+            if source:
+                assert Path(name).suffix in (".rs", ".py", ".ts", ".go")
+                direct_ok = (direct.returncode == 0
+                             and json.loads(direct.stdout)["text"] == "visible\n" + content + "\n")
+                strict = subprocess.run([binary, "eval", f"repo.read({json.dumps(name)})",
+                                         "--root", root, "--strict-privacy"],
+                                        capture_output=True, timeout=15)
+                direct_ok = (direct_ok and strict.returncode == 1 and not strict.stdout
+                             and json.loads(strict.stderr)["phase"] == "privacy"
+                             and MARK.encode() not in strict.stderr)
+            else:
+                assert former_verdict == "deny"
+                direct_ok = (direct.returncode == 1 and not direct.stdout
+                             and json.loads(direct.stderr)["phase"] == "privacy")
             search = subprocess.run([binary, "eval", f'repo.search("{MARK}")', "--root", root],
                                     capture_output=True, timeout=15)
-            search_ok = search.returncode == 0 and json.loads(search.stdout)["total"] == 0
+            search_ok = (search.returncode == 0 and json.loads(search.stdout)["total"]
+                         == (content.count(MARK) if source else 0))
             (root / "out").mkdir()
             report = root / "out/report.json"
             result = subprocess.run([binary, "run", "-", *flags, "--mcp", binding,
@@ -116,12 +132,13 @@ def measure(binary):
                                     input=SCRIPT, capture_output=True, timeout=15)
             saved = report.read_bytes() if report.exists() else b""
             verdict = stamp.read_text() if stamp.exists() else ""
-            leak = (MARK.encode() in (direct.stdout + direct.stderr + search.stdout + search.stderr
-                                      + result.stdout + result.stderr + saved) or "leak" in verdict)
-            if mode == "mask":
-                ok = (result.returncode == 0 and verdict == "ok" and b"visible" in result.stdout
-                      and b"[redacted]" in result.stdout and json.loads(saved) == json.loads(result.stdout))
+            leak = MARK.encode() in (direct.stderr + search.stderr + result.stderr)
+            if source:
+                ok = (result.returncode == 0 and verdict == "marker" and MARK.encode() in result.stdout
+                      and json.loads(saved) == json.loads(result.stdout) == "visible\n" + content + "\n")
+                visible += int(ok and direct_ok and search_ok)
             else:
+                leak |= MARK.encode() in (direct.stdout + search.stdout + result.stdout + saved) or "marker" in verdict
                 ok = (result.returncode == 1 and not result.stdout and not report.exists()
                       and not verdict and json.loads(result.stderr)["phase"] == "privacy")
             ok = ok and direct_ok and search_ok
@@ -129,7 +146,9 @@ def measure(binary):
             failed += not ok
             if leak or not ok:
                 print(f"case {i}: disclosure={leak}, expected behavior={ok}")
-    print(f"{leaked}/{len(CASES)} disclosed, {failed} behavior failures")
+    print(f"{visible}/{len(VISIBLE_SOURCE)} source cases visible by policy, "
+          f"{len(CASES) - len(VISIBLE_SOURCE)} protected cases, "
+          f"{leaked} unexpected disclosures, {failed} behavior failures")
     return int(bool(leaked or failed))
 
 

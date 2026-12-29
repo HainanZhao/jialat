@@ -15,10 +15,12 @@ You ask an agent to look at a config file. It contains your database password, o
 **JIALAT screens files before the agent sees them.** This is the result of reading a config file with a database password in it:
 
 ```json
-{"category":"literalCredential","error":"sensitive data blocked","path":"app.properties","phase":"privacy"}
+{"category":"literalCredential","error":"sensitive data blocked","line":2,"path":"app.properties","phase":"privacy"}
 ```
 
-Folders such as `.ssh` are off limits, and a private key is blocked wherever it is saved. In source code, JIALAT can hide a simple quoted password and keep the rest of the file readable. Screening works by pattern matching, so it lowers the risk but cannot catch every secret.
+**A password written in source code will reach the agent by default.** JIALAT skips password checks in recognized source files so agents can read code that handles passwords. Use `--strict-privacy` to scan source too. Configuration, shell scripts, logs, command output and provider replies still get the full scan.
+
+Folders such as `.ssh` are off limits. JIALAT checks for private keys and known token formats in every file. Pattern matching can miss secrets, so keep sensitive files outside the folders you grant.
 
 ### 2. Your agent writes a 1,000-line shell script and asks you to approve it
 
@@ -144,7 +146,7 @@ See all [examples](examples).
 
 - **Partial results are not passed off as complete.** Counting an incomplete search fails, and so does reading command output that was cut off.
 - **External calls are not repeated.** If an MCP call fails after it was sent, the script stops, even inside a `catch`.
-- **Secrets are screened.** JIALAT looks for keys, credentials and personal data in files and output. This is pattern matching: it misses some secrets and flags some harmless text. Read the [privacy guide](runtime.md#privacy) for details.
+- **Privacy checks depend on the input.** Source files skip password checks by default. See the [privacy guide](runtime.md#privacy) for supported extensions and strict mode.
 - **The host stays in control.** An agent with its own shell access can still act outside JIALAT, and programs you grant run with your OS permissions. Use OS isolation for untrusted code.
 
 ## Benchmarks

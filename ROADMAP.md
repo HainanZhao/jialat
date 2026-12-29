@@ -29,7 +29,7 @@ Every gate must pass on the same commit. Record the command and the result for e
 | **1. First attempts.** Fix the causes found in the pilot: early returns, reserved type names and growing an array in a loop. | At least 95% of open-task trials pass on the first attempt. No wrong answer exits with status 0. |
 | **2. Comparison with Python.** Run paired trials on the open tasks, then the five held-back tasks. | The [0.3 criteria](#stable-03-release-criteria): at least equal first-attempt success and strictly fewer total tokens. |
 | **3. Loop speed.** Resolve local slots, use record columns and optimize numeric loops, line filtering and grouped totals. | Each typed loop beats the same loop inside a Python function at 1,000, 100,000 and 1,000,000 items. Results and errors match the interpreter on generated inputs. |
-| **4. Secret screening.** Cut refusals of ordinary source. | No planted secret is released. Fewer than 0.5% of ordinary files are refused per language, on the pinned sample and on source not used in development. |
+| **4. Secret screening.** Cut refusals of ordinary source. | Keep planted passwords visible in source by default and blocked in strict mode. Block all other protected fixtures. Refuse fewer than 0.5% of files per language on pinned and unseen samples. |
 | **5. Run limits and robustness.** Monitor memory on Windows. Measure deadline and memory overshoot under load. Generate malformed source, deep records and rotated files. | Every failure is a controlled error, never a crash, a hang or a partial answer. Limits work on all three platforms, with overshoot documented. |
 | **6. Scope.** Mark cron, SSH and CPU temperature as experimental in the CLI, `jialat tools` and the guide. | No stability promise covers them. Their operations stay ungranted by default. |
 | **7. Packaging.** Install with one shell command from [install.sh](install.sh) on macOS and Linux, and [install.ps1](install.ps1) on Windows. Both provide `jialat` and the short name `jlt`. Build the archives from a tag, with checksums, build provenance and dependency notices. | Install, upgrade and rollback pass on clean runners, including an older Linux distribution. The archive matches its checksum and provenance. |
@@ -142,6 +142,9 @@ Run Rust formatting, warning-free Clippy, release integration tests with an empt
 
 - [x] Visit every search match in a loop. Before, a search could only be counted or returned.
 - [x] Name the skipped files when a search is incomplete.
+- [x] Return a search preview alongside other fields with the same totals and exclusions.
+- [x] Skip invalid UTF-8 in previews and reject incomplete counts and iteration.
+- [x] List skipped paths, categories and available line numbers as typed data. Count protected paths without naming them.
 - [x] Read files that pin `tiktoken` or compare and pass variables with secret-like names.
 - [ ] Accept inline code in Markdown that assigns a secret-like name from a call.
 - [ ] Look up a type by name with `jialat tools Hit`.

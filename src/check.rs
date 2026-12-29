@@ -19,6 +19,18 @@ pub fn builtins(records: &mut Records) -> Result<()> {
     use Ty::*;
     for (name, values) in [
         (
+            "SearchSkipReason",
+            &[
+                "binary",
+                "invalidUtf8",
+                "credential",
+                "privateKey",
+                "literalCredential",
+                "personalData",
+                "sensitiveData",
+            ][..],
+        ),
+        (
             "Outcome",
             &["passed", "failed", "skipped", "timeout", "unknown"][..],
         ),
@@ -47,6 +59,14 @@ pub fn builtins(records: &mut Records) -> Result<()> {
         )?;
     }
     for (name, fields) in [
+        (
+            "SearchSkip",
+            vec![
+                ("path", String),
+                ("category", Record("SearchSkipReason".into())),
+                ("line", Optional(Box::new(Int))),
+            ],
+        ),
         (
             "FileStat",
             vec![("path", String), ("bytes", Int), ("directory", Bool)],
@@ -568,7 +588,7 @@ impl<'a> Checker<'a, '_> {
             } else {
                 let k = self.expr(key, false)?;
                 let v = self.expr(value, false)?;
-                ensure!(v != Ty::Hits, "search results cannot be map values");
+                ensure!(!v.contains_search(), "search results cannot be map values");
                 types = Some((k, v));
             }
         }
@@ -648,7 +668,7 @@ impl<'a> Checker<'a, '_> {
         for (arg, (_, ty, _)) in args.iter().zip(params) {
             if *ty == Ty::Json {
                 ensure!(
-                    self.expr(arg, false)? != Ty::Hits,
+                    !self.expr(arg, false)?.contains_search(),
                     "expected a complete value"
                 );
                 self.info.errors.insert(if op == "at" {
@@ -700,7 +720,10 @@ impl<'a> Checker<'a, '_> {
         } else {
             self.expr(body, false)?
         };
-        ensure!(out != Ty::Hits, "loop over the search, or use count()");
+        ensure!(
+            !out.contains_search(),
+            "loop over the search, or use count()"
+        );
         self.names.remove(name);
         if let Some((kind, id)) = reduce {
             if ty == Ty::Float && !self.in_text {
@@ -952,6 +975,8 @@ impl<'a> Checker<'a, '_> {
                     ty = *inner;
                 }
                 let field = match ty {
+                    Ty::Hits if key == "skipped" => Ty::Record("SearchSkip".into()).list(),
+                    Ty::Hits if key == "hiddenPaths" => Ty::Int,
                     Ty::Document if key == "redactions" => Ty::Int,
                     Ty::Document if matches!(key.as_str(), "text" | "path") => Ty::String,
                     Ty::Record(n) => self
@@ -1011,7 +1036,10 @@ impl<'a> Checker<'a, '_> {
                     .first()
                     .context("empty array requires a type annotation")?;
                 let ty = self.expr(first, false)?;
-                ensure!(ty != Ty::Hits, "loop over the search, or use count()");
+                ensure!(
+                    !ty.contains_search(),
+                    "loop over the search, or use count()"
+                );
                 for value in &values[1..] {
                     self.expect(value, &ty)?;
                 }
@@ -1073,7 +1101,6 @@ impl<'a> Checker<'a, '_> {
                 let mut types = BTreeMap::new();
                 for (key, value) in fields {
                     let t = self.expr(value, false)?;
-                    ensure!(t != Ty::Hits, "loop over the search, or use count()");
                     ensure!(
                         types.insert(key.clone(), t).is_none(),
                         "duplicate field {key}"

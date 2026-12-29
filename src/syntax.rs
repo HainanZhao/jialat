@@ -22,6 +22,14 @@ pub enum Ty {
     Optional(Box<Ty>),
 }
 impl Ty {
+    pub(crate) fn contains_search(&self) -> bool {
+        match self {
+            Self::Hits => true,
+            Self::Output(fields) => fields.values().any(Self::contains_search),
+            Self::Optional(t) => t.contains_search(),
+            _ => false,
+        }
+    }
     pub fn name(&self) -> String {
         match self {
             Self::String => "string",

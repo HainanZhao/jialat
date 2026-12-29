@@ -1,0 +1,37 @@
+[
+  {
+    "archive": "windows-sys-0.59.0.crate",
+    "url": "https://static.crates.io/crates/windows-sys/windows-sys-0.59.0.crate",
+    "sha256": "1e38bc4d79ed67fd075bcc251a1c39b32a1776bbe92e5bef1f0bf1f8c531853b",
+    "paths": ["windows-sys-0.59.0/src/"],
+    "ext": "rs"
+  },
+  {
+    "archive": "tokio-1.47.1.crate",
+    "url": "https://static.crates.io/crates/tokio/tokio-1.47.1.crate",
+    "sha256": "89e49afdadebb872d3145a5638b59eb0691ea23e46ca484037cfab3b76b95038",
+    "paths": ["tokio-1.47.1/src/"],
+    "ext": "rs"
+  },
+  {
+    "archive": "django-5.2.4.tgz",
+    "url": "https://files.pythonhosted.org/packages/source/d/django/django-5.2.4.tar.gz",
+    "sha256": "a1228c384f8fa13eebc015196db7b3e08722c5058d4758d20cb287503a540d8f",
+    "paths": ["django-5.2.4/django/"],
+    "ext": "py"
+  },
+  {
+    "archive": "tools-v0.33.0.tgz",
+    "url": "https://codeload.github.com/golang/tools/tar.gz/refs/tags/v0.33.0",
+    "sha256": "22fd6c3146bf6cd38aa1b1a4f94ddf9e07ac5eb62f5db713ceb6d91df015cf4a",
+    "paths": ["tools-0.33.0/go/"],
+    "ext": "go"
+  },
+  {
+    "archive": "rxjs-7.8.2.tgz",
+    "url": "https://registry.npmjs.org/rxjs/-/rxjs-7.8.2.tgz",
+    "sha256": "2312f8ffd9726ffd7bd53ea12c5f13663d09a3dc3326f448c70b88f5ef6fac82",
+    "paths": ["package/src/"],
+    "ext": "ts"
+  }
+]

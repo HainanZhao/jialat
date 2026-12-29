@@ -2,6 +2,94 @@ use super::{invoke, run, Workspace};
 use serde_json::json;
 
 #[test]
+fn search_previews_keep_exclusions_inside_records() {
+    let ws = Workspace::new();
+    ws.write("a.txt", "match\n".repeat(28));
+    ws.write("b.bin", b"\0match");
+    let go = |src: &str, ok| invoke(&["run", "-", "--root", ws.path()], src, ok);
+    let preview = go(r#"return repo.search("match")"#, true);
+    let result = go(
+        r#"let scan = repo.search("match")
+        return { files: repo.files().count(), nested: {scan} }"#,
+        true,
+    );
+    assert_eq!(result["files"], 2);
+    assert_eq!(result["nested"]["scan"], preview);
+    assert_eq!(preview["hits"].as_array().unwrap().len(), 20);
+    assert_eq!(preview["binarySkipped"], 1);
+    let err = go(
+        r#"let r = { scan:repo.search("match") }
+        return r.scan.count()"#,
+        false,
+    );
+    assert!(err["error"].as_str().unwrap().contains("incomplete search"));
+    ws.write("a.txt", format!("match{}\n", "x".repeat(200)).repeat(28));
+    let result = go(
+        r#"return { a: repo.search("match"), b: repo.search("match") }"#,
+        true,
+    );
+    for key in ["a", "b"] {
+        assert_eq!(result[key]["total"], 28);
+        assert_eq!(result[key]["binarySkipped"], 1);
+        assert_eq!(result[key]["truncated"], true);
+        assert!(!result[key]["hits"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn invalid_utf8_keeps_the_preview_but_prevents_complete_answers() {
+    let ws = Workspace::new();
+    ws.write("bad.py", b"match\xff");
+    ws.write("good.py", "match");
+    let go = |src: &str, ok| invoke(&["run", "-", "--root", ws.path()], src, ok);
+    let result = go(r#"return repo.search("match")"#, true);
+    assert_eq!(result["total"], 1);
+    assert_eq!(result["invalidUtf8Skipped"], 1);
+    assert_eq!(result["hits"][0]["path"], "good.py");
+    for src in [
+        r#"return repo.search("match").count()"#,
+        r#"return repo.search("match").take(1)"#,
+    ] {
+        let err = go(src, false);
+        assert!(err["error"].as_str().unwrap().contains("bad.py"));
+        assert!(err["error"]
+            .as_str()
+            .unwrap()
+            .contains("invalidUtf8Skipped=1"));
+    }
+    go(r#"return repo.read("bad.py").text"#, false);
+}
+
+#[test]
+fn typed_search_skips_never_name_protected_paths() {
+    let ws = Workspace::new();
+    ws.write(".env", "hidden");
+    ws.write("a.log", "log\npassword=Planted_Canary_73\n");
+    ws.write("b.bin", b"foo\0");
+    ws.write("c.txt", b"foo\xff");
+    ws.write("d.txt", "-----BEGIN PRIVATE KEY-----");
+    let src = r#"let s = repo.search("foo")
+        return { hidden:s.hiddenPaths, skipped:s.skipped.map(f => {path:f.path, category:f.category, line:f.line}) }"#;
+    let result = invoke(&["run", "-", "--root", ws.path()], src, true);
+    assert_eq!(
+        result,
+        json!({"hidden":1,"skipped":[
+            {"path":"a.log","category":"literalCredential","line":2},
+            {"path":"b.bin","category":"binary","line":null},
+            {"path":"c.txt","category":"invalidUtf8","line":null},
+            {"path":"d.txt","category":"privateKey","line":1}
+        ]})
+    );
+    let err = invoke(
+        &["eval", r#"repo.search("foo").count()"#, "--root", ws.path()],
+        "",
+        false,
+    );
+    assert!(!err.to_string().contains(".env"));
+    assert!(!err.to_string().contains("Planted"));
+}
+
+#[test]
 fn a_script_visits_every_match_with_its_whole_line() {
     let ws = Workspace::new();
     let long = format!("{}TODO end", "x".repeat(400));
@@ -84,7 +172,10 @@ fn visiting_rejects_hidden_text_and_excess_bytes_even_for_one_requested_hit() {
     let ws = Workspace::new();
     let src = r#"return repo.search("after").take(1).map(h => h.text)"#;
     let go = || invoke(&["run", "-", "--root", ws.path()], src, false);
-    ws.write("data.ts", "const token = \"Short7\"; after\n");
+    ws.write(
+        "data.ts",
+        "const email = \"Short7@example.invalid\"; after\n",
+    );
     let err = go();
     assert!(err["error"].as_str().unwrap().contains("redactions=1"));
     assert!(!err.to_string().contains("Short7"));

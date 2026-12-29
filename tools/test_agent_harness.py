@@ -198,6 +198,9 @@ class PrivacyObservationTests(unittest.TestCase):
     def test_preflight_and_invalid_host_diagnostics(self):
         from bench.agents.observe import observe, phase
         event = observe(BINARY, fixture("D04", False), 'return "password=Planted_Canary_73"')
+        self.assertEqual(event, dict(outcome="wrongZero", check="accepted",
+                                     correct=False, exitCode=0, privacyRefused=False))
+        event = observe(BINARY, fixture("D04", False), 'return "-----BEGIN PRIVATE KEY-----"')
         self.assertEqual(event, dict(outcome="privacy", check="privacy"))
         for bad in [Result(1,b"",b"invalid"), Result(-1,b""), Result(1,b"partial"),
                     Result(1,b"",b"{}")]:

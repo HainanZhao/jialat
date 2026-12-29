@@ -55,7 +55,7 @@ fn compiler_diagnostics_and_nonliteral_source_remain_readable() {
 }
 
 #[test]
-fn redaction_precedes_ranges_matching_and_report_writes() {
+fn source_passwords_survive_reads_excerpts_search_and_reports() {
     let ws = Workspace::new();
     let out = Workspace::new();
     let canary = "Planted_Canary_73";
@@ -72,26 +72,28 @@ fn redaction_precedes_ranges_matching_and_report_writes() {
             format!("repo.tail({},2)", json!(name)),
         ] {
             let doc = run(&["eval", &expr, "--root", ws.path()]);
-            assert_eq!(doc["redactions"], 1, "{name}");
+            assert_eq!(doc["redactions"], 0, "{name}");
             assert!(doc["text"].as_str().unwrap().contains("visible"));
-            assert!(!doc.to_string().contains(canary));
+            assert!(doc.to_string().contains(canary));
         }
     }
     for (term, total) in [
         ("visible", 4),
-        (canary, 0),
+        (canary, 4),
         ("redacted", 0),
-        ("Planted.*73", 0),
+        ("Planted.*73", 4),
     ] {
         let expr = format!("repo.search({},regex:true)", json!(term));
         let hits = run(&["eval", &expr, "--root", ws.path()]);
         assert_eq!(hits["total"], total);
-        assert_eq!(hits["redactions"], 4);
-        assert!(!hits.to_string().contains(canary));
-        invoke(
-            &["eval", &format!("{expr}.count()"), "--root", ws.path()],
-            "",
-            false,
+        assert!(hits.get("redactions").is_none());
+        assert_eq!(
+            invoke(
+                &["eval", &format!("{expr}.count()"), "--root", ws.path()],
+                "",
+                true,
+            ),
+            total
         );
     }
     let script = r#"type Report = { text: string, count: int }
@@ -104,8 +106,87 @@ fn redaction_precedes_ranges_matching_and_report_writes() {
     );
     let report: Value =
         serde_json::from_slice(&fs::read(out.0.join("report.json")).unwrap()).unwrap();
-    assert_eq!(report["count"], 1);
-    assert!(!report.to_string().contains(canary));
+    assert_eq!(report["count"], 0);
+    assert!(report.to_string().contains(canary));
+}
+
+#[test]
+fn exemptions_follow_screened_source_only() {
+    let ws = Workspace::new();
+    assert_eq!(run(&["eval", r#""password=example""#]), "password=example");
+    let input = "if user and password:\npassword = 'demo'\n// Basic YTpi\n";
+    for ext in [
+        "rs", "py", "ts", "go", "js", "jsx", "tsx", "java", "kt", "c", "h", "cpp", "cs", "rb",
+        "php", "swift", "jlt",
+    ] {
+        let path = format!("demo.{ext}");
+        ws.write(&path, input);
+        let src = format!("repo.read({path:?}).text");
+        assert_eq!(run(&["eval", &src, "--root", ws.path()]), input);
+        let err = invoke(
+            &["eval", &src, "--strict-privacy", "--root", ws.path()],
+            "",
+            false,
+        );
+        assert_eq!(err["phase"], "privacy");
+    }
+    for ext in [
+        "sh", "ps1", "bash", "log", "toml", "json", "ini", "yaml", "csv", "cfg", "txt",
+    ] {
+        let path = format!("config.{ext}");
+        ws.write(&path, "password=example");
+        let err = invoke(
+            &[
+                "eval",
+                &format!("repo.read({path:?}).text"),
+                "--root",
+                ws.path(),
+            ],
+            "",
+            false,
+        );
+        assert_eq!(err["phase"], "privacy");
+    }
+    ws.write("a.cfg", "pass");
+    ws.write("b.cfg", "word=assembled");
+    let script = r#"let src = repo.read("demo.py").text
+        let value = repo.read("a.cfg").text + repo.read("b.cfg").text
+        return {src,value}"#;
+    assert_eq!(
+        invoke(&["run", "-", "--root", ws.path()], script, false)["phase"],
+        "privacy"
+    );
+    let report = script.replace(
+        "return {src,value}",
+        r#"return out.writeJson("result.json",{src,value})"#,
+    );
+    assert_eq!(
+        invoke(
+            &["run", "-", "--root", ws.path(), "--write-root", ws.path()],
+            &report,
+            false
+        )["phase"],
+        "privacy"
+    );
+    assert!(!ws.0.join("result.json").exists());
+    assert_eq!(
+        run(&[
+            "eval",
+            r#"repo.read("demo.py").text.lines()[0]"#,
+            "--root",
+            ws.path()
+        ]),
+        "if user and password:"
+    );
+    assert_eq!(
+        run(&[
+            "eval",
+            r#"repo.search("demo",inFiles:"demo.py").map(h => h.text)"#,
+            "--root",
+            ws.path()
+        ]),
+        json!(["password = 'demo'"])
+    );
 }
 
 #[test]
@@ -138,17 +219,17 @@ fn blocked_diagnostics_are_safe_and_only_name_explicit_paths() {
         ),
         ("before\n+1 555 010 0199", "personalData"),
     ] {
-        ws.write("code.rs", text);
+        ws.write("code.txt", text);
         for (expr, named) in [
-            (r#"repo.read("code.rs")"#, true),
-            (r#"repo.tail("code.rs",1)"#, true),
-            (r#"repo.read("code" + ".rs")"#, false),
+            (r#"repo.read("code.txt")"#, true),
+            (r#"repo.tail("code.txt",1)"#, true),
+            (r#"repo.read("code" + ".txt")"#, false),
         ] {
             let err = invoke(&["eval", expr, "--root", ws.path()], "", false);
             assert_eq!(err["phase"], "privacy");
             assert_eq!(err["category"], category);
             assert_eq!(err.get("path").is_some(), named);
-            assert!(err.get("line").is_none());
+            assert_eq!(err.get("line").cloned(), named.then(|| json!(2)));
             assert!(!err.to_string().contains("Planted"));
         }
         let hits = run(&["eval", r#"repo.search("before")"#, "--root", ws.path()]);
@@ -220,7 +301,7 @@ fn hidden_ranges_have_no_search_or_cursor_side_channel() {
     for planted in ["Short7", "Longer_Planted_Canary_73"] {
         ws.write(
             "data.ts",
-            format!("start\nconst token = \"{planted}\"; after\nend\n"),
+            format!("start\nconst email = \"{planted}@example.invalid\"; after\nend\n"),
         );
         let read = |expr| run(&["eval", expr, "--root", ws.path()]);
         let page = read(r#"repo.log("data.ts",finished:true)"#);
@@ -248,7 +329,7 @@ fn hidden_ranges_have_no_search_or_cursor_side_channel() {
             "",
             false,
         );
-        assert_eq!(blocked["category"], "literalCredential");
+        assert_eq!(blocked["category"], "personalData");
         assert!(!blocked.to_string().contains(planted));
     }
 }
@@ -284,6 +365,21 @@ fn bare_words_after_labels_are_secrets_outside_code() {
     for (name, text) in LABELLED {
         ws.write(name, format!("before\n{text}\n"));
         let quoted = json!(name);
+        if matches!(*name, "code.rs" | "code.ts" | "code.go" | "code.py") {
+            let expr = format!("repo.read({quoted}).text");
+            assert_eq!(
+                run(&["eval", &expr, "--root", ws.path()]),
+                format!("before\n{text}\n")
+            );
+            let strict = invoke(
+                &["eval", &expr, "--root", ws.path(), "--strict-privacy"],
+                "",
+                false,
+            );
+            assert_eq!(strict["phase"], "privacy");
+            fs::remove_file(ws.0.join(name)).unwrap();
+            continue;
+        }
         for expr in [
             format!("repo.read({quoted})"),
             format!("repo.lines({quoted},1,1)"),
@@ -337,7 +433,7 @@ fn labelled_words_in_child_output_are_withheld() {
 }
 
 #[test]
-fn typed_declarations_are_masked_and_identifiers_stay_readable() {
+fn typed_source_declarations_and_identifiers_stay_readable() {
     let ws = Workspace::new();
     for (name, text) in [
         ("code.go", "var password string = \"Planted_Canary_73\""),
@@ -354,9 +450,9 @@ fn typed_declarations_are_masked_and_identifiers_stay_readable() {
             "--root",
             ws.path(),
         ]);
-        assert_eq!(doc["redactions"], 1, "{text}");
+        assert_eq!(doc["redactions"], 0, "{text}");
         assert!(doc["text"].as_str().unwrap().contains("visible"));
-        assert!(!doc.to_string().contains("Planted"));
+        assert!(doc.to_string().contains("Planted"));
     }
     for (name, text) in [
         (
@@ -391,6 +487,7 @@ fn addresses_are_masked_in_source_and_refused_elsewhere() {
             2,
         ),
         ("a.py", "# Email: person@example.invalid\nvisible = 1", 1),
+        ("c.py", "# password: person@example.invalid", 1),
         (
             "a.ts",
             "const email = \"person@example.invalid\";\nvisible",
@@ -415,12 +512,11 @@ fn addresses_are_masked_in_source_and_refused_elsewhere() {
     let hits = run(&["eval", r#"repo.search("person@")"#, "--root", ws.path()]);
     assert_eq!(
         (&hits["total"], &hits["redactions"]),
-        (&json!(0), &json!(6))
+        (&json!(0), &json!(7))
     );
     for (name, text) in [
         ("job.log", "sent to person@example.invalid"),
         ("c.rs", "// https://user:synthetic@example.invalid"),
-        ("c.py", "# password: person@example.invalid"),
         ("c.ts", "// ghp_Planted_Canary_73 person@example.invalid"),
     ] {
         ws.write(name, text);
@@ -729,6 +825,17 @@ fn a_secret_stored_as_a_name_and_value_pair_is_withheld() {
             format!("env := []E{{{{Name: \"DB_PASSWORD\", Value: \"{pw}\"}}}}"),
         ),
     ] {
+        if matches!(file, "a.py" | "a.js" | "a.go" | "a.ts") {
+            assert_eq!(read(file, &text, true), text);
+            let expr = format!("repo.read({}).text", json!(file));
+            let strict = invoke(
+                &["eval", &expr, "--root", ws.path(), "--strict-privacy"],
+                "",
+                false,
+            );
+            assert_eq!(strict["phase"], "privacy");
+            continue;
+        }
         let err = read(file, &text, false);
         assert_eq!(err["phase"], "privacy", "{file}: {text}");
         assert!(!err.to_string().contains(&pw), "{file}: {text}");
@@ -764,6 +871,96 @@ fn an_author_address_does_not_hide_the_whole_document() {
 }
 
 #[test]
+fn source_syntax_and_ordinary_basic_prose_are_readable() {
+    let ws = Workspace::new();
+    let mut blocked = vec![];
+    for (index, (file, text)) in [
+        ("flags.rs", "pub const NETWORK_TOKEN: u32 = 13;"),
+        ("flags.rs", "pub const DNS_TOKEN: PCWSTR = w!(\"DNS\");"),
+        ("flags.rs", "pub pw_passwd: *mut c_char,"),
+        ("flags.rs", "let token = match input {"),
+        ("parse.py", "if account and password:\n    pass"),
+        ("parse.py", "elif token == 'def':\n    pass"),
+        ("parse.py", "self.password = settings['password']"),
+        ("parse.py", "user, sep, password = info.partition(':')"),
+        ("parse.py", "def request(prompt='Password: ', stream=None):"),
+        ("parse.py", "# token = 1*tchar"),
+        ("lexer.ts", "// Basic non-blocking example."),
+        ("parse.go", "// Basic configuration."),
+        ("notes.txt", "Basic non-blocking example."),
+        ("notes.txt", "Basic configuration is ready."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ws.write(file, format!("before\n{text}\nafter\n"));
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_jialat"))
+            .args([
+                "eval",
+                &format!("repo.read({file:?}).text"),
+                "--root",
+                ws.path(),
+            ])
+            .output()
+            .unwrap();
+        if !out.status.success() || !String::from_utf8_lossy(&out.stdout).contains("after") {
+            blocked.push(index);
+        }
+    }
+    assert!(blocked.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn strict_source_and_default_external_keep_literals_and_auth_headers_private() {
+    let ws = Workspace::new();
+    for (file, text, marker) in [
+        (
+            "binding.rs",
+            "pub const ACCESS_TOKEN: PCWSTR = w!(\"Canary73\");",
+            "Canary73",
+        ),
+        (
+            "binding.rs",
+            "pub const ACCOUNT_TOKEN: u64 = 12345678;",
+            "12345678",
+        ),
+        ("config.py", "if password == 'Canary73':", "Canary73"),
+        (
+            "config.py",
+            "self.password = settings['Canary73']",
+            "Canary73",
+        ),
+        ("config.py", "password = get_value('Canary73')", "Canary73"),
+        ("config.py", "# password = Canary73", "Canary73"),
+        ("notes.txt", "Authorization: Basic dGVzdDph", "dGVzdDph"),
+        ("config.ts", "// Basic dGVzdDph", "dGVzdDph"),
+        ("notes.txt", "Basic YTpi", "YTpi"),
+        ("config.env.txt", "password = 123", "123"),
+    ] {
+        ws.write(file, text);
+        let expr = format!("repo.read({file:?}).text");
+        let mut args = vec!["eval", expr.as_str(), "--root", ws.path()];
+        if file.ends_with(".rs") || file.ends_with(".py") || file.ends_with(".ts") {
+            assert_eq!(run(&args), text);
+            args.push("--strict-privacy");
+        }
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_jialat"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            !String::from_utf8_lossy(&out.stdout).contains(marker),
+            "{file}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains(marker),
+            "{file}"
+        );
+    }
+}
+
+#[test]
 fn version_pins_and_variables_in_code_are_not_secrets() {
     let ws = Workspace::new();
     for (file, text, ok) in [
@@ -778,8 +975,8 @@ fn version_pins_and_variables_in_code_are_not_secrets() {
         ("requirements.txt", "password==hunter22\n", false),
         ("requirements.txt", "password=0.14.0\n", false),
         ("requirements.txt", "password==0.14.0x9\n", false),
-        ("run.py", "# token=abcdefgh, old\n", false),
-        ("run.py", "x = \"n=1, token=abcdefgh, m\"\n", false),
+        ("run.py", "# token=abcdefgh, old\n", true),
+        ("run.py", "x = \"n=1, token=abcdefgh, m\"\n", true),
         ("app.conf", "n=1, token=abcdefgh, m=2\n", false),
     ] {
         ws.write(file, text);

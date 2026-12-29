@@ -243,6 +243,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     let extension = opts.get("--module").map(|p| module::load(p)).transpose()?;
     *phase = "source";
     let inline = cmd == "eval";
+    let program_source = inline || source == "-" || privacy::is_source(&source);
     let mut src = String::new();
     if source == "-" {
         std::io::stdin().take(262145).read_to_string(&mut src)?;
@@ -262,7 +263,11 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             "source differs from reviewed script"
         );
     }
-    privacy::text(&src)?;
+    if program_source {
+        privacy::file("script.jlt", &src)?;
+    } else {
+        privacy::external(&src)?;
+    }
     *phase = "parse";
     let mut items = syntax::parse(&src, inline)?;
     *phase = "check";
@@ -538,9 +543,13 @@ fn main() -> ExitCode {
                     ExitCode::from(2)
                 });
             }
+            // The runtime checks its final representation while it still has
+            // the invocation's source provenance. CLI metadata has none.
+            if phase != "execute" {
+                privacy::value(&value)?;
+            }
             phase = "output";
             ensure!(!answer_only || value.is_boolean(), "expected boolean");
-            privacy::value(&value)?;
             let line = json::bounded(&value, 4096)?;
             limits::finish();
             writeln!(std::io::stdout().lock(), "{line}")?;
@@ -564,6 +573,9 @@ fn main() -> ExitCode {
         info["category"] = json!(blocked.map_or("sensitiveData", |b| b.category));
         if let Some(path) = blocked.and_then(|b| b.path.as_ref()) {
             info["path"] = json!(path);
+            if let Some(line) = blocked.and_then(|b| b.line) {
+                info["line"] = json!(line);
+            }
         }
         eprintln!("{info}");
     } else {

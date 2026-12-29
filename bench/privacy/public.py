@@ -11,11 +11,14 @@ import tempfile
 import urllib.request
 
 HERE = Path(__file__).resolve().parent
-ARCHIVES = json.loads((HERE / "sources.json").read_text())
+SAMPLES = {
+    "sources": {"go": 286, "py": 227, "rs": 294, "ts": 357},
+    "extended": {"go": 223, "py": 883, "rs": 595, "ts": 251},
+}
 
 
-def files(cache):
-    for spec in ARCHIVES:
+def files(cache, sample="sources"):
+    for spec in json.loads((HERE / (sample + ".json")).read_text(encoding="utf8")):
         archive = cache / spec["archive"]
         if not archive.exists():
             cache.mkdir(parents=True, exist_ok=True)
@@ -52,8 +55,9 @@ def measure(binary, item, verbose):
         if re.search(address, copy):
             raise ValueError("source with a contact address was released")
         if changed and verbose:
-            category = json.loads(result.stderr).get("category", "blocked") if result.returncode else "redacted"
-            print("address" if contact else "ordinary", name, category, flush=True)
+            diagnostic = json.loads(result.stderr) if result.returncode else {}
+            category = diagnostic.get("category", "blocked" if refused else "redacted")
+            print("address" if contact else "ordinary", name, diagnostic.get("line", "-"), category, flush=True)
         return Path(name).suffix[1:], int(refused), int(changed and not refused)
 
 
@@ -62,19 +66,20 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--cache", type=Path, default=HERE.parents[1] / "target/privacy-lab")
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--sample", choices=SAMPLES, default="sources")
     args = parser.parse_args()
     totals = {}
     binary = args.binary.resolve(strict=True)
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         for language, refused, masked in pool.map(lambda item: measure(binary, item, args.verbose),
-                                                  files(args.cache)):
+                                                  files(args.cache, args.sample)):
             row = totals.setdefault(language, [0, 0, 0])
             for i, n in enumerate((refused, masked, 1)):
                 row[i] += n
     for language, (refused, masked, count) in sorted(totals.items()):
         print(f"{language}: {refused}/{count} refused ({100 * refused / count:.2f}%), {masked} masked")
     print("total: {}/{} refused, {} masked".format(*(sum(r[i] for r in totals.values()) for i in (0, 2, 1))))
-    if {lang: row[2] for lang, row in totals.items()} != {"go": 286, "py": 227, "rs": 294, "ts": 357}:
+    if {lang: row[2] for lang, row in totals.items()} != SAMPLES[args.sample]:
         raise ValueError("public sample changed")
     # A masked file is still usable. The target covers refusals of clean files.
     if any(refused * 200 >= count for refused, _, count in totals.values()):

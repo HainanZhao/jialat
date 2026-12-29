@@ -25,6 +25,7 @@ The project owner made these decisions. Do not reopen or work around them.
 
 - **JIALAT is a language.** Do not reduce it to a toolkit or a Python library.
 - **The license is MIT.**
+- Source code is not scanned for passwords. Private keys and known token formats are still refused in every file.
 
 Breaking changes to syntax and design are acceptable before the first stable
 release.
@@ -52,8 +53,8 @@ release.
   that says what was skipped.
 - Never repeat an external call that may already have completed. A script must
   not be able to do this through `catch` or a loop.
-- Never put secrets, or the text that matched a privacy rule, in output,
-  errors or logs.
+- Never include blocked content in output, errors or logs. A password in
+  source reaches the agent by default. Use `--strict-privacy` to scan it.
 
 ## Cross-platform rules
 

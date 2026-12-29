@@ -802,7 +802,7 @@ fn saved_scripts_infer_their_contract_and_keep_write_grants() {
     assert_eq!(invoke(&args, src, false)["phase"], "execute");
     for invalid in [
         "return { n: 1, n: 2 }",
-        "return { h: repo.search(\"x\") }",
+        "return json.encode({ h: repo.search(\"x\") })",
         "task explicit() needs r: ReadDir {return { rows: r.files() }}",
     ] {
         assert_eq!(invoke(&["inspect", "-"], invalid, false)["phase"], "check");
@@ -1682,7 +1682,10 @@ fn blocked(args: &[&str], src: &str) {
     assert_eq!(error["phase"], "privacy");
     assert_eq!(error["error"], "sensitive data blocked");
     assert!(error["category"].is_string());
-    assert!(error.get("line").is_none());
+    if let Some(line) = error.get("line") {
+        assert!(error["path"].is_string());
+        assert!(line.as_u64().is_some_and(|n| n > 0));
+    }
 }
 
 #[test]
@@ -2990,6 +2993,7 @@ fn proposal_checks_approval_and_withdrawal_without_touching_the_checkout() {
     ws.write("private", "hello\npassword=synthetic");
     ws.write("ambiguous", "aaa");
     ws.write("label", "passXsynthetic");
+    ws.write("demo.py", "password = 'before'\n");
     ws.write("binary", b"hello\0");
     symlink("other", ws.0.join("link")).unwrap();
     git(&["add", "-f", "."]);
@@ -2997,6 +3001,7 @@ fn proposal_checks_approval_and_withdrawal_without_touching_the_checkout() {
     ws.write("other", "staged");
     git(&["add", "other"]);
     ws.write(name, "local changes");
+    ws.write("demo.py", "password = 'worktree'\n");
     let before = git(&["status", "--porcelain"]);
     let base = git(&["rev-parse", "HEAD"]);
     let evaluate = |expr: &str, flags: &[&str], ok: bool| {
@@ -3102,6 +3107,45 @@ fn proposal_checks_approval_and_withdrawal_without_touching_the_checkout() {
     withdraw(&proposal, false);
     assert_eq!(git(&["rev-parse", &reference]).trim(), second["commit"]);
     withdraw(&second, true);
+    let diff = evaluate(r#"git.diff("demo.py")"#, &["--allow", "git.diff"], true);
+    assert!(diff["text"]
+        .as_str()
+        .unwrap()
+        .contains("password = 'worktree'"));
+    let source_edit = r#"git.plan("demo.py","password = 'before'","password = 'after'")"#;
+    let plan = evaluate(source_edit, &["--allow", "git.plan"], true);
+    assert_eq!(
+        evaluate(
+            source_edit,
+            &["--allow", "git.plan", "--strict-privacy"],
+            false
+        )["phase"],
+        "privacy"
+    );
+    let proposal = evaluate(
+        &source_edit.replace("git.plan", "git.propose"),
+        &[
+            "--allow",
+            "git.propose",
+            "--approve-edit",
+            plan["id"].as_str().unwrap(),
+        ],
+        true,
+    );
+    assert_eq!(
+        git(&[
+            "show",
+            &format!("{}:demo.py", proposal["commit"].as_str().unwrap())
+        ]),
+        "password = 'after'\n"
+    );
+    withdraw(&proposal, true);
+    assert_eq!(git(&["status", "--porcelain"]), before);
+    let joined = r#"git.plan("demo.py","before","pass" + "word=assembled")"#;
+    assert_eq!(
+        evaluate(joined, &["--allow", "git.plan"], false)["phase"],
+        "privacy"
+    );
     // Several edits form one commit. Their order does not affect approval.
     let change = |path: &str, old: &str, new: &str| {
         format!("FileEdit {{ path: {path:?}, old: {old:?}, replacement: {new:?} }}")

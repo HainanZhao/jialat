@@ -4,7 +4,7 @@ mod source;
 use anyhow::Result;
 use regex::Regex;
 use serde_json::Value;
-pub use source::{screen, View};
+pub use source::{is_source, screen, Sources, View};
 use std::{
     fmt,
     sync::{
@@ -25,12 +25,14 @@ fn strict() -> bool {
 pub struct Blocked {
     pub category: &'static str,
     pub path: Option<String>,
+    pub line: Option<usize>,
 }
 impl Blocked {
     pub fn new(category: &'static str) -> Self {
         Self {
             category,
             path: None,
+            line: None,
         }
     }
     pub fn at(&mut self, path: &str) {
@@ -38,7 +40,9 @@ impl Blocked {
             && !path.chars().any(char::is_control)
             && !path.starts_with('/')
             && !path.contains([':', '\\'])
-            && !path.split('/').any(|p| matches!(p, "" | "." | ".."))
+            && !path
+                .split('/')
+                .any(|p| matches!(p, "" | "." | "..") || protected(p))
             && text(path).is_ok()
         {
             self.path = Some(path.into());
@@ -56,7 +60,7 @@ impl std::error::Error for Blocked {}
 #[derive(Clone, Copy, PartialEq)]
 enum Origin {
     // A file with a supported source extension, including its comments.
-    Source(source::Language),
+    Source,
     // Configuration, logs, child output and provider replies. A bare word
     // after a label is a secret here, never an identifier.
     External,
@@ -165,10 +169,12 @@ static CREDENTIAL: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
         r"(?i-u)(?:-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY|PuTTY-User-Key-File-[0-9]+:|",
         r"bearer[ \t]+[a-z0-9._+/=-]{8,}|://[^/\s:@]+:[^\s/@]+@|",
         r"(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[a-z0-9_-]{12,}|",
-        r"(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{6,}\.[a-z0-9_-]{6,}|",
-        r"--(?:password|token|api-key|secret)\s+\S+)"
+        r"(?:AKIA|ASIA)[A-Z0-9]{16}|eyJ[a-z0-9_-]{6,}\.[a-z0-9_-]{6,}\.[a-z0-9_-]{6,})"
     ))
     .unwrap()
+});
+static ARGUMENT: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+    regex::bytes::Regex::new(r"(?i-u)--(?:password|token|api-key|secret)\s+\S+").unwrap()
 });
 static EMAIL_PATTERN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i-u)[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}").unwrap());
@@ -184,7 +190,30 @@ static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static BASIC: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i-u)basic[ \t]+([a-z0-9._+/=-]{8,})").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i-u)basic[ \t]+([a-z0-9._+/=-]{4,})").unwrap());
+
+fn basic_payload(payload: &str) -> bool {
+    use base64::{
+        engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
+        Engine,
+    };
+    // A period or comma at the end of prose is not part of the credentials.
+    // Keep memory bounded even for a long unbroken input.
+    let bytes = payload.trim_end_matches(['.', '=']).as_bytes();
+    let mut decoded = [0u8; 768];
+    for chunk in bytes.chunks(1024) {
+        let Ok(n) = STANDARD_NO_PAD
+            .decode_slice(chunk, &mut decoded)
+            .or_else(|_| URL_SAFE_NO_PAD.decode_slice(chunk, &mut decoded))
+        else {
+            return false;
+        };
+        if decoded[..n].contains(&b':') {
+            return true;
+        }
+    }
+    false
+}
 
 // Sixteen digits are common in numeric code. Require an issuer prefix and a
 // valid check digit before calling them a card number.
@@ -201,12 +230,13 @@ fn payment_card(digits: &[u8]) -> bool {
     matches!(digits.first(), Some(b'2'..=b'6')) && sum.is_multiple_of(10)
 }
 
-// On long inputs, a single negative scan can rule out all five pattern
+// On long inputs, a single negative scan can rule out the pattern
 // families. Use the exact classifiers' expressions. Any potential match
 // takes the full path, in the original priority order, on the entire text.
 static PATTERNS: LazyLock<regex::bytes::RegexSet> = LazyLock::new(|| {
     regex::bytes::RegexSet::new([
         CREDENTIAL.as_str(),
+        ARGUMENT.as_str(),
         BASIC.as_str(),
         EMAIL_PATTERN.as_str(),
         PERSONAL.as_str(),
@@ -214,10 +244,26 @@ static PATTERNS: LazyLock<regex::bytes::RegexSet> = LazyLock::new(|| {
     ])
     .expect("screening expressions")
 });
+static SOURCE_PATTERNS: LazyLock<regex::bytes::RegexSet> = LazyLock::new(|| {
+    regex::bytes::RegexSet::new([
+        CREDENTIAL.as_str(),
+        EMAIL_PATTERN.as_str(),
+        PERSONAL.as_str(),
+    ])
+    .expect("source screening expressions")
+});
 
-fn category(text: &str, origin: Origin) -> Option<&'static str> {
+type Finding = (&'static str, Option<usize>);
+
+fn category(text: &str, origin: Origin) -> Option<Finding> {
     if text.len() < 4 {
         return None;
+    }
+    if origin == Origin::Source {
+        if text.len() >= 256 * 1024 && !SOURCE_PATTERNS.is_match(text.as_bytes()) {
+            return None;
+        }
+        return pattern_category(text, origin);
     }
     if text.len() < 256 * 1024 || PATTERNS.is_match(text.as_bytes()) {
         if let Some(reason) = pattern_category(text, origin) {
@@ -226,22 +272,25 @@ fn category(text: &str, origin: Origin) -> Option<&'static str> {
     }
     // A secret stored apart from its name matches none of these patterns, so
     // the combined scan above can never rule it out.
-    pairs::found(text, origin != Origin::External).then_some("literalCredential")
+    pairs::found(text, origin != Origin::External).then_some(("literalCredential", None))
 }
 
-fn pattern_category(text: &str, origin: Origin) -> Option<&'static str> {
+fn pattern_category(text: &str, origin: Origin) -> Option<Finding> {
     if let Some(hit) = CREDENTIAL.find(text.as_bytes()) {
-        return Some(
+        return Some((
             if hit.as_bytes().starts_with(b"-----") || hit.as_bytes().starts_with(b"PuTTY") {
                 "privateKey"
             } else {
                 "credential"
             },
-        );
+            Some(hit.start()),
+        ));
     }
-    // Avoid treating ordinary prose such as "basic arithmetic" as a header.
-    if text.len() >= 14
-        && BASIC.captures_iter(text).any(|m| {
+    if origin != Origin::Source {
+        if let Some(hit) = ARGUMENT.find(text.as_bytes()) {
+            return Some(("credential", Some(hit.start())));
+        }
+        if let Some(hit) = BASIC.captures_iter(text).find(|m| {
             let hit = m.get(0).unwrap();
             let prefix = text[..hit.start()]
                 .rsplit(['\n', '\r'])
@@ -250,47 +299,59 @@ fn pattern_category(text: &str, origin: Origin) -> Option<&'static str> {
                 .trim_end();
             let payload = &m[1];
             let tail = &text[hit.end()..];
+            if basic_payload(payload) {
+                return true;
+            }
+            if payload.len() < 8 {
+                return false;
+            }
             let sentence = tail
                 .strip_prefix(' ')
                 .and_then(|s| s.chars().next())
                 .is_some_and(|ch| ch.is_ascii_alphabetic())
-                || tail.starts_with(": ");
-            let prose = payload.bytes().all(|b| b.is_ascii_alphabetic())
-                && payload.bytes().skip(1).all(|b| b.is_ascii_lowercase())
-                && !prefix.ends_with([':', '=', '"', '\''])
+                || tail.starts_with(": ")
+                || tail.starts_with(":\n")
+                || tail.starts_with(":\r");
+            let word = payload.trim_end_matches('.');
+            let prose = word.split('-').all(|s| {
+                !s.is_empty()
+                    && s.bytes().all(|b| b.is_ascii_alphabetic())
+                    && s.bytes().skip(1).all(|b| b.is_ascii_lowercase())
+            }) && !prefix.ends_with([':', '=', '"', '\''])
                 && (sentence
                     || prefix.contains("//")
                     || prefix.contains("\"\"\"")
                     || prefix.ends_with("/*")
                     || !prefix.is_empty() && !tail.trim().is_empty());
             strict() || !prose
-        })
-    {
-        return Some("credential");
+        }) {
+            return Some(("credential", Some(hit.get(0).unwrap().start())));
+        }
     }
-    if (text.contains('@') && EMAIL_PATTERN.is_match(text))
-        || (text.len() >= 9
-            && PERSONAL.find_iter(text).any(|m| {
-                // Decimal fractional digits are not a standalone card number.
-                let prefix = &text.as_bytes()[..m.start()];
-                let digits: Vec<u8> = m.as_str().bytes().filter(u8::is_ascii_digit).collect();
-                strict()
-                    || digits.len() != 16
-                    || m.as_str().starts_with('+')
-                    || payment_card(&digits)
-                        && !(m.as_str().len() == 16
-                            && matches!(prefix, [.., d, b'.'] if d.is_ascii_digit()))
-            }))
-    {
-        return Some("personalData");
+    if text.contains('@') {
+        if let Some(hit) = EMAIL_PATTERN.find(text) {
+            return Some(("personalData", Some(hit.start())));
+        }
     }
-    if text.contains(':') || text.contains('=') {
-        let mut context = source::Context::new(text, origin);
-        if LABEL
+    if let Some(hit) = PERSONAL.find_iter(text).find(|m| {
+        // Decimal fractional digits are not a standalone card number.
+        let prefix = &text.as_bytes()[..m.start()];
+        let digits: Vec<u8> = m.as_str().bytes().filter(u8::is_ascii_digit).collect();
+        strict()
+            || digits.len() != 16
+            || m.as_str().starts_with('+')
+            || payment_card(&digits)
+                && !(m.as_str().len() == 16
+                    && matches!(prefix, [.., d, b'.'] if d.is_ascii_digit()))
+    }) {
+        return Some(("personalData", Some(hit.start())));
+    }
+    if origin != Origin::Source && (text.contains(':') || text.contains('=')) {
+        if let Some(hit) = LABEL
             .find_iter(text)
-            .any(|hit| strict() || !context.declaration(hit))
+            .find(|hit| strict() || !source::declaration(text, *hit, origin == Origin::Released))
         {
-            return Some("literalCredential");
+            return Some(("literalCredential", Some(hit.start())));
         }
     }
     None
@@ -377,8 +438,10 @@ fn check(s: &str, origin: Origin) -> Result<()> {
 }
 
 fn check_text(s: &str, origin: Origin) -> Result<()> {
-    if let Some(reason) = category(s, origin) {
-        return Err(Blocked::new(reason).into());
+    if let Some((reason, at)) = category(s, origin) {
+        let mut blocked = Blocked::new(reason);
+        blocked.line = at.map(|i| memchr::memchr_iter(b'\n', &s.as_bytes()[..i]).count() + 1);
+        return Err(blocked.into());
     }
     // Detect escaped ASCII labels and addresses without allocating an
     // entire JSON tree just because the file contains escaped Unicode.
@@ -396,7 +459,7 @@ fn check_text(s: &str, origin: Origin) -> Result<()> {
             }
         }
         normalized.push_str(rest);
-        if let Some(reason) = category(&normalized, origin) {
+        if let Some((reason, _)) = category(&normalized, origin) {
             return Err(Blocked::new(reason).into());
         }
     }
@@ -404,15 +467,18 @@ fn check_text(s: &str, origin: Origin) -> Result<()> {
 }
 
 pub fn value(data: &Value) -> Result<()> {
-    check_value(data, Origin::Released)
+    check_value(data, Origin::Released, None)
 }
 
 pub fn external_value(data: &Value) -> Result<()> {
-    check_value(data, Origin::External)
+    check_value(data, Origin::External, None)
 }
 
-fn check_value(data: &Value, origin: Origin) -> Result<()> {
+fn check_value(data: &Value, origin: Origin, sources: Option<&Sources>) -> Result<()> {
     match data {
+        Value::String(s) if sources.is_some_and(|known| known.contains(s)) => {
+            check(s, Origin::Source)?
+        }
         Value::String(s) => check(s, origin)?,
         Value::Object(map) => {
             if pairs::object(map) {
@@ -422,7 +488,7 @@ fn check_value(data: &Value, origin: Origin) -> Result<()> {
                 if KEY.is_match(key) || check(key, origin).is_err() {
                     return Err(Blocked::new("sensitiveField").into());
                 }
-                check_value(item, origin)?;
+                check_value(item, origin, sources)?;
             }
         }
         Value::Array(items) => {
@@ -430,7 +496,7 @@ fn check_value(data: &Value, origin: Origin) -> Result<()> {
                 return Err(Blocked::new("sensitiveField").into());
             }
             for item in items {
-                check_value(item, origin)?;
+                check_value(item, origin, sources)?;
             }
         }
         Value::Number(n)
@@ -469,7 +535,7 @@ fn combined_scan_agrees_with_full_classification() {
                 source::origin("test.rs"),
             ] {
                 let expected = pattern_category(&long, origin);
-                if blocked {
+                if blocked && origin != Origin::Source {
                     assert!(expected.is_some())
                 }
                 assert_eq!(category(&long, origin), expected);

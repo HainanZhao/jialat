@@ -105,7 +105,6 @@ fn position(source: &str, old: &str, replacement: &str) -> Result<usize> {
         !source.contains('\0') && !replacement.contains('\0'),
         "binary edits unsupported"
     );
-    privacy::text(source)?;
     let at = source.find(old).context("edit text not found")?;
     // str::matches skips overlaps such as "aa" in "aaa".
     let next = at + old.chars().next().unwrap().len_utf8();
@@ -128,7 +127,12 @@ impl Git {
 
     /// Plan or publish one change to any number of places in one commit.
     /// Every edit is matched against HEAD, so their order has no effect.
-    pub fn edit(&self, mut edits: Vec<Edit>, publish: bool) -> Result<Value> {
+    pub fn edit(
+        &self,
+        mut edits: Vec<Edit>,
+        publish: bool,
+        sources: &mut privacy::Sources,
+    ) -> Result<Value> {
         ensure!(edits.len() <= MAX_EDITS, "more than {MAX_EDITS} edits");
         let mut size = 0;
         for edit in &edits {
@@ -202,6 +206,9 @@ impl Git {
             );
             privacy::file(path, &changed)?;
             for (edit, at) in group.iter().zip(found) {
+                if privacy::is_source(path) {
+                    sources.remember(&edit.old);
+                }
                 let prefix = &text[..at];
                 let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
                 let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
@@ -216,7 +223,7 @@ impl Git {
         plan["id"] = json!(id);
         plan["base"] = json!(base);
         plan["also"] = json!(places);
-        privacy::value(&plan)?;
+        sources.value(&plan)?;
         crate::json::bounded(&plan, limit)?;
         if !publish {
             return Ok(plan);
@@ -289,7 +296,8 @@ fn exact_replacement_counts_overlapping_unicode_matches() {
 fn never_remove_the_label_that_protects_a_hidden_literal() {
     let source = "let password = \"Planted_Canary_73\";\nlet visible = 1;";
     for old in ["password", "visible", "Planted_Canary_73", "absent"] {
-        assert!(position(source, old, "caption")
+        assert!(privacy::file("settings.ini", source)
+            .and_then(|_| position(source, old, "caption"))
             .unwrap_err()
             .is::<privacy::Blocked>());
     }

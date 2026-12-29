@@ -11,6 +11,7 @@ const MAX_ROWS: usize = 20;
 // Bounds for a script that visits every match.
 const MAX_HITS: usize = 100_000;
 const MAX_HIT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SKIPS: usize = 10_000;
 
 fn metadata_name(name: &str) -> bool {
     [".git", ".hg", ".svn"]
@@ -75,16 +76,52 @@ pub struct Search {
     pub total: u64,
     pub rows: Vec<Value>,
     pub binary: u64,
+    pub invalid_utf8: u64,
+    pub hidden_paths: u64,
     pub redactions: usize,
     pub protected: u64,
     // Every match with its whole line, present only when the script visits them.
     items: Vec<Value>,
     item_bytes: usize,
     all: std::rc::Rc<Value>,
-    // A few files that were left out because of their contents.
-    pub skipped: Vec<String>,
+    skipped: Vec<Value>,
+    skip_overflow: bool,
 }
 impl Search {
+    pub fn remember_sources(&self, sources: &mut privacy::Sources) {
+        for (rows, key) in [
+            (&self.rows[..], "snippet"),
+            (
+                self.all.as_array().map(Vec::as_slice).unwrap_or_default(),
+                "text",
+            ),
+        ] {
+            for row in rows {
+                if row["path"].as_str().is_some_and(privacy::is_source) {
+                    if let Some(text) = row[key].as_str() {
+                        sources.remember(text);
+                    }
+                }
+            }
+        }
+    }
+    pub fn incomplete(&self) -> bool {
+        self.protected != 0 || self.binary != 0 || self.invalid_utf8 != 0 || self.redactions != 0
+    }
+    pub fn exclusions(&self) -> Result<Value> {
+        ensure!(
+            !self.skip_overflow,
+            "more than {MAX_SKIPS} skipped files. Narrow inFiles"
+        );
+        Ok(Value::Array(self.skipped.clone()))
+    }
+    pub fn examples(&self) -> Vec<&str> {
+        self.skipped
+            .iter()
+            .take(3)
+            .filter_map(|v| v["path"].as_str())
+            .collect()
+    }
     pub fn matches(&self) -> Result<std::rc::Rc<Value>> {
         ensure!(
             self.total <= MAX_HITS as u64,
@@ -147,6 +184,9 @@ pub fn search(
         out: Search::default(),
     };
     scan.walk(root, "", 0)?;
+    scan.out
+        .skipped
+        .sort_unstable_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
     let items = std::mem::take(&mut scan.out.items);
     scan.out.all = std::rc::Rc::new(Value::Array(items));
     Ok(scan.out)
@@ -175,8 +215,9 @@ impl Scan<'_> {
             if metadata_name(&name) || ty.is_symlink() || !(ty.is_dir() || ty.is_file()) {
                 continue;
             }
-            if privacy::protected(&name) || privacy::sensitive(&name) {
+            if privacy::path(&name).is_err() {
                 self.out.protected += 1;
+                self.out.hidden_paths += 1;
                 continue;
             }
             entries.push((name, ty.is_dir()));
@@ -234,9 +275,17 @@ impl Scan<'_> {
         Ok(())
     }
 
-    fn skip(&mut self, path: &str) {
-        if self.out.skipped.len() < 3 {
-            self.out.skipped.push(path.to_owned());
+    fn skip(&mut self, path: &str, category: &'static str, line: Option<usize>) {
+        let mut safe = privacy::Blocked::new(category);
+        safe.at(path);
+        if safe.path.is_none() {
+            self.out.hidden_paths += 1;
+        } else if self.out.skipped.len() >= MAX_SKIPS {
+            self.out.skip_overflow = true;
+        } else {
+            self.out
+                .skipped
+                .push(json!({"path":path,"category":category,"line":line}));
         }
     }
 
@@ -246,14 +295,20 @@ impl Scan<'_> {
         let data = load(dir, name, MAX_FILE)?;
         if data.contains(&0) {
             self.out.binary += 1;
-            self.skip(path);
+            self.skip(path, "binary", None);
             return Ok(());
         }
-        let view = match privacy::screen(path, String::from_utf8(data).context("invalid UTF-8")?) {
+        let Ok(text) = String::from_utf8(data) else {
+            self.out.invalid_utf8 += 1;
+            self.skip(path, "invalidUtf8", None);
+            return Ok(());
+        };
+        let view = match privacy::screen(path, text) {
             Ok(view) => view,
             Err(error) if error.is::<privacy::Blocked>() => {
                 self.out.protected += 1;
-                self.skip(path);
+                let blocked = error.downcast_ref::<privacy::Blocked>().unwrap();
+                self.skip(path, blocked.category, blocked.line);
                 return Ok(());
             }
             Err(error) => return Err(error),
@@ -364,22 +419,35 @@ pub fn files(root: &Dir, pattern: &str, minimum: i64) -> Result<Value> {
     Ok(Value::Array(scan.out.rows))
 }
 
-pub fn write_json(root: &Dir, name: &str, value: &Value) -> Result<()> {
+pub fn write_json(root: &Dir, name: &str, value: &Value, sources: &privacy::Sources) -> Result<()> {
     ensure!(
         name.ends_with(".json") && name.len() > 5 && !name.contains(['/', '\\', ':', '\0']),
         "expected a single .json filename"
     );
-    privacy::value(value)?;
-    create(root, name, &serde_json::to_vec(value)?)
+    sources.value(value)?;
+    checked_parts(name)?;
+    let bytes = serde_json::to_vec(value)?;
+    if let Err(err) = privacy::text(std::str::from_utf8(&bytes)?) {
+        let mut check = value.clone();
+        if !sources.hide_checked(&mut check) {
+            return Err(err);
+        }
+        privacy::text(&serde_json::to_string(&check)?)?;
+    }
+    write_bytes(root, name, &bytes)
 }
-pub fn create(root: &Dir, name: &str, bytes: &[u8]) -> Result<()> {
-    use std::io::Write;
+pub fn create(root: &Dir, name: &str, bytes: &[u8], sources: &privacy::Sources) -> Result<()> {
     ensure!(
         checked_parts(name)?.len() == 1 && !name.ends_with([' ', '.']),
         "expected one filename"
     );
 
-    privacy::text(std::str::from_utf8(bytes)?)?;
+    let text = std::str::from_utf8(bytes)?;
+    sources.text(text)?;
+    write_bytes(root, name, bytes)
+}
+fn write_bytes(root: &Dir, name: &str, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
     publish(root, name, |file| file.write_all(bytes))
 }
 

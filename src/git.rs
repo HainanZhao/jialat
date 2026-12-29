@@ -159,7 +159,12 @@ impl Git {
         paths.dedup();
         Ok(json!(paths))
     }
-    pub fn diff(&self, path: &str, staged: bool) -> Result<Value> {
+    pub fn diff(
+        &self,
+        path: &str,
+        staged: bool,
+        sources: &mut crate::privacy::Sources,
+    ) -> Result<Value> {
         ensure!(
             path == "."
                 || (!path.contains(['\\', ':', '\0'])
@@ -181,12 +186,16 @@ impl Git {
         let raw = self.run(&names)?;
         let mut fields = raw.split_terminator('\0');
         let mut paths = Vec::new();
+        let mut source_only = !raw.is_empty();
         while let Some(status) = fields.next() {
             if status.starts_with(['R', 'C']) {
-                crate::privacy::path(fields.next().context("missing Git origin path")?)?;
+                let old = fields.next().context("missing Git origin path")?;
+                crate::privacy::path(old)?;
+                source_only &= crate::privacy::is_source(old);
             }
             let name = fields.next().context("missing Git path")?;
             crate::privacy::path(name)?;
+            source_only &= crate::privacy::is_source(name);
             paths.push(name);
         }
         // Hunk context alone may omit a private key header. Request enough
@@ -195,11 +204,12 @@ impl Git {
         let mut full = args.clone();
         full.extend(["--unified=4194304", "--", path]);
         let context = self.run(&full)?;
-        // One patch can mix file types, so check it under each file's rule.
-        for path in &paths {
-            crate::privacy::file(path, &context)?;
+        // A mixed or renamed patch takes the stricter policy.
+        if source_only {
+            crate::privacy::file(paths[0], &context)?;
+        } else {
+            crate::privacy::external(&context)?;
         }
-        crate::privacy::text(&context)?;
         args.extend(["--", path]);
         let patch = self.run(&args)?;
         // Headers and full before/after object IDs must describe the same
@@ -212,6 +222,10 @@ impl Git {
             identities(&context).eq(identities(&patch)),
             "Git diff changed while screening"
         );
+        if source_only {
+            crate::privacy::file(paths[0], &patch)?;
+            sources.remember(&patch);
+        }
         Ok(json!({"paths":paths,"text":patch}))
     }
 }
