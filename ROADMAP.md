@@ -20,12 +20,24 @@ SSH as experimental until their integration tests pass on disposable hosts.
 - [x] Test extracted unsigned candidates and audit locked dependencies in [CI](.github/workflows/check.yml).
 - [x] Apply a host deadline and optional peak resident memory checks on macOS and Linux. Exercise nested allocations and prevent later writes after a budget failure.
 
-### Before tagging a stable CLI
+### Release plan for stable 0.3
 
-1. **Bound each run.** Cover Windows memory monitoring. Measure watchdog overshoot under load and test host-enforced limits for children and uninterruptible filesystem calls on isolated hosts.
-2. **Verify correctness and privacy.** Compare native and interpreted outcomes across generated inputs. Exercise malformed source, deep records, file rotation, aliases and sensitive data in every adapter. Require controlled errors and no partial answers.
-3. **Test adapters independently.** Exercise cron conflicts and rollback on disposable hosts. Repeat the loopback SSH checks against an independent host. Document supported filesystems, missing sensors and platform-specific limitations.
-4. **Qualify a release.** Require a green Linux, Windows and macOS matrix for the exact commit. Verify the license and bundled dependency notices, sign packages, and check installation, upgrade and rollback on clean hosts. Keep a tested previous binary available.
+Every gate must pass on the same commit. Record the command and the result for each one. A missed gate blocks the release. Never lower a gate to pass it.
+
+| Work | Gate |
+| --- | --- |
+| **1. First attempts.** Fix the causes found in the pilot: early returns, reserved type names and growing an array in a loop. | At least 95% of open-task trials pass on the first attempt. No wrong answer exits with status 0. |
+| **2. Comparison with Python.** Run paired trials on the open tasks, then the five held-back tasks. | The [0.3 criteria](#stable-03-release-criteria): at least equal first-attempt success and strictly fewer total tokens. |
+| **3. Loop speed.** Remove per-iteration allocation, store records in columns, then compile integer, boolean and record loops. | Each typed loop beats the same loop inside a Python function at 1,000 and 1,000,000 items. Results and errors match the interpreter on generated inputs. |
+| **4. Secret screening.** Cut refusals of ordinary source. | No planted secret is released. Fewer than 0.5% of ordinary files are refused per language, on the pinned sample and on source not used in development. |
+| **5. Run limits and robustness.** Monitor memory on Windows. Measure deadline and memory overshoot under load. Generate malformed source, deep records and rotated files. | Every failure is a controlled error, never a crash, a hang or a partial answer. Limits work on all three platforms, with overshoot documented. |
+| **6. Scope.** Mark cron, SSH and CPU temperature as experimental in the CLI, `jialat tools` and the guide. | No stability promise covers them. Their operations stay ungranted by default. |
+| **7. Packaging.** Build archives for all three platforms from a tag, with checksums, build provenance and dependency notices. | Install, upgrade and rollback pass on clean runners. The archive matches its checksum and provenance. |
+| **8. Release candidate.** Freeze the commit and refresh every published measurement. | All CI jobs pass for the exact commit. The project owner approves the release. |
+
+Items 1, 3, 4, 5, 6 and 7 can proceed in parallel. Run the held-back tasks once, on the release candidate. If they lead to a change, replace them before the next attempt.
+
+Not required for 0.3: edits across several files, retained output, imports, authenticated MCP servers, new scheduling backends and OS code-signing certificates.
 
 ### Agent workflow progress
 
