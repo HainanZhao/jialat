@@ -73,9 +73,9 @@ These are conservative filters. They can flag harmless labels or long numbers, a
 
 ## Boolean answers
 
-\`jialat ask examples/oversized.jlt --root ./build --allow repo.files\` returns whether a visible file is over the example’s size budget. The command requires an exact permission header and an explicit host allowlist. Only workspace reads and pure operations are available. The checker rejects other return types before opening the workspace. On failure stdout stays empty, the exit code is 1 and stderr contains a fixed error. A search with binary or sensitive exclusions fails instead of returning a potentially misleading negative. File enumeration still considers only visible files.
+`jialat ask examples/oversized.jlt --root ./build --allow repo.files` returns whether a visible file is over the example’s size budget. The command requires an exact permission header and an explicit host allowlist. Only workspace reads and pure operations are available. The checker rejects other return types before opening the workspace. On failure stdout stays empty, the exit code is 1 and stderr contains a fixed error. A search with binary or sensitive exclusions fails instead of returning a potentially misleading negative. File enumeration still considers only visible files.
 
-This limits the response size and type. Repeated yes-or-no questions can still reveal data. Pin the reviewed script with \`--reviewed\`, control the arguments and limit the number of calls. Avoid granting a general shell alongside a restricted question.
+This limits the response size and type. Repeated yes-or-no questions can still reveal data. Pin the reviewed script with `--reviewed`, control the arguments and limit the number of calls. Avoid granting a general shell alongside a restricted question.
 
 ## Implemented language
 
@@ -245,3 +245,13 @@ python3 tools/acceptance.py target/release/jialat
 On Windows the native Cargo build produces `target\release\jialat.exe`. The optional [acceptance driver](tools/acceptance.py) uses Python's standard library to run the child with an empty PATH and check its answers. The [Rust integration tests](tests/cli.rs) also clear PATH, including checks for malformed data, rejected access, links on Unix, previews, ignore rules, input over stdin and a generated function called twice with different arguments.
 
 The prototype has no global execution deadline or memory budget. Use trusted scripts and inputs.
+
+### Test an unsigned release candidate
+
+On a native 64-bit build host with Rust 1.101.0 and Python 3.9 or newer, run
+`python3 -B tools/package.py`. It builds the locked release with local build
+paths remapped, packages the executable, runtime guide and smoke examples,
+then verifies the ZIP and runs the extracted executable from a clean directory
+with an empty PATH. The ZIP and its SHA-256 sidecar appear under `dist/`
+only after the checks pass. The checksum detects changes against a trusted
+digest. Publishing and signing are separate release steps.

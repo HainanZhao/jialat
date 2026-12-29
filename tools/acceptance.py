@@ -12,7 +12,7 @@ from time import perf_counter_ns
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def main(binary):
+def main(binary, project=ROOT):
     env = dict(os.environ, PATH="")
     with TemporaryDirectory(prefix="jialat acceptance ") as temp:
         root = Path(temp)
@@ -38,7 +38,7 @@ def main(binary):
             for name in order:
                 args, expected = cases[name]
                 start = perf_counter_ns()
-                out = subprocess.run([binary, *args], cwd=ROOT, env=env, capture_output=True,
+                out = subprocess.run([binary, *args], cwd=project, env=env, capture_output=True,
                                      timeout=30, check=True)
                 times[name].append((perf_counter_ns()-start)/1e6)
                 if expected is not None and json.loads(out.stdout) != expected:

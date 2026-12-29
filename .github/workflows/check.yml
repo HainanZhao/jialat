@@ -1,5 +1,10 @@
 name: Native checks
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
+concurrency:
+  group: native-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  TOOLCHAIN: "1.101.0"
 permissions:
   contents: read
 jobs:
@@ -11,14 +16,24 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: rustup update stable --no-self-update
-      - run: rustup default stable
-      - run: rustup component add rustfmt clippy
+      - run: rustup toolchain install ${{ env.TOOLCHAIN }} --no-self-update --profile minimal --component rustfmt,clippy
+      - run: rustup default ${{ env.TOOLCHAIN }}
       - run: cargo fmt --check
       - run: cargo clippy --release --locked --all-targets -- -D warnings
       - run: cargo test --release --locked
       - run: python3 -B -m unittest discover -s tools
-      - run: python3 -B tools/acceptance.py target/release/jialat${{ runner.os == 'Windows' && '.exe' || '' }}
+      - run: python3 -B tools/package.py
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install ${{ env.TOOLCHAIN }} --no-self-update --profile minimal
+      - run: rustup default ${{ env.TOOLCHAIN }}
+      - run: cargo install cargo-audit --version 0.23.0 --locked --no-default-features
+      - run: cargo audit
