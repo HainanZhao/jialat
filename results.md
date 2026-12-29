@@ -78,3 +78,30 @@ src/module0/parser.ts
 ```
 
 Only choose grouping when it reduces the displayed payload. Keep all detail on the host. Omitted fields or collapsed evidence need an explicit expansion route, such as the session binding or a retained result reference. A model can request an unfiltered view of that result without executing the command again. Respect capture limits, redaction and access checks in every view. A failed filter falls back to original output within the presentation budget, with its real exit status. If the source itself was incomplete, mark it as such.
+
+## Proposed retained command output
+
+This is a design for review after the privacy changes. The current CLI has no persistent output store. A direct result above 4,096 encoded bytes can still fail at rendering. Today a script can select the exit status and relevant lines before returning.
+
+### Separate completion, capture and display
+
+Record the actual process outcome once. A nonzero child exit is a result. A failed launch has no child status. Report timeout, signal, capture completeness, preview truncation and retention availability independently. Preserve these facts even if formatting, storage or later retrieval fails. Never turn a storage error into a retryable launch error.
+
+Keep the typed result available for local filtering. When a script returns a full run, reserve space in the 4,096-byte JSON budget for status, omitted counts and retrieval references before adding evidence. Consider both streams. Prefer an actionable error on stderr to repeated progress on stdout. Label every preview with its stream. Use the smaller lossless representation when all content fits. A projection such as a count should still return only the requested value.
+
+For tests, show bounded failure records with name, relative path, line and message. Leave unavailable locations null. Include total and shown counts when known. Recognized counts without named failures do not imply that failure evidence exists. For an unrecognized report, preserve the status and null counts, mark the format unrecognized and show a screened tail from both streams. A setup crash cannot become a passing suite. A skipped empty target set launches nothing and has no output reference.
+
+### What may be retained
+
+1. Process the two complete streams in memory before extracting diagnostics or selecting pages. Apply the command-output privacy policy, including cross-line and cross-stream checks. Source-code exceptions do not apply to logs. If either stream is unsafe, invalid text or incomplete, withhold both bodies and references. Return safe status and the reason. Never spool raw input to disk.
+2. A trusted host owns the session and store outside any project or script-accessible directory. Use private directories and files, verify ownership and access controls, and reject links and unexpected file types. Require equivalent restrictive ACLs on Windows. Use authenticated encryption with a host-held session key isolated from scripts and children. If that isolation is unavailable, disable persistence and report it. Directory modes alone cannot isolate same-user children.
+3. Publish screened records atomically under random opaque IDs, one per stream. Bind each record to the host user, session, workspace identity, original data scope, stream, policy version and expiry. Keep keys and host credentials out of arguments, inherited environments, records and logs. A reference alone grants no access.
+4. Proposed limits are 128 KiB per captured stream, 16 MiB per session, 64 MiB per user and a 15-minute absolute lifetime. Reserve quota for both streams before publication, synchronize writers, prune expired entries on access and purge at session close. Expiry never extends on read. Surface quota or disk failures without discarding the child status.
+
+### Read without running again
+
+The proposed `output.read(reference, first, count)` requires explicit read permission and host authorization for the original data scope. Reading requires no execution grant. Verify the session, workspace, access rights and authenticated record, then screen the whole record under current policy before slicing. A new restriction invalidates old access. Return complete lines with one-based positions, a continuation and an explicit indication of any omitted data. Reject invalid ranges and report oversized single lines explicitly. Foreign, expired, tampered or revoked references return a generic unavailable error without exposing existence or content. There is no fallback to the original command or to a live file.
+
+### Required checks
+
+Use an independent durable counter to prove one launch across previews, repeated reads, expired references and failed reads. Cover an 18,424-byte result with a single stderr error and child exit 1, 120 passes and one named failure, a setup crash, and matches beyond display limits. Check a sensitive marker crossing a page boundary, invalid text, incomplete capture, changed policy, workspace replacement, concurrent writers, quota exhaustion, a full disk and unsafe permissions. Inspect the preview, store, reports, errors and subsequent tool arguments for disclosure. Keep raw fixture logs out of test reports.
