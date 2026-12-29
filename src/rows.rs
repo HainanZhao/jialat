@@ -3,7 +3,58 @@
 use crate::syntax::{Fields, Ty};
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
-use std::fmt;
+use std::{cell::OnceCell, fmt, rc::Rc};
+
+// Preserve the input snapshot while storing only matching positions. A
+// second filter indexes the very same source, without chaining views.
+pub struct SelectedLines {
+    source: Rc<Value>,
+    indices: Vec<usize>,
+    materialized: OnceCell<Value>,
+}
+
+impl SelectedLines {
+    pub(crate) fn select(
+        source: &Rc<Value>,
+        previous: Option<&Self>,
+        keep: impl Fn(Option<&str>) -> bool,
+    ) -> Self {
+        let rows = source.as_array().expect("checked line array");
+        let len = previous.map_or(rows.len(), Self::len);
+        let mut indices = Vec::with_capacity(len);
+        for i in 0..len {
+            let index = previous.map_or(i, |view| view.indices[i]);
+            if keep(rows[index].as_str()) {
+                indices.push(index);
+            }
+        }
+        Self {
+            source: source.clone(),
+            indices,
+            materialized: OnceCell::new(),
+        }
+    }
+    pub(crate) fn filter(&self, keep: impl Fn(Option<&str>) -> bool) -> Self {
+        Self::select(&self.source, Some(self), keep)
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.indices.len()
+    }
+    pub(crate) fn get(&self, index: usize) -> &Value {
+        &self.source[self.indices[index]]
+    }
+    pub(crate) fn prefix(&self, count: usize) -> Value {
+        Value::Array(
+            self.indices[..count]
+                .iter()
+                .map(|&i| self.source[i].clone())
+                .collect(),
+        )
+    }
+    pub(crate) fn as_value(&self) -> &Value {
+        self.materialized.get_or_init(|| self.prefix(self.len()))
+    }
+}
 
 #[derive(Clone)]
 pub enum Column {

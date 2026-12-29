@@ -340,3 +340,21 @@ fn column_decoding_screens_whole_objects_before_projection() {
         "billing"
     );
 }
+
+#[test]
+fn filtered_strings_keep_order_and_screen_before_counting() {
+    let src = include_str!("../../bench/loops/retain.jlt");
+    assert_eq!(
+        invoke(&["inspect", "-"], src, true)["loops"][0]["mode"],
+        "specialized"
+    );
+    let args = r#"{"xs":["ERROR first","ok","ERROR second"]}"#;
+    let view = src.replace("kept.count()", "kept.take(1)");
+    assert_eq!(
+        invoke(&["run", "-", "--args", args], &view, true),
+        json!(["ERROR first"])
+    );
+    let sensitive = r#"{"xs":["ERROR first","contact@example.com"]}"#;
+    let refusal = invoke(&["run", "-", "--args", sensitive], src, false);
+    assert_eq!(refusal["phase"], "privacy");
+}

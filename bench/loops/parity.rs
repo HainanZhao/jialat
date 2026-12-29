@@ -457,3 +457,38 @@ fn push_fallback_keeps_earlier_failure_before_budget_exhaustion() {
         .unwrap_err()
         .contains("iteration budget"));
 }
+
+#[test]
+fn retained_line_snapshots_match_the_evaluator() {
+    let src = include_str!("retain.jlt").replace("return kept.count()", "return kept");
+    let input = json!(["ERROR", "healthy", "π ERROR π", "ERROR", ""]);
+    for predicate in [
+        r#"x.contains("ERROR")"#,
+        r#"x.contains("")"#,
+        r#"x.startsWith("π")"#,
+        r#"x.endsWith("π")"#,
+        r#"x == "ERROR""#,
+        r#"x != "ERROR""#,
+    ] {
+        let script = src.replace(r#"x.contains("ERROR")"#, predicate);
+        compare_interpreted(&script, input.clone(), false);
+    }
+    for array in [json!([]), json!(["none"]), json!(["ERROR", "ERROR"])] {
+        compare_interpreted(&src, array, false);
+    }
+    let script = src.replace("return kept", r#"let snapshot = kept
+  kept.push("later")
+  let shorter: string[] = []
+  for s in snapshot { if s.startsWith("ERR") { shorter.push(s) } }
+  return {kept, total:snapshot.count(), first:snapshot[0], last:snapshot.get(2), missing:snapshot.get(3), head:snapshot.take(2), joined:snapshot.join("|"), shorter}"#);
+    assert_eq!(
+        task(&script, &input, 8, false).unwrap(),
+        json!({
+            "kept":["ERROR","π ERROR π","ERROR","later"], "total":3, "first":"ERROR",
+            "last":"ERROR","missing":null,"head":["ERROR","π ERROR π"],
+            "joined":"ERROR|π ERROR π|ERROR","shorter":["ERROR","ERROR"]
+        })
+    );
+    let seeded = src.replace("= []", r#"= ["seed"]"#);
+    compare_interpreted(&seeded, input, false);
+}

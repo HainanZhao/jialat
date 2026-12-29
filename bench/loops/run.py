@@ -73,14 +73,23 @@ def selected_rows(xs):
     return len(kept)
 
 
+def retained_lines(xs):
+    kept = []
+    for x in xs:
+        if "ERROR" in x:
+            kept.append(x)
+    return len(kept)
+
+
 CASES = {"int": positive, "bool": count_true, "record": selected, "float": squares,
-         "lines": count_errors, "group": grouped, "push": selected_sum, "pick": selected_rows}
-SIZES = (0, 1000, 1_000_000)
+         "lines": count_errors, "group": grouped, "push": selected_sum, "pick": selected_rows,
+         "retain": retained_lines}
+SIZES = (0, 1000, 100_000, 1_000_000)
 
 
 def inputs(kind, n):
     values = (i % 100 - 50 for i in range(n))
-    if kind == "lines":
+    if kind in ("lines", "retain"):
         return [f"worker {i % 100} " + ("ERROR" if i % 5 == 0 else "ok") for i in range(n)]
     if kind == "group":
         return [dict(team=f"team{i % 10}", value=x) for i, x in enumerate(values)]

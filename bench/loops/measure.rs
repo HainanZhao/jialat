@@ -49,7 +49,7 @@ fn input(kind: &str, n: usize) -> String {
                 "int" | "push" => x.to_string(),
                 "bool" => (i % 2 == 0).to_string(),
                 "record" | "pick" => format!(r#"{{"keep":{},"value":{x}}}"#, i % 2 == 0),
-                "lines" => format!(
+                "lines" | "retain" => format!(
                     r#""worker {i} {}""#,
                     if i % 5 == 0 { "ERROR" } else { "ok" }
                 ),
@@ -106,12 +106,13 @@ fn prepared() {
         ("group", include_str!("group.jlt"), Value::Null),
         ("push", include_str!("push.jlt"), json!(1225)),
         ("pick", include_str!("pick.jlt"), json!(50)),
+        ("retain", include_str!("retain.jlt"), json!(20)),
     ] {
         let mut program = syntax::parse(source, false).unwrap();
         check::builtins(&mut program.records).unwrap();
         let (entry, ty, contract) = check::check(&program).unwrap();
         let mut small_allocations = 0;
-        for n in [0, 1000, 1_000_000] {
+        for n in [0, 1000, 100_000, 1_000_000] {
             let raw = input(kind, n);
             let args = format!(r#"{{"xs":{raw}}}"#);
             let start = Instant::now();
@@ -157,15 +158,18 @@ fn prepared() {
             );
             let native =
                 contract.kernels.contains(&entry.name) || crate::loops::native_calls() > calls;
+            if n == 100_000 && matches!(kind, "int" | "bool" | "record") {
+                assert!(!native, "{kind} did not exercise the slot interpreter");
+            }
             if n == 1_000_000
                 && usize::BITS == 64
-                && !matches!(kind, "lines" | "group" | "push" | "pick")
+                && matches!(kind, "int" | "bool" | "record" | "float")
             {
                 assert!(native, "{kind} not compiled");
             }
             if n == 1000 {
                 small_allocations = allocs;
-            } else if n == 1_000_000 {
+            } else if n > 1000 {
                 assert!(
                     allocs <= small_allocations,
                     "{kind} allocations grew from {small_allocations} to {allocs}"

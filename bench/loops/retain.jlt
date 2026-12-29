@@ -1,0 +1,7 @@
+task matching(xs: string[]) {
+  let kept: string[] = []
+  for x in xs {
+    if x.contains("ERROR") { kept.push(x) }
+  }
+  return kept.count()
+}
