@@ -47,7 +47,11 @@ pub fn check_header(declared: Option<&Policy>, required: &Policy, strict: bool) 
         validate(key)?;
     }
     if let Some(missing) = required.difference(declared).next() {
-        anyhow::bail!("undeclared permission '{missing}'")
+        let line: Vec<&str> = required.iter().map(String::as_str).collect();
+        anyhow::bail!(
+            "undeclared permission '{missing}'. Write permissions {{ {} }}",
+            line.join(", ")
+        )
     }
     if strict {
         if let Some(extra) = declared.difference(required).next() {

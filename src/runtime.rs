@@ -351,6 +351,12 @@ fn typed(program: &Program, ty: &Ty, mut v: Value, path: &str) -> Result<Data> {
             if name != "Run" {
                 if let (Some(fields), Some(values)) = (program.records.get(name), v.as_array_mut())
                 {
+                    // Defaults can complete a sensitive name/value pair.
+                    if fields.values().any(|(_, default)| default.is_some()) {
+                        for row in values.iter() {
+                            privacy::value(row)?;
+                        }
+                    }
                     if let Some(rows) = Rows::from_validated(fields, values) {
                         return Ok(Data::Table(Rc::new(rows)));
                     }
@@ -1107,7 +1113,9 @@ impl<'a> Host<'a> {
                                 .get(name)
                                 .and_then(|fields| Rows::decode(fields, input.text()))
                             {
-                                return Ok(Data::Table(Rc::new(rows?)));
+                                let mut rows = rows?;
+                                rows.screen_records()?;
+                                return Ok(Data::Table(Rc::new(rows)));
                             }
                         }
                     }

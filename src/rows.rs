@@ -160,6 +160,38 @@ impl Rows {
         }
         Some(rows)
     }
+    // An individual cell cannot reveal that its sibling names a secret.
+    // Screen decoded text-bearing records as whole objects before projection.
+    // Reuse the object and move strings through it without copying their bytes.
+    pub(crate) fn screen_records(&mut self) -> anyhow::Result<()> {
+        if !self
+            .columns
+            .iter()
+            .any(|col| matches!(col, Column::Text(_)))
+        {
+            return Ok(());
+        }
+        let mut record =
+            Value::Object(self.keys.iter().map(|k| (k.clone(), Value::Null)).collect());
+        for i in 0..self.len() {
+            for (key, col) in self.keys.iter().zip(&mut self.columns) {
+                record[key] = match col {
+                    Column::Text(strings) => Value::String(std::mem::take(&mut strings[i])),
+                    _ => col.get(i),
+                };
+            }
+            crate::privacy::value(&record)?;
+            for (key, col) in self.keys.iter().zip(&mut self.columns) {
+                if let Column::Text(strings) = col {
+                    let Value::String(s) = record[key].take() else {
+                        unreachable!()
+                    };
+                    strings[i] = s;
+                }
+            }
+        }
+        Ok(())
+    }
     pub fn argument_seed(
         fields: &Fields,
     ) -> Option<impl for<'de> DeserializeSeed<'de, Value = Self> + '_> {

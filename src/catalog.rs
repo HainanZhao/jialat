@@ -270,7 +270,7 @@ pub fn types<'a>(
             Ty::Hits => {
                 out.insert(
                     "Search".into(),
-                    json!("loop, map or filter to get every match as a Hit, .count(), or return it for a preview"),
+                    json!("one Hit per occurrence, so a line can repeat: loop, map or filter it, use .count(), or return it for a preview"),
                 );
                 queue.push(Ty::Record("Hit".into()));
                 continue;

@@ -1545,7 +1545,7 @@ fn permissions_constrain_helpers_and_cannot_grant_host_access() {
     );
     assert_eq!(
         invoke(&inspect, &hidden, false)["error"],
-        "undeclared permission 'repo.read'"
+        "undeclared permission 'repo.read'. Write permissions { repo.files, repo.read }"
     );
     assert_eq!(
         invoke(
