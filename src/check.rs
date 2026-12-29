@@ -607,6 +607,12 @@ impl<'a> Checker<'a, '_> {
             return Ok(());
         }
         let actual = self.expr(expr, false)?;
+        let choice = self.program.records.literal_type(&actual).is_some();
+        ensure!(
+            accepts(ty, &actual) || !choice || *target != Ty::String,
+            "expected string, got {}. Convert it with \"{{value}}\"",
+            actual.name()
+        );
         ensure!(
             accepts(ty, &actual),
             "expected {}, got {}",

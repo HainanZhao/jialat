@@ -153,6 +153,13 @@ fn return_paths_share_one_type_without_accepting_misspellings() {
         &dynamic,
         "expected Outcome, got string. Declare it as let s: Outcome = ...",
     );
+    let reverse = "task t(tests: Tests) { let s = \"skipped\"\ns = tests.status\nreturn s }";
+    rejected(
+        reverse,
+        "expected string, got Outcome. Convert it with \"{value}\"",
+    );
+    let converted = reverse.replace("= tests.status", "= \"{tests.status}\"");
+    invoke(&["inspect", "-"], &converted, true);
     let fixed = dynamic.replace("let s =", "let s: Outcome =");
     invoke(&["inspect", "-"], &fixed, true);
 
