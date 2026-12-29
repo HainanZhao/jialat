@@ -393,9 +393,18 @@ impl<'a> Parser<'a> {
         Ok(())
     }
     fn ident(&mut self) -> Result<String> {
+        ensure!(
+            !keyword(self.peek()),
+            "expected identifier, found '{}'",
+            self.peek()
+        );
+        self.field_name()
+    }
+    // Field labels come from wire data and never introduce a binding.
+    fn field_name(&mut self) -> Result<String> {
         let s = self.peek();
         ensure!(
-            s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') && !keyword(s),
+            s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_'),
             "expected identifier, found '{s}'"
         );
         self.i += 1;
@@ -553,7 +562,7 @@ impl<'a> Parser<'a> {
         }
         let mut fields = Fields::new();
         while !self.eat("}") {
-            let key = self.ident()?;
+            let key = self.field_name()?;
             self.want(":")?;
             let ty = self.ty()?;
             let default = self.default_value()?;
@@ -572,10 +581,14 @@ impl<'a> Parser<'a> {
     fn field_values(&mut self) -> Result<Vec<(String, Expr)>> {
         let mut fields = vec![];
         while !self.eat("}") {
-            let field = self.ident()?;
+            let field = self.field_name()?;
             let value = if self.eat(":") {
                 self.expr(0)?
             } else {
+                ensure!(
+                    !keyword(&field),
+                    "field '{field}' requires an explicit value"
+                );
                 Expr::Var(field.clone().into())
             };
             fields.push((field, value));
@@ -1184,14 +1197,14 @@ impl<'a> Parser<'a> {
             chain += 1;
             ensure!(chain <= 24, "method chain too long");
             e = if self.eat("?.") {
-                OptionalField(Box::new(e), self.ident()?)
+                OptionalField(Box::new(e), self.field_name()?)
             } else if self.eat("[") {
                 let index = self.expr(0)?;
                 self.want("]")?;
                 Index(Box::new(e), Box::new(index))
             } else {
                 self.want(".")?;
-                let field = self.ident()?;
+                let field = self.field_name()?;
                 if matches!(field.as_str(), "keys" | "values") && self.eat("(") {
                     self.want(")")?;
                     if field == "keys" {

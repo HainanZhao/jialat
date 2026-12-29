@@ -80,6 +80,8 @@ Parameter types are required on named functions. Callbacks infer them from conte
 
 ### Records and external data
 
+Record field labels can match keywords in incoming JSON. For example, `type Job = { task: string, type: string }` preserves both keys. Read them with `job.task` and `job.type`. Use explicit values when constructing such fields. Keywords remain reserved for bindings.
+
 ```jialat
 permissions { repo.read }
 

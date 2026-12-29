@@ -2,6 +2,27 @@ use super::{invoke, run, Workspace};
 use serde_json::json;
 
 #[test]
+fn record_fields_can_use_wire_keys_that_are_keywords() {
+    let src = r#"type Job = { task:string, type:string, return:int }
+        task report(rows:Job[]) {
+            let first = rows.get(0)
+            return { task:first?.task, type:rows[0].type, return:rows[0].return }
+        }"#;
+    let data = r#"{"rows":[{"task":"build","type":"test","return":0}]}"#;
+    assert_eq!(
+        invoke(&["run", "-", "--args", data], src, true),
+        json!({"task":"build","type":"test","return":0})
+    );
+    for invalid in [
+        "let task = 1\nreturn task",
+        "return { task }",
+        "type task = { x:int }\nreturn 1",
+    ] {
+        assert_eq!(invoke(&["run", "-"], invalid, false)["phase"], "parse");
+    }
+}
+
+#[test]
 fn typed_callbacks_chain_capture_and_sort_stably() {
     let src = r#"type Row = { team:string, ms:int, ok:bool }
         task slow(rows: Row[], threshold: int) {

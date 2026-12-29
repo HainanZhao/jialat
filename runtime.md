@@ -148,6 +148,8 @@ This limits the response size and type. Repeated yes-or-no questions can still r
 
 ## Implemented language
 
+External records can use keyword field names. For example, decode a tool result into `type Job = { task: string, type: string }` and read `job.task` or `job?.type`. Write `{ task: name }` with an explicit value. Variable names and field shorthand still exclude keywords.
+
 | Context | Supported |
 | --- | --- |
 | Files | A top-level script or one task with helper functions, or a single standalone function. Line comments use `//`. One statement per line and a final return |
