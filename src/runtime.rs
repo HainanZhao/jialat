@@ -727,7 +727,7 @@ impl<'a> Host<'a> {
         };
         match self.entry.needs[name].as_str() {
             "ReadDir" | "WriteDir" => (), // screened by path
-            "Tool" => privacy::external_value(&result)?,
+            "Tool" => (),                 // both streams screened together before constructing Run
             _ => privacy::value(&result)?,
         }
         // Check externally supplied Git codes against the closed set used

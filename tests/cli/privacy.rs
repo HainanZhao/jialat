@@ -490,3 +490,99 @@ fn only_plausible_card_numbers_are_personal_data() {
         assert_eq!(invoke(strict, "", false)["category"], "personalData");
     }
 }
+
+#[test]
+fn sensitive_test_failures_keep_counts_without_evidence() {
+    let Some(python) = python() else { return };
+    let ws = Workspace::new();
+    let program = "import sys,pathlib; sys.stdout.buffer.write(pathlib.Path('out').read_bytes()); sys.stderr.buffer.write(pathlib.Path('err').read_bytes()); sys.exit(1)";
+    let args = json!(["-I", "-B", "-c", program]).to_string();
+    let marker = "Planted_Canary_73";
+    let cargo = format!(
+        "running 1 test\n---- check stdout ----\nthread 'check' panicked at src/lib.rs:7:14:\n\
+        db.password = {marker}\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; \
+        0 measured; 0 filtered out; finished in 0.01s\n"
+    );
+    let tap = format!(
+        "not ok 1 - connect\n  error: 'connecting (password={marker})'\n# pass 0\n# fail 1\n"
+    );
+    let unittest = format!("FAIL: test_db\nAssertionError: client.token: {marker}\nRan 1 test in 0.01s\nFAILED (failures=1)\n");
+    let secret = format!("db.password\t= {marker}");
+    let report =
+        json!({"passed":0,"failed":1,"failures":[{"name":"config","message":secret}]}).to_string();
+    let fallback = json!({"passed":0,"failed":1,"details":secret}).to_string();
+    for (format, out, err) in [
+        ("cargo", cargo, String::new()),
+        ("tap", tap, String::new()),
+        ("unittest", String::new(), unittest),
+        ("json", report, String::new()),
+        ("json fallback", fallback, String::new()),
+        (
+            "split",
+            "# pass 0\n# fail 1\nclient.to".to_owned(),
+            format!("ken={marker}"),
+        ),
+    ] {
+        ws.write("out", out);
+        ws.write("err", err);
+        let report = run(&[
+            "eval",
+            "project.test()",
+            "--test-program",
+            python.to_str().unwrap(),
+            "--project-root",
+            ws.path(),
+            "--test-args",
+            &args,
+        ]);
+        assert!(
+            !report.to_string().contains(marker),
+            "sensitive {format} evidence returned"
+        );
+        assert_eq!(report["withheld"], true, "{format}");
+        assert_eq!(report["failed"], 1, "{format}");
+        assert_eq!(report["status"], "failed", "{format}");
+        assert_eq!(report["run"]["exitCode"], 1, "{format}");
+        assert_eq!(report["failures"], json!([]), "{format}");
+        assert!(report["stdoutTail"].is_null() && report["stderrTail"].is_null());
+    }
+}
+
+#[test]
+fn tool_checks_json_and_split_labels_before_stream_projection() {
+    let Some(python) = python() else { return };
+    let ws = Workspace::new();
+    let script = "import sys,pathlib; sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes()); sys.stderr.buffer.write(pathlib.Path(sys.argv[2]).read_bytes())";
+    let args = json!(["-I", "-B", "-c", script, ws.0.join("out"), ws.0.join("err")]).to_string();
+    let cmd = [
+        "eval",
+        "tool.run().stdout",
+        "--tool",
+        python.to_str().unwrap(),
+        "--tool-args",
+        &args,
+    ];
+    let safe = "{\"message\":\"build\\tstarted\"}\n{\"message\":\"build done\"}\n";
+    ws.write("out", safe);
+    ws.write("err", "");
+    assert_eq!(run(&cmd), safe);
+    for (out, err) in [
+        ("client.to", "ken=Planted_Canary_73"),
+        ("word=Planted_Canary_73", "db.pass"),
+        (r#"{"reason":"db.password\t=Planted_Canary_73"}"#, ""),
+        (
+            "starting\n{\"message\":\"db.password\\t=Planted_Canary_73\"}\n",
+            "",
+        ),
+        (r#"{"message":"db.pass"#, r#"word\t=Planted_Canary_73"}"#),
+        (
+            r#"{"message":"db.password\t=Planted_Canary_73","message":"other"}"#,
+            "",
+        ),
+    ] {
+        ws.write("out", out);
+        ws.write("err", err);
+        let result = invoke(&cmd, "", false);
+        assert_eq!(result["phase"], "privacy");
+    }
+}

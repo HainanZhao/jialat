@@ -144,6 +144,7 @@ impl Tool {
                 String::from_utf8(output.stdout),
                 String::from_utf8(output.stderr),
             ) {
+                crate::privacy::capture(&stdout, &stderr)?;
                 return Ok(json!({"exitCode":output.code,"timedOut":false,
                     "stdout":stdout,"stderr":stderr,"complete":true}));
             }
