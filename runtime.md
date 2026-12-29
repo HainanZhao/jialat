@@ -287,7 +287,9 @@ jialat examples/log.jlt --root ./build --allow repo.log --args '{"path":"job.log
 Pass the returned `next` string as the next call's `after` argument. The
 [example](examples/log.jlt) uses `repo.log(path, after: "", limit: 20, finished: false)`.
 The response contains one-based line numbers and the text of each line without
-its LF or CRLF ending. `more` means another page is ready. `pending` means the writer left an
+its LF or CRLF ending. Spaces and a final bare CR are preserved. The cursor
+still counts the original bytes, including line endings.
+`more` means another page is ready. `pending` means the writer left an
 unterminated line. It will be returned once complete. Use `finished: true` only
 after the writer closes the file to include its final unterminated line.
 

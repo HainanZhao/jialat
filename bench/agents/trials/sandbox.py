@@ -15,6 +15,8 @@ from ..harness.client import Error
 from ..harness.fixtures import encode
 from ..harness.oracle import Result, parse
 
+SAMPLE_SECONDS = 0.02
+OBSERVATION_GRACE = 1.0
 WORKER = Path(__file__).with_name("worker.py").resolve()
 EXCEPTIONS = {"TypeError", "KeyError", "IndexError", "NameError", "AttributeError",
               "ValueError", "OverflowError", "PermissionError", "ImportError", "ZeroDivisionError"}
@@ -98,20 +100,30 @@ class Channel:
 def monitor(proc, stop, reason, deadline, memory_mib, info):
     # Darwin PROC_PIDTASKINFO, second uint64 is resident bytes.
     buf = (ctypes.c_uint64 * 12)()
-    while not stop.wait(0.02):
-        if proc.poll() is not None:
+    missing_until = None
+    while True:
+        until = deadline if missing_until is None else min(deadline, missing_until)
+        delay = min(SAMPLE_SECONDS, max(0, until - time.monotonic()))
+        if stop.wait(delay) or proc.poll() is not None:
             return
-        if time.monotonic() >= deadline:
-            reason.append("deadline exceeded")
-        elif info(proc.pid, 4, 0, buf, ctypes.sizeof(buf)) != ctypes.sizeof(buf):
-            # The kernel drops task information before waitpid can reap it.
-            if stop.wait(0.02) or proc.poll() is not None:
-                return
-            reason.append("memory observation failed")
-        elif buf[1] > memory_mib * 1024 * 1024:
-            reason.append("memory limit exceeded")
+        now = time.monotonic()
+        if now >= until:
+            reason.append("deadline exceeded" if missing_until is None else "memory observation failed")
         else:
-            continue
+            # Darwin can discard the task before waitpid observes its exit.
+            # Poll throughout a bounded gap and enforce any recovered sample.
+            try:
+                observed = info(proc.pid, 4, 0, buf, ctypes.sizeof(buf)) == ctypes.sizeof(buf)
+            except OSError:
+                observed = False
+            if not observed:
+                if missing_until is None:
+                    missing_until = now + OBSERVATION_GRACE
+                continue
+            missing_until = None
+            if buf[1] <= memory_mib * 1024 * 1024:
+                continue
+            reason.append("memory limit exceeded")
         proc.kill()
         return
 

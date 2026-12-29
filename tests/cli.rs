@@ -3136,3 +3136,38 @@ mod growth;
 
 #[path = "cli/search.rs"]
 mod search;
+
+#[test]
+fn log_views_only_remove_lf_and_crlf_and_resume_after_original_bytes() {
+    let ws = Workspace::new();
+    let first = "error: π  \r\n";
+    let second = "error: two\r\r\n";
+    let last = "error: partial\r";
+    ws.write("mixed.log", format!("{first}{second}{last}"));
+    for op in ["log", "failures"] {
+        let page = |after: &str, finished: bool| {
+            let expr =
+                format!(r#"repo.{op}("mixed.log",after:"{after}",limit:1,finished:{finished})"#);
+            run(&[
+                "eval",
+                &expr,
+                "--root",
+                ws.path(),
+                "--allow",
+                &format!("repo.{op}"),
+            ])
+        };
+        let a = page("", false);
+        assert_eq!(a["lines"], json!([{"line":1,"text":"error: π  "}]));
+        let next = a["next"].as_str().unwrap();
+        assert!(next.starts_with(&format!("v1:{}:", first.len())));
+        let b = page(next, false);
+        assert_eq!(b["lines"], json!([{"line":2,"text":"error: two\r"}]));
+        assert_eq!(b["pending"], true);
+        let next = b["next"].as_str().unwrap();
+        assert!(next.starts_with(&format!("v1:{}:", first.len() + second.len())));
+        let c = page(next, true);
+        assert_eq!(c["lines"], json!([{"line":3,"text":last}]));
+        assert_eq!(c["pending"], false);
+    }
+}
