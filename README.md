@@ -84,17 +84,37 @@ Mistakes stop the script before it touches anything:
 
 Declaring a permission does not grant it. The host must also list it in `--allow`. To run only the exact source you reviewed, [pin its hash](runtime.md#permissions).
 
-## Quick start
+## Install
 
-You need stable Rust and a 64-bit machine.
+On macOS and Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/HainanZhao/jialat/main/install.sh | sh
+```
+
+> **Coming with the first release.** There is nothing to download yet, so this command stops with "no release found". Until then, [build from source](#build-from-source).
+
+The [script](install.sh) checks the download before installing it. It installs into your home folder without `sudo` and keeps earlier versions, so you can switch back. You get two names for the same program, `jialat` and the shorter `jlt`.
+
+### Build from source
+
+You need stable Rust and a 64-bit machine. On Windows, the program is `target\release\jialat.exe`.
 
 ```sh
 cargo build --release --locked
-./target/release/jialat eval 'repo.search("return", inFiles: "**/*.jlt").count()' --root examples
-./target/release/jialat examples/latency.jlt --root examples --allow repo.read --args '{"path":"latency.json","limitMs":100}'
+export PATH="$PWD/target/release:$PATH"
 ```
 
-The last command returns `55.0`, the total milliseconds over the limit. On Windows, use `target\release\jialat.exe` and see the [PowerShell examples](runtime.md#run-a-program).
+## Quick start
+
+Run these from a copy of this repository:
+
+```sh
+jialat eval 'repo.search("return", inFiles: "**/*.jlt").count()' --root examples
+jialat examples/latency.jlt --root examples --allow repo.read --args '{"path":"latency.json","limitMs":100}'
+```
+
+The last command returns `55.0`, the total milliseconds over the limit. On Windows, see the [PowerShell examples](runtime.md#run-a-program).
 
 | Command | What it does |
 | --- | --- |
