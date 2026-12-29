@@ -11,9 +11,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const LIFETIME: u64 = 8 * 3600;
+pub(crate) const LIFETIME: u64 = 8 * 3600;
 const SESSION_BYTES: u64 = 16 << 20;
-const STORE_BYTES: u64 = 64 << 20;
+pub(crate) const STORE_BYTES: u64 = 64 << 20;
 const RECORD_BYTES: u64 = 2 << 20; // both 128 KiB streams with JSON escaping
 const PREFIX: &str = ".jialat-result-";
 
@@ -26,7 +26,7 @@ pub struct Store {
     launched: Cell<bool>,
 }
 
-fn now() -> Result<u64> {
+pub(crate) fn now() -> Result<u64> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
 }
 

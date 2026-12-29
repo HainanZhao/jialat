@@ -4,6 +4,169 @@ use std::fs;
 
 #[cfg(unix)]
 #[test]
+fn cache_failure_cannot_hide_completion_or_enable_another_attempt() {
+    let log = journal();
+    let flags = ["--journal", log.path(), "--allow", "none"];
+    let src = "return 24";
+    let plan = invoke(&[&["plan", "-"][..], &flags].concat(), src, true);
+    let id = plan["planId"].as_str().unwrap();
+    let exec = [&["run", "-", "--approve-plan", id][..], &flags].concat();
+    invoke(&exec, src, true);
+    let lookup = ["receipt", id, "--journal", log.path()];
+    let expiry = run(&lookup)["answerExpiresAt"].as_u64().unwrap();
+    let file = log
+        .0
+        .join(format!(".jialat-receipt-{id}.{expiry:016x}.answer"));
+    fs::write(&file, "broken").unwrap();
+    let receipt = run(&lookup);
+    assert_eq!(receipt["status"], "completed");
+    assert_eq!(receipt["answerState"], "invalid");
+    assert_eq!(receipt["resumable"], false);
+    invoke(&["resume", id, "--journal", log.path()], "", false);
+    invoke(&exec, src, false);
+    fs::remove_file(file).unwrap();
+    assert_eq!(run(&lookup)["answerState"], "missing");
+}
+
+#[cfg(unix)]
+#[test]
+fn journal_sweeps_expired_answers_before_accounting_for_quota() {
+    use std::os::unix::fs::PermissionsExt;
+    let log = journal();
+    let old = "a".repeat(64);
+    let old_file = log
+        .0
+        .join(format!(".jialat-receipt-{old}.0000000000000001.answer"));
+    fs::write(
+        &old_file,
+        super::json!({"planId":old,"answer":1,"expiresAt":1}).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&old_file, fs::Permissions::from_mode(0o600)).unwrap();
+    let fill = log
+        .0
+        .join(format!(".jialat-receipt-{old}.ffffffffffffffff.answer"));
+    fs::File::create(&fill).unwrap().set_len(64 << 20).unwrap();
+    let flags = ["--journal", log.path(), "--allow", "none"];
+    let src = "return 123";
+    let plan = invoke(&[&["plan", "-"][..], &flags].concat(), src, true);
+    assert!(old_file.exists());
+    let id = plan["planId"].as_str().unwrap();
+    let exec = [&["run", "-", "--approve-plan", id][..], &flags].concat();
+    assert_eq!(invoke(&exec, src, true), 123);
+    assert!(!old_file.exists());
+    let receipt = run(&["receipt", id, "--journal", log.path()]);
+    assert_eq!(receipt["status"], "completed");
+    assert_eq!(receipt["answerState"], "quota");
+    assert_eq!(receipt["resumable"], false);
+    fs::remove_file(fill).unwrap();
+    invoke(&exec, src, false);
+    std::os::unix::fs::symlink(log.0.join(format!(".jialat-receipt-{id}.done")), old_file).unwrap();
+    invoke(&["prune", "--journal", log.path()], "", false);
+    assert_eq!(run(&["receipt", id, "--journal", log.path()]), receipt);
+}
+
+#[cfg(unix)]
+#[test]
+fn expiry_removes_only_answers_and_keeps_the_request_reserved() {
+    let log = journal();
+    let flags = [
+        "--journal",
+        log.path(),
+        "--request-id",
+        "build42",
+        "--allow",
+        "none",
+    ];
+    let src = "return \"only-in-answer\"";
+    let plan = invoke(&[&["plan", "-"][..], &flags].concat(), src, true);
+    assert_eq!(plan["retainSeconds"], 28800);
+    let limited = [flags.as_slice(), &["--retain-seconds", "1"]].concat();
+    let short = invoke(&[&["plan", "-"][..], &limited].concat(), src, true);
+    let id = short["planId"].as_str().unwrap();
+    assert_ne!(id, plan["planId"]);
+    let exec = [&["run", "-", "--approve-plan", id][..], &limited].concat();
+    assert_eq!(invoke(&exec, src, true), "only-in-answer");
+    let done = log.0.join(format!(".jialat-receipt-{id}.done"));
+    let before = fs::read_to_string(&done).unwrap();
+    assert!(!before.contains("only-in-answer"));
+    log.write("unrelated.answer", "keep");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let prune = ["prune", "--journal", log.path()];
+    assert_eq!(run(&prune)["removed"], 1);
+    assert_eq!(run(&prune)["removed"], 0);
+    assert_eq!(fs::read_to_string(done).unwrap(), before);
+    assert!(log.0.join("unrelated.answer").exists());
+    let receipt = run(&[
+        "receipt",
+        "--request-id",
+        "build42",
+        "--journal",
+        log.path(),
+    ]);
+    assert_eq!(receipt["status"], "completed");
+    assert_eq!(receipt["next"], "done");
+    assert_eq!(receipt["answerState"], "expired");
+    assert_eq!(receipt["resumable"], false);
+    invoke(&["resume", id, "--journal", log.path()], "", false);
+    invoke(&exec, src, false);
+}
+
+#[cfg(unix)]
+#[test]
+fn metadata_only_journal_never_persists_answer_or_digest() {
+    let log = journal();
+    let flags = [
+        "--journal",
+        log.path(),
+        "--allow",
+        "none",
+        "--retain-seconds",
+        "0",
+    ];
+    let src = "return \"private-output\"";
+    let plan = invoke(&[&["plan", "-"][..], &flags].concat(), src, true);
+    let id = plan["planId"].as_str().unwrap();
+    assert_eq!(
+        invoke(
+            &[&["run", "-", "--approve-plan", id][..], &flags].concat(),
+            src,
+            true
+        ),
+        "private-output"
+    );
+    let receipt = run(&["receipt", id, "--journal", log.path()]);
+    assert_eq!(receipt["answerState"], "disabled");
+    assert_eq!(receipt["resumable"], false);
+    assert!(receipt["answerHash"].is_null());
+    for file in fs::read_dir(&log.0).unwrap() {
+        assert!(!fs::read_to_string(file.unwrap().path())
+            .unwrap()
+            .contains("private-output"));
+    }
+    invoke(
+        &[
+            "plan",
+            "-",
+            "--journal",
+            log.path(),
+            "--allow",
+            "none",
+            "--retain-seconds",
+            "28801",
+        ],
+        src,
+        false,
+    );
+    invoke(
+        &["plan", "-", "--allow", "none", "--retain-seconds", "1"],
+        src,
+        false,
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn reservations_survive_interruption_failure_and_competing_runs() {
     use std::process::Command;
     let log = journal();

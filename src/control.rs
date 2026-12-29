@@ -6,6 +6,7 @@ use cap_std::fs::Dir;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::BTreeMap, fs, io::Read, path::Path, rc::Rc};
+mod answers;
 
 type Options = BTreeMap<String, String>;
 pub type Audit = Rc<RefCell<BTreeMap<String, u64>>>;
@@ -14,6 +15,7 @@ pub struct Plan {
     pub report: Value,
     journal: Option<Dir>,
     request: Option<String>,
+    retention: u64,
 }
 fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -65,6 +67,19 @@ impl Plan {
         let effects: BTreeMap<_, _> = required.iter().map(|k| (k, explain::effect(k))).collect();
         let mut resources = BTreeMap::new();
         let journal = opts.get("--journal").map(|dir| private(dir)).transpose()?;
+        let retention = opts
+            .get("--retain-seconds")
+            .map(|v| v.parse::<u64>())
+            .transpose()?
+            .unwrap_or(if journal.is_some() {
+                retained::LIFETIME
+            } else {
+                0
+            });
+        ensure!(
+            retention <= retained::LIFETIME,
+            "--retain-seconds must be 0 to 28800"
+        );
         let journal_path = opts.get("--journal").map(fs::canonicalize).transpose()?;
         let request = opts
             .get("--request-id")
@@ -163,7 +178,7 @@ impl Plan {
                 .unwrap_or(default)
         };
         let report = json!({"planId":id,"sourceHash":source,"argsHash":args,"scopeHash":scope,"runtimeHash":runtime,
-            "effects":effects,"journaled":journal.is_some(),"isolated":opts.contains_key("--isolated"),
+            "effects":effects,"journaled":journal.is_some(),"retainSeconds":retention,"isolated":opts.contains_key("--isolated"),
             "strictPrivacy":privacy::strict(),"limits":{"calls":number("--max-calls",10000),
             "steps":number("--max-steps",1000000),"processes":number("--max-processes",128),
             "outputBytes":bytes,"deadlineMs":opts.get("--deadline-ms").and_then(|v|v.parse::<u64>().ok()),
@@ -173,6 +188,7 @@ impl Plan {
             report,
             journal,
             request,
+            retention,
         })
     }
 }
@@ -180,7 +196,7 @@ impl Plan {
 pub struct Session {
     pub bytes: usize,
     pub audit: Option<Audit>,
-    journal: Option<(Dir, String)>,
+    journal: Option<(Dir, String, u64)>,
 }
 impl Default for Session {
     fn default() -> Self {
@@ -224,32 +240,36 @@ impl Session {
         self.audit = Some(Rc::new(RefCell::new(
             required.iter().map(|k| (k.clone(), 0)).collect(),
         )));
-        self.journal = Some((root, plan.id));
+        self.journal = Some((root, plan.id, plan.retention));
         Ok(())
     }
     fn record(&mut self, status: &str, phase: &str, answer: Option<(&Value, &str)>) -> Result<()> {
-        let Some((root, id)) = self.journal.take() else {
+        let Some((root, id, retention)) = self.journal.take() else {
             return Ok(());
         };
         let calls = self.audit.as_ref().unwrap().borrow();
-        let value = answer
-            .filter(|(v, _)| privacy::external_value(v).is_ok())
-            .map(|(v, _)| v);
         let mut receipt = json!({"planId":id,"status":status,"phase":phase,"calls":*calls,
-            "next":if value.is_some() {"resume"} else if status=="completed" {"done"} else {"reconcile"},
-            "resumable":value.is_some(),"answerHash":answer.map(|(_,s)|digest(s.as_bytes()))});
+            "next":if status=="completed" {"done"} else {"reconcile"},"resumable":false});
+        // The answer is optional. Even a full cache cannot erase a completed outcome.
+        if let Some((value, line)) = answer {
+            receipt["answerState"] = match answers::save(&root, &id, retention, value, line) {
+                Ok(answers::Outcome::Saved(expiry)) => {
+                    receipt["answerExpiresAt"] = json!(expiry);
+                    receipt["resumable"] = json!(true);
+                    receipt["next"] = json!("resume");
+                    json!("saved")
+                }
+                Ok(answers::Outcome::Omitted(reason)) => json!(reason),
+                Err(_) => json!("storageError"),
+            };
+        }
         if status == "failed" {
             if let Some(outcome) = crate::limits::diagnostic(phase, "").get("completion") {
                 receipt["providerCompletion"] = outcome.clone();
             }
         }
-        publish(
-            &root,
-            &id,
-            "done",
-            &json!({"receipt":receipt,"answer":value}),
-        )
-        .context("could not confirm completion, do not repeat the operation")
+        publish(&root, &id, "done", &json!({"receipt":receipt}))
+            .context("could not confirm completion, do not repeat the operation")
     }
     pub fn complete(&mut self, v: &Value, s: &str) -> Result<()> {
         self.record("completed", "output", Some((v, s)))
@@ -269,29 +289,34 @@ pub fn note(audit: &Option<Audit>, owner: &str, method: &str) {
     }
 }
 
+pub fn prune(path: &str) -> Result<Value> {
+    answers::prune(&private(path)?)
+}
+
+fn read(dir: &Dir, id: &str, suffix: &str) -> Result<Value> {
+    ensure!(
+        id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid plan id"
+    );
+    let file = name(id, suffix);
+    ensure!(
+        dir.symlink_metadata(&file)?.is_file(),
+        "receipt unavailable"
+    );
+    let f = dir.open(file)?.into_std();
+    retained::identity(&f.metadata()?, true)?;
+    let mut buf = Vec::new();
+    f.take(16385).read_to_end(&mut buf)?;
+    ensure!(buf.len() <= 16384, "receipt too large");
+    Ok(crate::json::parse(&buf)?)
+}
+
 pub fn retrieve(path: &str, key: &str, by_request: bool, resume: bool) -> Result<Value> {
     let dir = private(path)?;
-    let read = |id: &str, suffix: &str| -> Result<Value> {
-        ensure!(
-            id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
-            "invalid plan id"
-        );
-        let file = name(id, suffix);
-        ensure!(
-            dir.symlink_metadata(&file)?.is_file(),
-            "receipt unavailable"
-        );
-        let f = dir.open(file)?.into_std();
-        retained::identity(&f.metadata()?, true)?;
-        let mut buf = Vec::new();
-        f.take(16385).read_to_end(&mut buf)?;
-        ensure!(buf.len() <= 16384, "receipt too large");
-        Ok(crate::json::parse(&buf)?)
-    };
     let claim = if by_request {
-        read(&request_hash(key)?, "request")?
+        read(&dir, &request_hash(key)?, "request")?
     } else {
-        read(key, "claim")?
+        read(&dir, key, "claim")?
     };
     let id = claim["planId"].as_str().context("missing plan id")?;
     ensure!(
@@ -305,9 +330,17 @@ pub fn retrieve(path: &str, key: &str, by_request: bool, resume: bool) -> Result
         ensure!(!resume, "completion unknown, do not repeat");
         return Ok(claim);
     }
-    let record = read(id, "done")?;
+    let record = read(&dir, id, "done")?;
     let receipt = &record["receipt"];
     ensure!(receipt["planId"] == id, "receipt mismatch");
+    if !record
+        .as_object()
+        .context("invalid receipt")?
+        .contains_key("answer")
+    {
+        return answers::lookup(&dir, id, receipt.clone(), resume);
+    }
+    // Older inline answers have no expiry and remain readable.
     if !resume {
         return Ok(receipt.clone());
     }

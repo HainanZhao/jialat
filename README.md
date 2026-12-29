@@ -21,8 +21,10 @@ jialat receipt --request-id build-42 --journal ./journal
 | Receipt | What the next agent should do |
 | --- | --- |
 | `completed` with `next: resume` | Recover the saved answer with `jialat resume --request-id build-42 --journal ./journal`. No tool runs again. |
-| `completed` with `next: done` | The task finished. No answer was retained for replay. |
+| `completed` with `next: done` | The task finished. The answer is unavailable. Check `answerState` for the reason. |
 | `failed` or `unknown` | Check the worker or the affected system. An effect may already have happened. JIALAT blocks reuse of the request ID. |
+
+**What does it remember?** Ordinary runs keep no recovery journal. With a journal, saved answers expire after eight hours by default. Use `--retain-seconds 0` to keep only the receipt and reservation. Expired answers are cleaned up on use or with `jialat prune --journal ./journal`. The request stays reserved even after the answer is gone.
 
 This is why JIALAT puts permissions, typed results and recovery in the same runtime. With shell scripts or Python, the host typically has to build those checks and keep the records itself. A faster loop helps a job finish sooner. **A verifiable outcome lets another agent safely take over.**
 

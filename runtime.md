@@ -96,7 +96,7 @@ The first command creates `reports/large.json`. The second returns metadata and 
 | Field | How the host should use it |
 | --- | --- |
 | `status: completed`, `next: resume` | Read the answer. The runner checks its digest and screens it again. |
-| `status: completed`, `next: done` | The script finished, but the journal withheld the answer under its storage privacy policy. |
+| `status: completed`, `next: done` | The script finished. Check `answerState` to learn why the answer is unavailable. |
 | `status: failed`, `next: reconcile` | Check the phase, call counts and provider completion if present. Earlier effects can persist. |
 | `status: unknown`, `next: reconcile` | The job may still be running, interrupted or awaiting confirmation. Check the affected system. A missing or unreadable receipt also gives no proof of completion. |
 
@@ -106,7 +106,15 @@ This is a static plan. File contents and external state can change. Dynamic path
 
 **Recovery boundary.** A journaled run requires explicit `--allow` and `--approve-plan`. The host can supply a stable, non-secret `--request-id` of 1 to 256 bytes. Its reservation also blocks a revised plan under the same key. Without it the plan ID is the only key. JIALAT publishes a reservation before execution and completion before stdout. It never automatically replays a failed step. Split workflows into separately approved tasks for independent checkpoints. This prevents duplicate starts in one intact journal. A script can still deliberately perform multiple operations within that run.
 
-The journal keeps private local records and eligible answers until the host removes them. Keep it outside all granted roots, restrict access by account, budget disk space and preserve reservations for the entire retry window. Deletion or rollback loses replay protection. Records are unsigned. A process with the same account's access can alter them. Windows lacks the required journal ownership checks and fails closed.
+### Journal cleanup
+
+The host chooses the private directory. Ordinary runs create no journal. For journaled tasks set `--retain-seconds N` on both plan and run. The default and maximum are 28,800 seconds (eight hours). Zero keeps only the reservation and receipt, without the answer or its digest. The plan reports this policy as `retainSeconds`.
+
+New answers live in separate files. Each holds a screened result of at most 4,096 encoded bytes plus metadata. The journal limits these files to 64 MiB in total. When full it preserves completion and returns the normal answer on stdout, with `answerState` set to `quota` in the receipt. Other states include `saved`, `disabled`, `withheld`, `storageError`, `expired`, `missing` and `invalid`. The receipt gives `answerExpiresAt` in Unix seconds for a saved answer. Losing a cached answer never permits another attempt.
+
+Expiry prevents recovery immediately by the host clock. A successful journaled task sweeps expired answers. Looking up an expired answer removes it too. There is no background service. To clean an idle journal, run `jialat prune --journal journal`. It reports the number of files removed and remaining answer bytes. This command preserves reservations and receipts. Older experimental journals with inline answers have no expiry and remain readable. Keep those directories private and retire them after the retry window.
+
+Keep the journal outside all granted roots and restrict access by account. Receipt and reservation metadata has no automatic deletion or quota. Budget disk space for it and preserve it for the entire retry window. Deleting or rolling back a journal loses replay protection. Records are unsigned. A process with the same account's access can alter them. Windows lacks the required journal ownership checks and fails closed.
 
 ## Isolate a read-only task
 

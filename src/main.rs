@@ -44,6 +44,7 @@ const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
   jialat plan FILE --allow LIST [--journal DIR] [run options]
   jialat receipt ID --journal DIR      read outcome and tool call counts
   jialat resume ID --journal DIR       retrieve a saved answer without execution
+  jialat prune --journal DIR           delete expired answers, keep reservations
   Use --request-id NAME in place of ID to recover by the host's request key.
   jialat info
   jialat schema FILE [--require-permissions] [--allow LIST]
@@ -63,6 +64,7 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --reviewed sha256:HEX pins the source bytes returned by inspect.
 --approve-plan ID pins source, arguments, host options and the approved scope.
 --journal DIR reserves an approved invocation in a private Unix directory.
+--retain-seconds N saves eligible answers for up to 28800 seconds (0 for receipts only).
 --isolated requires --allow and confines execution to pure code and repository reads.
 --max-output-bytes N caps the encoded answer (1 to 4096 bytes).
 --write-root DIR grants new JSON files. Add --allow-create for other new text files.
@@ -151,6 +153,14 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
         "mcp" => {
             server::serve(&args.collect::<Vec<_>>())?;
             return Ok(None);
+        }
+        "prune" => {
+            let rest: Vec<_> = args.collect();
+            let [flag, path] = rest.as_slice() else {
+                bail!("expected --journal DIR")
+            };
+            ensure!(flag == "--journal", "expected --journal DIR");
+            return Ok(Some(control::prune(path)?));
         }
         "receipt" | "resume" => {
             let rest: Vec<_> = args.collect();
@@ -264,16 +274,16 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
                 String::new()
             }
             "--approve-plan" | "--max-output-bytes" | "--journal" | "--request-id"
-            | "--apply-edit" | "--undo-edit" | "--result-store" | "--result-session"
-            | "--result-scope" | "--read-result" | "--module" | "--mcp" | "--approve-edit"
-            | "--withdraw-edit" | "--deadline-ms" | "--max-memory-mib" | "--max-calls"
-            | "--max-processes" | "--wait-ms" | "--max-steps" | "--tool-env" | "--test-env"
-            | "--test-program" | "--test-args" | "--project-root" | "--test-inputs"
-            | "--test-proposal" | "--test-files" | "--reviewed" | "--git-client" | "--git-root"
-            | "--tool" | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron"
-            | "--args" | "--allow" | "--root" | "--write-root" | "--os-root"
-            | "--temperature-file" | "--cron-program" | "--crontab" | "--ssh-config"
-            | "--ssh-client" | "--ssh-host" => args
+            | "--retain-seconds" | "--apply-edit" | "--undo-edit" | "--result-store"
+            | "--result-session" | "--result-scope" | "--read-result" | "--module" | "--mcp"
+            | "--approve-edit" | "--withdraw-edit" | "--deadline-ms" | "--max-memory-mib"
+            | "--max-calls" | "--max-processes" | "--wait-ms" | "--max-steps" | "--tool-env"
+            | "--test-env" | "--test-program" | "--test-args" | "--project-root"
+            | "--test-inputs" | "--test-proposal" | "--test-files" | "--reviewed"
+            | "--git-client" | "--git-root" | "--tool" | "--tool-args" | "--tool-cwd"
+            | "--timeout-ms" | "--install-cron" | "--args" | "--allow" | "--root"
+            | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
+            | "--crontab" | "--ssh-config" | "--ssh-client" | "--ssh-host" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
                 .with_context(|| format!("missing value for {key}"))?,
@@ -285,6 +295,10 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
         );
     }
     let isolated = opts.contains_key("--isolated");
+    ensure!(
+        !opts.contains_key("--retain-seconds") || opts.contains_key("--journal"),
+        "--retain-seconds requires --journal"
+    );
     ensure!(
         !opts.contains_key("--request-id") || opts.contains_key("--journal"),
         "--request-id requires --journal"
