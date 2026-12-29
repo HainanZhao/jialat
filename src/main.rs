@@ -51,6 +51,7 @@ for git.propose. Use --withdraw-edit RECEIPT for git.withdraw.
 --test-program PATH --project-root DIR [--test-args JSON_ARRAY] [--test-env NAMES] [--test-files GLOB] grants tests.
 --test-proposal RECEIPT grants project.verify with --allow project.verify,
   --test-program, --git-client and --git-root. Uses a temporary snapshot.
+  --test-inputs JSON_ARRAY restricts its files and directories.
 --wait-ms N limits workspace waits across the run (default 30000, maximum 600000).
 --deadline-ms N bounds elapsed run time, including source and argument reads.
 --max-memory-mib N stops runs over a peak resident memory threshold (macOS and Linux).
@@ -182,11 +183,11 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             "--approve-edit" | "--withdraw-edit" | "--deadline-ms" | "--max-memory-mib"
             | "--max-calls" | "--max-processes" | "--wait-ms" | "--max-steps" | "--tool-env"
             | "--test-env" | "--test-program" | "--test-args" | "--project-root"
-            | "--test-proposal" | "--test-files" | "--reviewed" | "--git-client" | "--git-root"
-            | "--tool" | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron"
-            | "--args" | "--allow" | "--root" | "--write-root" | "--os-root"
-            | "--temperature-file" | "--cron-program" | "--crontab" | "--ssh-config"
-            | "--ssh-client" | "--ssh-host" => args
+            | "--test-inputs" | "--test-proposal" | "--test-files" | "--reviewed"
+            | "--git-client" | "--git-root" | "--tool" | "--tool-args" | "--tool-cwd"
+            | "--timeout-ms" | "--install-cron" | "--args" | "--allow" | "--root"
+            | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
+            | "--crontab" | "--ssh-config" | "--ssh-client" | "--ssh-host" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
                 .with_context(|| format!("missing value for {key}"))?,
@@ -314,11 +315,14 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 && get("--test-files").is_none(),
             "proposal verification requires a separate fixed suite"
         );
+        if let Some(raw) = get("--test-inputs") {
+            grants.test_inputs = git::Inputs::parse(raw)?;
+        }
         grants.proposal = Some(require("--test-proposal")?.to_owned());
     } else {
         ensure!(
-            get("--test-proposal").is_none(),
-            "--test-proposal requires project.verify"
+            get("--test-proposal").is_none() && get("--test-inputs").is_none(),
+            "proposal options require project.verify"
         );
     }
     if verify || required.iter().any(|key| key.starts_with("git.")) {

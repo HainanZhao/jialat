@@ -53,7 +53,9 @@ A passing test in your checkout could miss a bug in the proposal.
 [Verify the draft](runtime.md#test-a-proposed-commit) with its receipt and an
 approved test command. JIALAT runs the suite in a temporary copy of the
 committed files and reports which commit it tested. If someone withdraws the
-proposal during the run, the verifier withholds the result.
+proposal during the run, the verifier withholds the result. You can limit the
+files copied for a focused test. JIALAT refuses a selection that leaves out
+the proposed change.
 
 ### Can a search leak a password?
 

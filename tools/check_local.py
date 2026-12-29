@@ -111,9 +111,12 @@ def check(binary, node, root):
         current = subprocess.run([binary, "eval", "project.test()", "--project-root", repo,
                                   "--allow", "project.test", *command], cwd=root, env=dict(PATH=""),
                                  capture_output=True, timeout=20, check=True)
+        inputs = ["--test-inputs", json.dumps(["src", suite])] if suite == "suite.cjs" else []
         checked_draft = script("verify", *vcs, *command, "--allow", "project.verify",
-                               "--test-proposal", receipt["receipt"])
+                               "--test-proposal", receipt["receipt"], *inputs)
         require(json.loads(current.stdout)["status"] == local_status and
+                checked_draft["scoped"] == bool(inputs) and
+                checked_draft["files"] == (2 if inputs else 3) and
                 checked_draft["commit"] == receipt["commit"] and
                 checked_draft["tests"]["status"] == draft_status, "proposal suite")
     withdrawal = subprocess.run([binary, "eval", "git.withdraw()", *vcs, "--allow", "git.withdraw",

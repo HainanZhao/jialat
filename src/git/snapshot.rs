@@ -12,6 +12,45 @@ const MIB: usize = 1024 * 1024;
 const MAX_BYTES: usize = 32 * MIB;
 const MAX_FILES: usize = 4096;
 
+// Only the invoking host can narrow the snapshot. Never silently drop a
+// requested input or the change whose test result is being reported.
+#[derive(Default)]
+pub struct Inputs(Vec<String>);
+
+impl Inputs {
+    pub fn parse(raw: &str) -> Result<Self> {
+        ensure!(raw.len() <= 16384, "test inputs exceed 16 KiB");
+        let paths: Vec<String> = serde_json::from_str(raw)?;
+        ensure!(
+            (1..=64).contains(&paths.len()),
+            "expected 1 to 64 test inputs"
+        );
+        for path in &paths {
+            ensure!(
+                path.len() <= 1024 && !path.contains(char::is_control),
+                "unsupported test input"
+            );
+            toolkit::checked_parts(path)?;
+            ensure!(
+                paths.iter().filter(|other| covers(other, path)).count() == 1,
+                "overlapping test inputs"
+            );
+        }
+        Ok(Self(paths))
+    }
+
+    pub fn scoped(&self) -> bool {
+        !self.0.is_empty()
+    }
+}
+
+fn covers(root: &str, file: &str) -> bool {
+    root == file
+        || file
+            .strip_prefix(root)
+            .is_some_and(|tail| tail.starts_with('/'))
+}
+
 struct Entry<'a> {
     name: &'a str,
     id: &'a str,
@@ -69,9 +108,49 @@ impl Git {
         Ok(expected.to_owned())
     }
 
-    pub fn export(&self, commit: &str, root: &Path) -> Result<()> {
-        let tree = self.invoke(&["ls-tree", "-rlz", "--full-tree", commit], None, true)?;
+    pub fn export(&self, commit: &str, root: &Path, inputs: &Inputs) -> Result<usize> {
+        let mut args = vec!["ls-tree", "-rlz", "--full-tree", commit, "--"];
+        args.extend(inputs.0.iter().map(String::as_str));
+        let tree = self.invoke(&args, None, true)?;
         let files = manifest(&tree)?;
+        let count = files.len();
+        if inputs.scoped() {
+            ensure!(
+                files
+                    .iter()
+                    .all(|file| inputs.0.iter().any(|p| covers(p, file.name))),
+                "unexpected file outside test inputs"
+            );
+            ensure!(
+                inputs
+                    .0
+                    .iter()
+                    .all(|p| files.iter().any(|file| covers(p, file.name))),
+                "missing test input"
+            );
+            let diff = self.invoke(
+                &[
+                    "diff-tree",
+                    "--no-commit-id",
+                    "--no-renames",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--name-only",
+                    "-r",
+                    "-z",
+                    &format!("{commit}^"),
+                    commit,
+                    "--",
+                ],
+                None,
+                true,
+            )?;
+            let paths: HashSet<_> = files.iter().map(|entry| entry.name).collect();
+            ensure!(
+                diff.ends_with('\0') && diff.split_terminator('\0').all(|p| paths.contains(p)),
+                "test inputs must include all proposed changes"
+            );
+        }
         let mut requests = Vec::new();
         for file in &files {
             writeln!(requests, "{}", file.id)?;
@@ -117,7 +196,7 @@ impl Git {
             options.open(path)?.write_all(body)?;
         }
         ensure!(remaining.is_empty(), "unexpected trailing proposal output");
-        Ok(())
+        Ok(count)
     }
 }
 
@@ -133,4 +212,22 @@ fn manifest_checks_names_modes_and_bounds_before_fetching_blobs() {
     assert!(manifest(&row("many", 4 * MIB).repeat(9)).is_err());
     assert!(manifest(&row("tiny", 0).repeat(MAX_FILES + 1)).is_err());
     assert!(manifest(&format!("160000 commit {id} -\tlib\0")).is_err());
+}
+
+#[test]
+fn scoped_input_paths_are_literal_and_nonoverlapping() {
+    assert!(covers("lib", "lib/file.rs"));
+    assert!(!covers("lib", "library/file.rs"));
+    assert!(Inputs::parse(r#"["src","-nested file","lib[1]"]"#).is_ok());
+    for raw in [
+        r#"[]"#,
+        r#"["."]"#,
+        r#"["../src"]"#,
+        r#"["src","src/lib"]"#,
+        r#"["src/lib","src"]"#,
+        r#"["a","a"]"#,
+        r#"[".env"]"#,
+    ] {
+        assert!(Inputs::parse(raw).is_err());
+    }
 }

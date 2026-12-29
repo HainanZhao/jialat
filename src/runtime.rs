@@ -22,6 +22,7 @@ pub struct Grants {
     pub tool: crate::process::Tool,
     pub project: Option<crate::project::Project>,
     pub proposal: Option<String>,
+    pub test_inputs: crate::git::Inputs,
     pub root: Option<Dir>,
     pub output: Option<Dir>,
     pub disk: String,
@@ -535,6 +536,7 @@ impl<'a> Host<'a> {
             ("Project", "verify") => g.project.as_ref().context("missing project")?.verify(
                 &g.git,
                 g.proposal.as_deref().context("missing proposal")?,
+                &g.test_inputs,
                 args[0].int(),
             )?,
             ("Project", "test") => g

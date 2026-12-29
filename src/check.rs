@@ -99,7 +99,12 @@ pub fn builtins(records: &mut Records) -> Result<()> {
         ),
         (
             "Verification",
-            vec![("commit", String), ("tests", Record("Tests".into()))],
+            vec![
+                ("commit", String),
+                ("scoped", Bool),
+                ("files", Int),
+                ("tests", Record("Tests".into())),
+            ],
         ),
         ("Error", vec![("code", String), ("message", String)]),
         ("FileInfo", vec![("path", String), ("bytes", Int)]),

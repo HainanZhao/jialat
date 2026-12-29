@@ -3,6 +3,7 @@ mod snapshot;
 use crate::{process, toolkit};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
+pub use snapshot::Inputs;
 use std::path::Path;
 
 #[derive(Default)]

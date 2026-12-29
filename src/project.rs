@@ -90,7 +90,13 @@ impl Project {
         cmd
     }
 
-    pub fn verify(&self, git: &crate::git::Git, receipt: &str, timeout: i64) -> Result<Value> {
+    pub fn verify(
+        &self,
+        git: &crate::git::Git,
+        receipt: &str,
+        inputs: &crate::git::Inputs,
+        timeout: i64,
+    ) -> Result<Value> {
         ensure!(timeout > 0, "expected positive timeout");
         ensure!(
             self.targets.is_none(),
@@ -98,13 +104,13 @@ impl Project {
         );
         let commit = git.proposal_commit(receipt)?;
         let snapshot = crate::limits::Scratch::new()?;
-        git.export(&commit, snapshot.path())?;
+        let files = git.export(&commit, snapshot.path(), inputs)?;
         git.proposal_commit(receipt)?;
         let result = self.run(self.command(snapshot.path()), timeout);
         snapshot.close()?;
         let tests = result?;
         git.proposal_commit(receipt)?;
-        Ok(json!({"commit":commit,"tests":tests}))
+        Ok(json!({"commit":commit,"scoped":inputs.scoped(),"files":files,"tests":tests}))
     }
 
     fn run(&self, cmd: std::process::Command, timeout: i64) -> Result<Value> {

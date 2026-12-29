@@ -351,12 +351,29 @@ client and repository used to create the proposal.
   --timeout-ms 30000 --deadline-ms 60000
 ```
 
-`project.verify(timeoutMs: 120000)` returns `{ commit, tests }`. Check
+`project.verify(timeoutMs: 120000)` returns `{ commit, scoped, files, tests }`. Check
 `tests.status` for the outcome. It uses the same evidence rules and compact
 counts as `project.test()`. A failed suite returns a result. A missing or stale
 receipt raises an error. The verifier checks the named Git ref before export,
 again before launching the suite and once more before returning its result.
 The commit ID identifies the tested version even if HEAD subsequently moves.
+
+By default, verification exports the entire committed tree. A host can
+restrict the suite to the source, tests and dependencies it needs by adding
+
+```sh
+--test-inputs '["src","tests","pyproject.toml"]'
+```
+
+The list accepts 1–64 literal repository-relative files or directories
+(up to 16 KiB of JSON). Directories include their tracked descendants.
+Every requested input must exist, paths cannot overlap, and the selection
+must include every file changed by the proposal relative to its parent.
+A missing input or omitted change fails before tests run. Selected files
+still undergo privacy checks. Excluded files are never copied to the test
+directory. `scoped` indicates an explicit selection and `files` counts the
+files exported. A focused suite may miss tests or dependencies outside that
+selection. A pass applies only to the suite and inputs you chose.
 
 The suite starts in a fresh temporary directory containing committed file
 bytes and executable flags on Unix. Git metadata, checkout filters, local

@@ -115,6 +115,8 @@ fn verify_uses_only_committed_files_and_checks_the_receipt_after_execution() {
     }
     assert!(!start.exists());
     let result = response(launch(&receipt, r#"["run"]"#).output().unwrap(), true);
+    assert_eq!(result["scoped"], false);
+    assert_eq!(result["files"], 3);
     assert_eq!(result["tests"]["status"], "passed");
     assert_eq!(result["tests"]["passed"], 2);
     assert_eq!(result["commit"], git(&["rev-parse", "HEAD"]));
@@ -163,6 +165,36 @@ fn verify_uses_only_committed_files_and_checks_the_receipt_after_execution() {
         assert_eq!(response(out, false)["phase"], phase);
         clean();
     }
+    // A separate draft changes one safe file. An unrelated credential
+    // fixture stays committed but must remain outside the selected tree.
+    repo.write("dir/π file", b"tracked\r\n");
+    let current = snapshot();
+    for (inputs, reason) in [
+        (r#"["runner"]"#, "must include"),
+        (r#"["dir","missing"]"#, "missing test input"),
+        (r#"["dir","sensitive"]"#, "sensitive data blocked"),
+    ] {
+        let out = launch(&current, r#"["run"]"#)
+            .args(["--test-inputs", inputs])
+            .output()
+            .unwrap();
+        assert!(response(out, false)["error"]
+            .as_str()
+            .unwrap()
+            .contains(reason));
+        clean();
+    }
+    assert!(!start.exists());
+    let out = launch(&current, r#"["run"]"#)
+        .args(["--test-inputs", r#"["dir","runner"]"#])
+        .output()
+        .unwrap();
+    let scoped = response(out, true);
+    assert_eq!(scoped["tests"]["status"], "passed");
+    assert_eq!(scoped["files"], 2);
+    assert_eq!(scoped["scoped"], true);
+    clean();
+    fs::remove_file(&start).unwrap();
     fs::remove_file(repo.0.join("sensitive")).unwrap();
     symlink("runner", repo.0.join("link")).unwrap();
     let out = launch(&snapshot(), r#"["run"]"#).output().unwrap();

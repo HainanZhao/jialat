@@ -166,7 +166,7 @@ Output.read(id: string, first: int = 1, count: int = 50): string throws IOError
 ```types
 type Outcome = "passed" | "failed" | "timeout" | "unknown" | "skipped"
 type Run = { command: string[], exitCode: int?, timedOut: bool, stdout: string, stderr: string, complete: bool }
-type Verification = { commit: string, tests: Tests }
+type Verification = { commit: string, scoped: bool, files: int, tests: Tests }
 type Tests = { status: Outcome, passed: int?, failed: int?, failures: Failure[], run: Run? }
 type Failure = { name: string, path: string?, line: int?, message: string }
 ```
