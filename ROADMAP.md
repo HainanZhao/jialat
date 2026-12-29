@@ -2,6 +2,36 @@
 
 The target is the [language proposal](language.md) and [toolkit catalog](toolkit.md). This is a dependency order. Version numbers mark milestones. A capability is shipped only when its source form, inspection, execution, error cases and documentation agree.
 
+## Production checklist
+
+The first supported release targets reviewed scripts on trusted workspaces.
+A host must control source approval, CLI grants, arguments and external
+programs. Keep untrusted scripts and multi-tenant execution out of scope
+until there is separate OS isolation. Treat cron installation and remote
+SSH as experimental until their integration tests pass on disposable hosts.
+
+### Completed safeguards
+
+- [x] Reject duplicate JSON keys before projection. Check intermediate floating-point results and charge native loops against the same iteration budget as tasks.
+- [x] Restrict child environments, withhold partial captures and limit text expansion and serialized diagnostics.
+- [x] Publish complete files without overwriting concurrent writers. Exercise failed writes and competing processes.
+- [x] Separate metadata and text waits. Test timeout, late creation, protected files and denied grants.
+- [x] Test extracted unsigned candidates and audit locked dependencies in [CI](.github/workflows/check.yml).
+
+### Before tagging a stable CLI
+
+1. **Bound each run.** Add a wall-clock deadline and peak memory and child-process limits. Cover repeated tool calls, large nested values, blocked I/O and cancellation. Verify child cleanup on Windows as well as Unix.
+2. **Verify correctness and privacy.** Compare native and interpreted outcomes across generated inputs. Exercise malformed source, deep records, file rotation, aliases and sensitive data in every adapter. Require controlled errors and no partial answers.
+3. **Test adapters independently.** Exercise SSH host verification, connection loss, cron conflicts and rollback on disposable hosts. Document supported filesystems, missing sensors and platform-specific limitations.
+4. **Qualify a release.** Require a green Linux, Windows and macOS matrix for the exact commit. Verify the license and bundled dependency notices, sign packages, and check installation, upgrade and rollback on clean hosts. Keep a tested previous binary available.
+
+### Next agent workflow
+
+Evaluate a bounded wait followed by a failure summary. Measure complete requests,
+responses, elapsed time and missed failures against the same shell workflow.
+Preserve exit status, limit repeated log reads and keep sensitive content local.
+Use [the polling benchmark](bench/tasks/poll.py) and plain reads as controls.
+
 ## 0.1 · Native core — delivered
 
 - [x] Standalone CLI, source parser, check before execution, method grants and bounded output.

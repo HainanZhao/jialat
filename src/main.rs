@@ -30,6 +30,7 @@ const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
   jialat tools [HANDLE[.METHOD]]
   jialat info
   jialat schema FILE [--require-permissions] [--allow LIST]
+  jialat wait PATH --root DIR [--contains TEXT | --min-bytes N] [--wait-ms N] [--allow LIST]
   jialat ask FILE --allow LIST [--root DIR] [--reviewed sha256:HEX] [--args JSON]
   jialat inspect FILE [--require-permissions] [--allow LIST]
   jialat FILE.jlt [--args JSON] [--root DIR] [--allow repo.files,repo.search]
@@ -50,7 +51,44 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --os enables local telemetry [--os-root DIR] [--temperature-file PATH].
 --cron-program PATH enables planning [--install-cron SCHEDULE --crontab PATH].
 --ssh-client PATH --ssh-host ALIAS grants remote system info.
-Outputs are JSON. An error is written to stderr and exits with status 1."#;
+wait is silent and exits 0 when ready, 2 on timeout, 1 on error.
+Other results are JSON. An error is written to stderr and exits with status 1."#;
+fn wait_ms(opts: &BTreeMap<String, String>) -> Result<u64> {
+    let ms = opts
+        .get("--wait-ms")
+        .map_or("30000", String::as_str)
+        .parse()?;
+    ensure!((1..=600000).contains(&ms), "invalid --wait-ms");
+    Ok(ms)
+}
+
+// A shell or agent can consume readiness as an exit status. This entry
+// point accepts no program text and uses the same grants as a script.
+fn wait_command(path: &str, opts: &BTreeMap<String, String>) -> Result<bool> {
+    let (permission, condition) = match (opts.get("--contains"), opts.get("--min-bytes")) {
+        (Some(_), Some(_)) => bail!("conflicting conditions"),
+        (Some(marker), None) => ("repo.waitText", toolkit::Wait::Text(marker)),
+        (None, min) => (
+            "repo.waitFile",
+            toolkit::Wait::File(min.map_or("0", String::as_str).parse()?),
+        ),
+    };
+    permissions::check_host(
+        opts.get("--allow").map(String::as_str),
+        &[permission.to_owned()].into(),
+    )?;
+    let ms = wait_ms(opts)?;
+    let root = opts.get("--root").context("missing --root")?;
+    privacy::path(root)?;
+    let dir = Dir::open_ambient_dir(root, ambient_authority())?;
+    toolkit::wait(
+        &dir,
+        path,
+        condition,
+        std::time::Instant::now() + std::time::Duration::from_millis(ms),
+    )
+}
+
 fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     let mut args = std::env::args_os()
         .skip(1)
@@ -79,7 +117,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             ensure!(args.next().is_none(), "info accepts no arguments");
             return Ok(Some(system::info()?));
         }
-        cmd @ ("run" | "eval" | "inspect" | "ask" | "schema") => {
+        cmd @ ("run" | "eval" | "inspect" | "ask" | "schema" | "wait") => {
             (cmd, args.next().context("missing source")?)
         }
         path if path.ends_with(".jlt") && !path.starts_with('-') => ("run", first),
@@ -100,7 +138,19 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 ),
             "invalid ask option"
         );
+        ensure!(
+            cmd != "wait"
+                || matches!(
+                    key.as_str(),
+                    "--root" | "--min-bytes" | "--contains" | "--wait-ms" | "--allow"
+                ),
+            "invalid wait option"
+        );
         let value = match key.as_str() {
+            "--min-bytes" | "--contains" if cmd == "wait" => args
+                .next()
+                .filter(|v| !v.starts_with("--"))
+                .context("missing wait value")?,
             "--require-permissions" | "--os" | "--compact" | "--allow-create" => String::new(),
             "--wait-ms" | "--max-steps" | "--tool-env" | "--test-env" | "--test-program"
             | "--test-args" | "--project-root" | "--test-files" | "--reviewed" | "--git-client"
@@ -117,6 +167,9 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             opts.insert(key.clone(), value).is_none(),
             "duplicate option {key}"
         );
+    }
+    if cmd == "wait" {
+        return Ok(Some(Value::Bool(wait_command(&source, &opts)?)));
     }
     let mut inputs = opts.remove("--args");
     ensure!(
@@ -209,8 +262,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     let require = |k: &str| get(k).with_context(|| format!("missing grant {k}"));
     let max_steps: usize = get("--max-steps").unwrap_or("1000000").parse()?;
     ensure!(max_steps > 0, "--max-steps must be positive");
-    let wait_ms: u64 = get("--wait-ms").unwrap_or("30000").parse()?;
-    ensure!((1..=600000).contains(&wait_ms), "invalid --wait-ms");
+    let wait_ms = wait_ms(&opts)?;
     let mut grants = runtime::Grants {
         wait_ms,
         max_steps,
@@ -314,38 +366,48 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
 }
 
 fn main() -> ExitCode {
-    let answer_only = std::env::args_os().nth(1).is_some_and(|cmd| cmd == "ask");
+    let command = std::env::args_os().nth(1);
+    let answer_only = command.as_deref() == Some(std::ffi::OsStr::new("ask"));
+    let wait_only = command.as_deref() == Some(std::ffi::OsStr::new("wait"));
     let mut phase = "cli";
     let outcome = execute(&mut phase).and_then(|result| {
         if let Some(value) = result {
+            if wait_only {
+                return Ok(if value.as_bool().context("expected boolean")? {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(2)
+                });
+            }
             phase = "output";
             ensure!(!answer_only || value.is_boolean(), "expected boolean");
             privacy::value(&value)?;
             let line = json::bounded(&value, 4096)?;
             writeln!(std::io::stdout().lock(), "{line}")?;
         }
-        Ok(())
+        Ok(ExitCode::SUCCESS)
     });
-    if let Err(error) = outcome {
-        if answer_only {
-            eprintln!("{}", json!({"phase":"ask","error":"no answer"}));
-            return ExitCode::FAILURE;
-        }
-        let message = format!("{error:#}");
-        if error.is::<privacy::Blocked>() || privacy::text(&message).is_err() {
-            eprintln!(
-                "{}",
-                json!({"phase":"privacy","error":privacy::Blocked.to_string()})
-            );
-        } else {
-            let diagnostic = json!({"phase":phase,"error":message});
-            let line = json::bounded(&diagnostic, 4096).unwrap_or_else(|_| {
-                json!({"phase":phase,"error":"diagnostic exceeds 4096 bytes"}).to_string()
-            });
-            eprintln!("{line}");
-        }
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
+    let error = match outcome {
+        Ok(code) => return code,
+        Err(error) => error,
+    };
+    if answer_only || wait_only {
+        let operation = if wait_only { "wait" } else { "ask" };
+        eprintln!("{}", json!({"phase":operation,"error":"no answer"}));
+        return ExitCode::FAILURE;
     }
+    let message = format!("{error:#}");
+    if error.is::<privacy::Blocked>() || privacy::text(&message).is_err() {
+        eprintln!(
+            "{}",
+            json!({"phase":"privacy","error":privacy::Blocked.to_string()})
+        );
+    } else {
+        let diagnostic = json!({"phase":phase,"error":message});
+        let line = json::bounded(&diagnostic, 4096).unwrap_or_else(|_| {
+            json!({"phase":phase,"error":"diagnostic exceeds 4096 bytes"}).to_string()
+        });
+        eprintln!("{line}");
+    }
+    ExitCode::FAILURE
 }

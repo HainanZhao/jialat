@@ -156,6 +156,22 @@ J=./target/release/jialat
 
 ### Wait for a build
 
+Use the CLI when a caller only needs an exit status.
+
+```sh
+jialat wait build/ready --root . --min-bytes 1 --wait-ms 5000
+jialat wait build/job.log --root . --contains "BUILD COMPLETE" --wait-ms 5000
+```
+
+`wait` has no stdout. Exit 0 means ready, 2 means timeout, and 1 means an
+error with a fixed diagnostic. A timeout after a shell loop may have previously
+looked successful. Check the status before continuing, especially under
+`set -e`. The host must grant `--root`. The optional `--allow` list must include
+`repo.waitFile` for existence or size, or `repo.waitText` for `--contains`.
+Choose one condition. Omitting both tests for a regular file of any size.
+
+Use the script methods to compose conditions or return a boolean.
+
 ```sh
 jialat eval 'repo.waitFile("build/ready", minBytes: 1)' --root . --wait-ms 5000
 jialat ask examples/ready.jlt --allow repo.waitText --root . --wait-ms 5000 --args '{"path":"build/job.log","marker":"BUILD COMPLETE"}'

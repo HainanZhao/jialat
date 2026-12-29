@@ -18,6 +18,10 @@ def polling(condition):
 
 
 CASES = [
+    ("silent marker", "for i in 1 2 3 4 5; do grep -Fq READY job.log && exit 0; sleep 1; done; exit 2",
+     "jialat wait job.log --root . --contains READY --wait-ms 5000", ""),
+    ("silent file", "for i in 1 2 3 4 5; do test -s job.log && exit 0; sleep 1; done; exit 2",
+     "jialat wait job.log --root . --min-bytes 1 --wait-ms 5000", ""),
     ("marker", polling("grep -Fq READY job.log"),
      """jialat eval 'repo.waitText("job.log","READY")' --root . --wait-ms 5000""", True),
     ("nonempty file", polling("test -s job.log"),
@@ -54,7 +58,7 @@ def main():
                                             capture_output=True, cwd=tmp, env=env, timeout=10)
                     times[key].append((time.perf_counter_ns() - start) / 1e6)
                     text = result.stdout.decode()
-                    answer = json.loads(text) if key == "jialat" or expected is True else text
+                    answer = json.loads(text) if expected and (key == "jialat" or expected is True) else text
                     if answer != expected or result.stderr:
                         raise ValueError((name, key, result))
                     outputs[key] = tokens(text)

@@ -57,11 +57,24 @@ You ask an agent to find a failed login. One matching line in a log also contain
 
 “Does this build contain a file over budget?” An agent can answer that without seeing a single filename.
 
-\`\`\`sh
+```sh
 jialat ask examples/oversized.jlt --root ./build --allow repo.files
-\`\`\`
+```
 
-\`ask\` checks the script’s return type before it runs. A successful call returns only \`true\` or \`false\`. The command refuses writes and external programs, and errors carry no workspace text. Pin the [reviewed question](runtime.md#boolean-answers) when the agent should only be able to ask that specific question.
+`ask` checks the script’s return type before it runs. A successful call returns only `true` or `false`. The command refuses writes and external programs, and errors carry no workspace text. Pin the [reviewed question](runtime.md#boolean-answers) when the agent should only be able to ask that specific question.
+
+### Wait for a result without returning a log
+
+An agent waiting for a build can check a fresh completion file. The build writes
+the file only after it succeeds.
+
+```sh
+jialat wait build/ready --root . --min-bytes 1 --wait-ms 30000
+```
+
+The agent gets an exit status. Ready is 0, timeout is 2, and an error is 1.
+This check only looks at file metadata. [Waiting for text](runtime.md#wait-for-a-build)
+requires a separate permission in a script.
 
 ### What goes back to the model?
 
@@ -162,4 +175,4 @@ Median milliseconds across 11 fresh launches after warm-up, including startup an
 - [Toolkit in use](runtime.md#agent-toolkit) · [Runtime and CLI](runtime.md) · [Examples](examples) · [Implementation roadmap](ROADMAP.md)
 - [Language proposal](language.md) · [Toolkit catalog](toolkit.md) · [Module and MCP design](modules.md)
 
-JIALAT 0.2 is experimental. Run trusted scripts only. [Native checks](https://github.com/HainanZhao/jialat/actions/workflows/check.yml) run on Linux, Windows and macOS.
+JIALAT 0.2 is experimental. Run trusted scripts only. See the [production checklist](ROADMAP.md#production-checklist). [Native checks](https://github.com/HainanZhao/jialat/actions/workflows/check.yml) run on Linux, Windows and macOS.

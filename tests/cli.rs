@@ -2266,3 +2266,53 @@ fn waiting_checks_the_entire_snapshot_before_answering() {
         assert_eq!(invoke(&bad, "", false)["phase"], "authorize");
     }
 }
+
+#[test]
+fn wait_command_distinguishes_readiness_timeout_and_denial_without_content() {
+    let ws = Workspace::new();
+    ws.write("job log", "READY\n");
+    ws.write("private", "READY\npassword=synthetic-value");
+    let check = |args: &[&str], code: i32| {
+        let out = Command::new(env!("CARGO_BIN_EXE_jialat"))
+            .env("PATH", "")
+            .args(["wait"])
+            .args(args)
+            .args(["--root", ws.path(), "--wait-ms", "2"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code));
+        assert!(out.stdout.is_empty());
+        if code == 1 {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&out.stderr).unwrap(),
+                json!({"phase":"wait","error":"no answer"})
+            );
+        } else {
+            assert!(out.stderr.is_empty())
+        }
+    };
+    check(&["job log"], 0);
+    check(
+        &["job log", "--contains", "READY", "--allow", "repo.waitText"],
+        0,
+    );
+    check(
+        &["job log", "--min-bytes", "1", "--allow", "repo.waitFile"],
+        0,
+    );
+    check(&["job log", "--min-bytes", "99"], 2);
+    check(&["missing"], 2);
+    check(&["job log", "--contains", "missing"], 2);
+    check(
+        &["job log", "--contains", "READY", "--allow", "repo.waitFile"],
+        1,
+    );
+    check(&["job log", "--contains", "READY", "--min-bytes", "1"], 1);
+    check(&["private", "--contains", "READY"], 1);
+    check(&["job log", "--tool", "anything"], 1);
+    check(&[".env"], 1);
+    check(&["job log", "--allow", "none"], 1);
+    check(&["job log", "--root", "."], 1);
+    invoke(&["wait", "job log"], "", false);
+    invoke(&["eval", "true", "--contains", "READY"], "", false);
+}
