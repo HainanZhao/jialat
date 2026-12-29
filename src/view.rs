@@ -50,8 +50,8 @@ fn table(rows: &[Value]) -> Option<Value> {
 // successful compact rendering never changes a value inside the task.
 pub fn compact(rows: &[Value], budget: usize) -> Option<Value> {
     let encoded = table(rows)?;
-    let size = serde_json::to_vec(&encoded).ok()?.len();
-    if size <= budget && size < serde_json::to_vec(rows).ok()?.len() {
+    let size = crate::json::bounded(&encoded, budget).ok()?.len();
+    if crate::json::bounded(rows, size).is_err() {
         Some(encoded)
     } else {
         None

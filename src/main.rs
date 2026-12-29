@@ -317,8 +317,7 @@ fn main() -> ExitCode {
             phase = "output";
             ensure!(!answer_only || value.is_boolean(), "expected boolean");
             privacy::value(&value)?;
-            let line = serde_json::to_string(&value)?;
-            ensure!(line.len() <= 4096, "output exceeds 4096 bytes");
+            let line = json::bounded(&value, 4096)?;
             writeln!(std::io::stdout().lock(), "{line}")?;
         }
         Ok(())
@@ -335,7 +334,11 @@ fn main() -> ExitCode {
                 json!({"phase":"privacy","error":privacy::Blocked.to_string()})
             );
         } else {
-            eprintln!("{}", json!({"phase":phase,"error":message}));
+            let diagnostic = json!({"phase":phase,"error":message});
+            let line = json::bounded(&diagnostic, 4096).unwrap_or_else(|_| {
+                json!({"phase":phase,"error":"diagnostic exceeds 4096 bytes"}).to_string()
+            });
+            eprintln!("{line}");
         }
         ExitCode::FAILURE
     } else {

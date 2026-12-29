@@ -119,7 +119,7 @@ impl Data {
                     return Ok(table);
                 }
             }
-            if total > 1024 || serde_json::to_vec(rows)?.len() > 4096 {
+            if total > 1024 || crate::json::bounded(rows, 4096).is_err() {
                 rows.truncate(20);
                 if compact {
                     if let Some(items) = crate::view::compact(rows, 3800) {
@@ -134,7 +134,7 @@ impl Data {
     }
 }
 fn trim(rows: &mut Vec<Value>) -> Result<()> {
-    while !rows.is_empty() && serde_json::to_vec(rows)?.len() > 3800 {
+    while !rows.is_empty() && crate::json::bounded(rows, 3800).is_err() {
         rows.pop();
     }
     Ok(())
@@ -169,6 +169,34 @@ pub fn arguments(program: &Program, item: &Item, args: &str) -> Result<Vec<Data>
     Ok(inputs)
 }
 
+const MAX_TEXT: usize = 16 * 1024 * 1024;
+fn append(text: &mut String, piece: &str) -> Result<()> {
+    ensure!(
+        piece.len() <= MAX_TEXT - text.len(),
+        "generated string exceeds 16 MiB"
+    );
+    text.push_str(piece);
+    Ok(())
+}
+fn join<'a>(values: impl IntoIterator<Item = &'a str>, separator: &str) -> Result<Value> {
+    let mut text = String::new();
+    for (index, piece) in values.into_iter().enumerate() {
+        if index > 0 {
+            append(&mut text, separator)?;
+        }
+        append(&mut text, piece)?;
+    }
+    Ok(Value::String(text))
+}
+fn parts<'a>(items: impl Iterator<Item = &'a str>) -> Result<Value> {
+    let mut values = Vec::new();
+    for s in items {
+        ensure!(values.len() < 1_000_000, "split exceeds 1000000 fields");
+        values.push(Value::String(s.to_owned()));
+    }
+    Ok(Value::Array(values))
+}
+
 fn binary(op: &str, a: Value, b: Value) -> Result<Value> {
     macro_rules! compare {
         ($a:expr,$b:expr) => {
@@ -185,7 +213,7 @@ fn binary(op: &str, a: Value, b: Value) -> Result<Value> {
         "==" => json!(a == b),
         "!=" => json!(a != b),
         "and" | "or" => b,
-        "+" if a.is_string() => json!(format!("{}{}", a.as_str().unwrap(), b.as_str().unwrap())),
+        "+" if a.is_string() => join([a.as_str().unwrap(), b.as_str().unwrap()], "")?,
         _ if a.is_i64() => {
             let (x, y) = (a.as_i64().unwrap(), b.as_i64().unwrap());
             let z = match op {
@@ -370,19 +398,20 @@ impl<'a> Host<'a> {
                 "contains" => json!(value().contains(param())),
                 "startsWith" => json!(value().starts_with(param())),
                 "endsWith" => json!(value().ends_with(param())),
-                "lines" => json!(value().lines().collect::<Vec<_>>()),
-                "split" => json!(value().split(param()).collect::<Vec<_>>()),
-                "join" => json!(args[0]
-                    .val()
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(|v| v.as_str().unwrap())
-                    .collect::<Vec<_>>()
-                    .join(param())),
+                "lines" => parts(value().lines())?,
+                "split" => parts(value().split(param()))?,
+                "join" => join(
+                    args[0]
+                        .val()
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.as_str().unwrap()),
+                    param(),
+                )?,
                 "trim" => json!(value().trim()),
                 "length" => json!(value().chars().count()),
-                "replace" => json!(value().replace(param(), args[2].text())),
+                "replace" => join(value().split(param()), args[2].text())?,
                 _ => unreachable!(),
             }
             .into());
@@ -392,7 +421,9 @@ impl<'a> Host<'a> {
             let first = args.next().unwrap();
             return match op {
                 "encode" => Ok(first),
-                "stringify" => Ok(Value::String(serde_json::to_string(&first.value())?).into()),
+                "stringify" => {
+                    Ok(Value::String(crate::json::bounded(&first.value(), MAX_TEXT)?).into())
+                }
                 "at" => {
                     let mut value = first.value();
                     for key in args.next().unwrap().val().as_array().unwrap() {
@@ -523,13 +554,12 @@ impl<'a> Host<'a> {
                 let mut text = String::new();
                 for x in parts {
                     match self.eval(x)?.value() {
-                        Value::String(s) => text.push_str(&s),
-                        v => text.push_str(&v.to_string()),
+                        Value::String(s) => append(&mut text, &s)?,
+                        v => {
+                            let piece = crate::json::bounded(&v, MAX_TEXT - text.len())?;
+                            append(&mut text, &piece)?;
+                        }
                     }
-                    ensure!(
-                        text.len() <= 16 * 1024 * 1024,
-                        "interpolated string exceeds 16 MiB"
-                    );
                 }
                 Value::String(text).into()
             }

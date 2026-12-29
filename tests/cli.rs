@@ -2161,3 +2161,16 @@ fn concurrent_reports_have_one_winner_and_no_staging_residue() {
         );
     }
 }
+
+#[test]
+fn text_expansion_and_diagnostics_fail_with_bounded_errors() {
+    let small = "a".repeat(4097);
+    let src = format!(r#"text.length(text.replace("{small}", "a", "{small}"))"#);
+    let failure = invoke(&["eval", "-"], &src, false);
+    assert_eq!(failure["phase"], "execute");
+    assert!(failure["error"].as_str().unwrap().contains("16 MiB"));
+    let error = invoke(&[&"x".repeat(5000)], "", false);
+    assert_eq!(error["error"], "diagnostic exceeds 4096 bytes");
+    assert_eq!(run(&["eval", r#"text.replace("a猫", "", "-")"#]), "-a-猫-");
+    assert_eq!(run(&["eval", r#"text.join(["","b",""], "|")"#]), "|b|");
+}

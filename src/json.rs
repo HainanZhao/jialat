@@ -62,3 +62,33 @@ impl<'de> Visitor<'de> for JsonVisitor {
         Ok(Value::Object(items))
     }
 }
+
+// Stop serialization as soon as the encoded answer exceeds its byte budget.
+// Keep incomplete data private even when a single field is much too large.
+pub fn bounded<T: serde::Serialize + ?Sized>(value: &T, limit: usize) -> anyhow::Result<String> {
+    struct Buffer {
+        bytes: Vec<u8>,
+        limit: usize,
+    }
+    impl std::io::Write for Buffer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if buf.len() > self.limit - self.bytes.len() {
+                return Err(std::io::Error::other(format!(
+                    "output exceeds {} bytes",
+                    self.limit
+                )));
+            }
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut buffer = Buffer {
+        bytes: Vec::new(),
+        limit,
+    };
+    serde_json::to_writer(&mut buffer, value)?;
+    Ok(String::from_utf8(buffer.bytes)?)
+}
