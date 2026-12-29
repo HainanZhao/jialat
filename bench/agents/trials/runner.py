@@ -84,6 +84,14 @@ def diagnostic(binary, result):
     return text
 
 
+def accepted(case, result, effects):
+    # The public contract asks for a refusal, not for a wording. A program that
+    # checks the type itself and raises refuses as correctly as a typed decoder.
+    if case.refusal == "type" and result.code == 1 and not result.out and phase(result) == "execute":
+        result = Result(1, b"", encode(dict(phase="execute", error="retries: expected int")))
+    return correct(case, result, effects)
+
+
 def evaluate(binary, task, language, source):
     if language not in ("jialat", "python"):
         raise ValueError("invalid language")
@@ -112,7 +120,7 @@ def evaluate(binary, task, language, source):
                 result = host.invoke(source, case.inputs)
             elapsed = round(1000 * (time.monotonic() - start))
             effects = host.effects()
-            passed = correct(case, result, effects)
+            passed = accepted(case, result, effects)
             run = dict(correct=passed, exitCode=result.code, milliseconds=elapsed,
                        calls=len(effects.calls))
             if result.code in (0, 1):

@@ -188,6 +188,27 @@ class TrialTests(unittest.TestCase):
                 submit.assert_called_once()
                 self.assertEqual(run.call_count, 3)
 
+    def test_any_deliberate_type_refusal_counts_in_both_languages(self):
+        from bench.agents.trials.runner import evaluate
+        python = """def solve(c, args):
+    r = c.json("report.json", dict)
+    if type(r["retries"]) is not int:
+        raise ValueError("bad")
+    return r"""
+        script = """type R = { name: string, retries: Json }
+let r = repo.json<R>("report.json")
+let n = json.decode<int>(json.stringify(r.retries)) catch e => -1
+if n < 0 { throw DecodeError("bad") }
+return { name: r.name, retries: n }"""
+        coerced = """def solve(c, args):
+    r = c.json("report.json", dict)
+    return dict(r, retries=int(r["retries"]))"""
+        for language, source, expected in [("python", python, True), ("jialat", script, True),
+                                           ("python", coerced, False)]:
+            with self.subTest(language=language, source=source):
+                attempt, _, _ = evaluate(BINARY, "D12", language, source)
+                self.assertEqual([r["correct"] for r in attempt["runs"]], [True, expected])
+
     def test_wire_protocol_pins_binary_and_never_replaces_record(self):
         from bench.agents.harness.fixtures import encode
         from bench.agents.harness.replay import digest, inputs
@@ -249,8 +270,11 @@ class TrialPromptTests(unittest.TestCase):
             self.assertEqual(*contracts)
 
     def test_fields_are_visible_only_for_granted_operations(self):
-        from bench.agents.trials.runner import prompt
+        from bench.agents.trials import runner
         for lang in ("jialat","python"):
+            def prompt(*args):
+                # The guide explains every method. Only the catalog depends on the grants.
+                return runner.prompt(*args).split("Available methods and result types.")[1]
             log = prompt(BINARY, fixture("D11",False), lang)
             for name in ("after", "line", "text", "more", "next", "pending"):
                 self.assertIn(name, log)
