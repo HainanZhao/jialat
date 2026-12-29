@@ -384,6 +384,64 @@ fn accepts(expected: &Ty, actual: &Ty) -> bool {
     expected == actual
         || matches!(expected,Ty::Optional(inner) if actual==&Ty::Null || inner.as_ref()==actual)
 }
+// Find one type for two return paths. This never converts a value: null makes
+// a field nullable, and `fits` then checks each string against a closed set.
+fn join(records: &Records, a: &Ty, b: &Ty) -> Option<Ty> {
+    Some(match (a, b) {
+        _ if a == b => a.clone(),
+        // A search and a document are views with their own output rules.
+        (Ty::Null, Ty::Hits | Ty::Document) | (Ty::Hits | Ty::Document, Ty::Null) => return None,
+        (Ty::Null, t) | (t, Ty::Null) => optional(t.clone()),
+        (Ty::Optional(x), y) | (y, Ty::Optional(x)) => {
+            let y = if let Ty::Optional(y) = y { y } else { y };
+            optional(join(records, x, y)?)
+        }
+        (Ty::String, t) | (t, Ty::String) if records.literal_type(t).is_some() => t.clone(),
+        (Ty::List(x), Ty::List(y)) => join(records, x, y)?.list(),
+        (Ty::Output(x), Ty::Output(y)) if x.keys().eq(y.keys()) => Ty::Output(
+            x.iter()
+                .map(|(k, t)| Some((k.clone(), join(records, t, &y[k])?)))
+                .collect::<Option<_>>()?,
+        ),
+        _ => return None,
+    })
+}
+
+// Only a constant can stand for a member of a closed set.
+fn fits(records: &Records, expr: &Expr, actual: &Ty, target: &Ty) -> Result<()> {
+    if accepts(target, actual) {
+        return Ok(());
+    }
+    let target = match target {
+        Ty::Optional(inner) => inner,
+        other => other,
+    };
+    let actual = match actual {
+        Ty::Optional(inner) => inner,
+        other => other,
+    };
+    match (expr, actual, target) {
+        _ if actual == target => Ok(()),
+        (Expr::Output(fields), Ty::Output(from), Ty::Output(to)) => {
+            for (key, value) in fields {
+                fits(records, value, &from[key], &to[key])
+                    .with_context(|| format!("field {key}"))?;
+            }
+            Ok(())
+        }
+        (Expr::List(items), Ty::List(from), Ty::List(to)) => {
+            for item in items {
+                fits(records, item, from, to)?;
+            }
+            Ok(())
+        }
+        (Expr::Str(value), _, _) if records.literal_type(target).is_some() => {
+            choice(records, records.literal_type(target).unwrap(), Some(value))
+        }
+        _ => bail!("expected {}, got {}", target.name(), actual.name()),
+    }
+}
+
 fn optional(ty: Ty) -> Ty {
     if matches!(ty, Ty::Optional(_)) {
         ty
@@ -394,7 +452,7 @@ fn optional(ty: Ty) -> Ty {
 struct Checker<'a, 'b> {
     analysis: &'b mut Analysis,
     kernel: bool,
-    early: Vec<Ty>,
+    early: Vec<(&'a Expr, Ty)>,
     in_text: bool,
     item: &'a Item,
     program: &'a Program,
@@ -405,7 +463,7 @@ struct Checker<'a, 'b> {
     info: Contract,
     inline: bool,
 }
-impl Checker<'_, '_> {
+impl<'a> Checker<'a, '_> {
     fn bind(&mut self, name: &str, ty: Ty) -> Result<()> {
         ensure!(
             name != "json" && !self.item.needs.contains_key(name) && !self.names.contains_key(name),
@@ -911,6 +969,13 @@ impl Checker<'_, '_> {
                 ty.list()
             }
             Map(items) => self.map_entries(items, None)?,
+            Values(map, domain) => {
+                let Ty::Map(key, value) = self.expr(map, false)? else {
+                    bail!("values() expects a map")
+                };
+                domain.get_or_init(|| *key == Ty::Int);
+                value.list()
+            }
             Keys(map, domain) => {
                 let Ty::Map(key, _) = self.expr(map, false)? else {
                     bail!("keys() expects a map")
@@ -1035,7 +1100,7 @@ impl Checker<'_, '_> {
 
     fn block(
         &mut self,
-        stmts: &[Stmt],
+        stmts: &'a [Stmt],
         in_loop: bool,
         edge: Option<(&Expr, bool)>,
     ) -> Result<BTreeMap<String, Ty>> {
@@ -1050,7 +1115,7 @@ impl Checker<'_, '_> {
         self.mutable = saved.1;
         Ok(std::mem::replace(&mut self.names, saved.0))
     }
-    fn statement(&mut self, line: usize, s: &Statement, in_loop: bool) -> Result<()> {
+    fn statement(&mut self, line: usize, s: &'a Statement, in_loop: bool) -> Result<()> {
         use Statement::*;
         match s {
             Let(n, ann, x) => {
@@ -1090,6 +1155,18 @@ impl Checker<'_, '_> {
                 };
                 self.expect(key, &k)?;
                 self.expect(value, &v)?;
+            }
+            Push(name, value) => {
+                ensure!(!self.kernel, "push is task-only");
+                let declared = self.names.get(name.as_str());
+                let declared = declared.with_context(|| format!("unknown binding '{name}'"))?;
+                let element = match declared.element() {
+                    Ok(ty) if self.mutable.contains_key(name.as_str()) => ty,
+                    Ok(_) => bail!("'{name}' is read-only. Copy it with let before push"),
+                    Err(_) => bail!("push expects an array, got {}", declared.name()),
+                };
+                name.resolve(self.slots[name.as_str()]);
+                self.expect(value, &element)?;
             }
             Loop(it, source, body) => {
                 ensure!(!self.kernel || !in_loop, "nested kernel loops unsupported");
@@ -1151,7 +1228,7 @@ impl Checker<'_, '_> {
                     self.expect(expr, ty)?;
                 } else {
                     let ty = self.expr(expr, false)?;
-                    self.early.push(ty);
+                    self.early.push((expr, ty));
                 }
             }
             Effect(expr) => {
@@ -1234,13 +1311,22 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
         let actual = c
             .expr(&item.result, false)
             .with_context(|| format!("line {}", item.line))?;
-        ensure!(
-            c.early.iter().all(|other| accepts(&actual, other)),
-            "{} must return {} on every path",
-            item.name,
-            actual.name()
-        );
-        actual
+        let mut all = actual.clone();
+        for (_, ty) in &c.early {
+            all = join(&program.records, &all, ty).with_context(|| {
+                format!(
+                    "{} must return {} on every path, got {}",
+                    item.name,
+                    actual.name(),
+                    ty.name()
+                )
+            })?;
+        }
+        for (expr, ty) in c.early.iter().chain([&(&item.result, actual)]) {
+            fits(&program.records, expr, ty, &all)
+                .with_context(|| format!("{} must return {}", item.name, all.name()))?;
+        }
+        all
     };
     if !item.task {
         for error in &c.info.errors {

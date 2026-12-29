@@ -57,8 +57,24 @@ def grouped(xs):
     return totals
 
 
+def selected_sum(xs):
+    kept = []
+    for x in xs:
+        if x > 0:
+            kept.append(x)
+    return sum(kept)
+
+
+def selected_rows(xs):
+    kept = []
+    for x in xs:
+        if x["keep"]:
+            kept.append(x)
+    return len(kept)
+
+
 CASES = {"int": positive, "bool": count_true, "record": selected, "float": squares,
-         "lines": count_errors, "group": grouped}
+         "lines": count_errors, "group": grouped, "push": selected_sum, "pick": selected_rows}
 SIZES = (0, 1000, 1_000_000)
 
 
@@ -68,7 +84,7 @@ def inputs(kind, n):
         return [f"worker {i % 100} " + ("ERROR" if i % 5 == 0 else "ok") for i in range(n)]
     if kind == "group":
         return [dict(team=f"team{i % 10}", value=x) for i, x in enumerate(values)]
-    if kind == "record":
+    if kind in ("record", "pick"):
         return [dict(keep=x % 2 == 0, value=x) for x in values]
     if kind == "bool":
         return [x % 2 == 0 for x in values]

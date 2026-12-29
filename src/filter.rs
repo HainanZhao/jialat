@@ -2,13 +2,13 @@
 // comprehension. All other expressions use normal short-circuit evaluation.
 use crate::{rows::Column, runtime::Data, syntax::Expr};
 
-type Predicate<'a> = Box<dyn Fn(usize) -> bool + 'a>;
+pub(crate) type Predicate<'a> = Box<dyn Fn(usize) -> bool + 'a>;
 
 pub fn predicate<'a>(
     expr: &'a Expr,
     name: &str,
     values: &'a Data,
-    env: &crate::runtime::Frame,
+    env: Option<&crate::runtime::Frame>,
 ) -> Option<Predicate<'a>> {
     use Expr::*;
     match expr {
@@ -26,10 +26,17 @@ pub fn predicate<'a>(
             }
         }
         Binary(op, l, r) => match values {
+            Data::Packed(data) if matches!(l.as_ref(),Var(n) if n.as_str()==name) => {
+                match (data.as_ref(), r.as_ref()) {
+                    (Column::Int(xs), Int(n)) => compare(op, move |i| xs[i], *n),
+                    (Column::Bool(xs), Bool(b)) => compare(op, move |i| xs[i] != 0, *b),
+                    _ => None,
+                }
+            }
             Data::Array(v) if matches!(l.as_ref(),Var(n) if n.as_str()==name) => {
                 let rhs = match r.as_ref() {
                     Num(f) => *f,
-                    Var(n) if n.as_str() != name => env.get(n)?.float(),
+                    Var(n) if n.as_str() != name => env?.get(n)?.float(),
                     _ => return None,
                 };
                 compare(op, move |i| v[i], rhs)
@@ -53,6 +60,15 @@ pub fn predicate<'a>(
             }
             _ => None,
         },
+        Var(n) if n.as_str() == name => {
+            let Data::Packed(column) = values else {
+                return None;
+            };
+            let Column::Bool(xs) = column.as_ref() else {
+                return None;
+            };
+            Some(Box::new(move |i| xs[i] != 0))
+        }
         Field(obj, key) if matches!(obj.as_ref(),Var(n) if n.as_str()==name) => {
             let Data::Table(rows) = values else {
                 return None;

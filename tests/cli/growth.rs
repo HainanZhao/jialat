@@ -1,0 +1,241 @@
+use super::{invoke, run, Workspace};
+use serde_json::{json, Value};
+
+fn ok(src: &str) -> Value {
+    invoke(&["run", "-"], src, true)
+}
+fn rejected(src: &str, message: &str) {
+    let err = invoke(&["inspect", "-"], src, false);
+    assert_eq!(err["phase"], "check", "{src}: {err}");
+    let text = err["error"].as_str().unwrap();
+    assert!(text.contains(message), "{src}: {text}");
+}
+
+#[test]
+fn push_appends_checked_values_and_keeps_copies_apart() {
+    for (body, expected) in [
+        (
+            "let a: string[] = []\nfor s in [\"x\", \"y\"] { a.push(s) }\nreturn a",
+            json!(["x", "y"]),
+        ),
+        (
+            "let a: float64[] = []\na.push(1.5)\na.push(2.0)\nreturn { a, total: a.sum() }",
+            json!({"a":[1.5,2.0],"total":3.5}),
+        ),
+        ("let a = [1.5]\na.push(0.5)\nreturn a.sum()", json!(2.0)),
+        (
+            "let a: string?[] = []\na.push(null)\na.push(\"x\")\nreturn a",
+            json!([null, "x"]),
+        ),
+        (
+            "let a = [[1]]\na.push([2, 3])\nreturn a.map(r => r.count())",
+            json!([1, 2]),
+        ),
+        // Arrays are values. A copy never sees a later push.
+        (
+            "let a = [1]\nlet b = a\na.push(2)\nreturn { a, b }",
+            json!({"a":[1,2],"b":[1]}),
+        ),
+        // The loop runs over the array as it was when the loop started.
+        (
+            "let a = [1, 2]\nfor x in a { a.push(x * 10) }\nreturn a",
+            json!([1, 2, 10, 20]),
+        ),
+        (
+            "let a = [1]\nif true { a.push(a.count() + 1) }\nreturn a",
+            json!([1, 2]),
+        ),
+    ] {
+        assert_eq!(ok(body), expected, "{body}");
+    }
+    let ws = Workspace::new();
+    ws.write("rows.json", r#"[{"id":1,"name":"a"},{"id":2,"name":"b"}]"#);
+    let rows = "type Row = { id: int, name: string }\nlet rows = repo.json<Row[]>(\"rows.json\")\nlet first = rows\nrows.push(Row { id: 3, name: \"c\" })\nreturn { ids: rows.map(r => r.id), first: first.count() }";
+    assert_eq!(
+        invoke(&["run", "-", "--root", ws.path()], rows, true),
+        json!({"ids":[1,2,3],"first":2})
+    );
+    for (src, message) in [
+        (
+            "let a: int[] = []\na.push(\"x\")\nreturn a",
+            "expected int, got string",
+        ),
+        (
+            "let a: float64[] = []\na.push(1)\nreturn a",
+            "expected float64, got int",
+        ),
+        (
+            "let a = 1\na.push(1)\nreturn a",
+            "push expects an array, got int",
+        ),
+        ("a.push(1)\nreturn 1", "unknown binding 'a'"),
+        ("for a in [[1]] { a.push(1) }\nreturn 1", "'a' is read-only"),
+        (
+            "task t(a: int[]) { a.push(1)\nreturn a }",
+            "'a' is read-only",
+        ),
+        (
+            "type S = \"on\" | \"off\"\nlet a: S[] = []\na.push(\"of\")\nreturn a",
+            "expected S",
+        ),
+    ] {
+        rejected(src, message);
+    }
+}
+
+#[test]
+fn push_keeps_every_storage_form_correct() {
+    for (ty, input, value, expected) in [
+        ("int[]", "[1,2]", "3", json!([1, 2, 3])),
+        ("bool[]", "[true]", "false", json!([true, false])),
+        ("float64[]", "[1.5]", "2.5", json!([1.5, 2.5])),
+        ("string[]", r#"["a"]"#, "\"b\"", json!(["a", "b"])),
+        ("int?[]", "[1]", "null", json!([1, null])),
+        ("float64?[]", "[1.5]", "null", json!([1.5, null])),
+        ("float64?[]", "[]", "null", json!([null])),
+    ] {
+        let ws = Workspace::new();
+        ws.write("a.json", input);
+        let src = format!("let a = repo.json<{ty}>(\"a.json\")\nlet b = a\na.push({value})\nreturn {{ a, before: b.count(), after: a.count() }}");
+        let old = expected.as_array().unwrap().len();
+        assert_eq!(
+            invoke(&["run", "-", "--root", ws.path()], &src, true),
+            json!({"a":expected,"before":old-1,"after":old}),
+            "{ty}"
+        );
+    }
+    // A buffer started by a float must still accept null.
+    let src = "let a: float64?[] = []\na.push(1.5)\na.push(null)\na.push(2.5)\nreturn a";
+    assert_eq!(ok(src), json!([1.5, null, 2.5]));
+}
+
+#[test]
+fn map_values_follow_key_order() {
+    assert_eq!(
+        ok("let m: Map<int, string> = {}\nm[10] = \"c\"\nm[2] = \"b\"\nm[-1] = \"a\"\nreturn { k: m.keys(), v: m.values() }"),
+        json!({"k":[-1,2,10],"v":["a","b","c"]})
+    );
+    assert_eq!(
+        run(&["eval", r#"{"b": 1.5, "a": 2.0}.values().sum()"#]),
+        json!(3.5)
+    );
+    assert_eq!(
+        run(&["eval", r#"{"b": 1, "a": 2}.values()"#]),
+        json!([2, 1])
+    );
+    rejected("return [1].values()", "values() expects a map");
+}
+
+#[test]
+fn return_paths_share_one_type_without_accepting_misspellings() {
+    let status = |early: &str| {
+        format!("task t(n: int) needs p: Project {{\nif n == 0 {{ return {early} }}\nlet r = try p.test()\nreturn {{ status: r.status, ok: r.status == \"passed\" }}\n}}")
+    };
+    let report = invoke(
+        &["inspect", "-"],
+        &status(r#"{ status: "skipped", ok: false }"#),
+        true,
+    );
+    assert_eq!(report["returns"], "{ ok: bool, status: Outcome }");
+    let args = &["run", "-", "--args", r#"{"n":0}"#, "--allow", "none"];
+    // Authorization still covers the path that was not taken.
+    let denied = invoke(args, &status(r#"{ status: "skipped", ok: false }"#), false);
+    assert_ne!(denied["phase"], "check");
+    rejected(
+        &status(r#"{ status: "skiped", ok: false }"#),
+        "expected Outcome, choose",
+    );
+    rejected(&status(r#"{ status: "skipped", ok: 1 }"#), "on every path");
+    rejected(&status(r#"{ status: "skipped" }"#), "on every path");
+    // An arbitrary string is not a member of the closed set.
+    let dynamic = status("{ status: s, ok: false }").replace("if n", "let s = \"skipped\"\nif n");
+    rejected(&dynamic, "expected Outcome, got string");
+
+    for (src, input, expected) in [
+        ("task t(n: int) { if n > 0 { return { line: n } }\nreturn null }", 3, json!({"line":3})),
+        ("task t(n: int) { if n > 0 { return { line: n } }\nreturn null }", 0, json!(null)),
+        ("task t(n: int) { if n > 0 { return { a: n, b: null } }\nreturn { a: null, b: \"x\" } }", 1, json!({"a":1,"b":null})),
+        ("task t(n: int) { if n > 0 { return null }\nif n < 0 { return 1 }\nreturn 2 }", 0, json!(2)),
+    ] {
+        let args = json!({ "n": input }).to_string();
+        assert_eq!(invoke(&["run", "-", "--args", &args], src, true), expected, "{src}");
+    }
+    let nullable = "function f(n: int) { if n > 0 { return n }\nreturn null }\n";
+    assert_eq!(ok(&format!("{nullable}return f(1) ?? 0")), 1);
+    rejected(
+        &format!("{nullable}return f(1) + 1"),
+        "cannot combine int? and int",
+    );
+    rejected(
+        "task t(n: int) { if n > 0 { return \"a\" }\nreturn 1 }",
+        "on every path",
+    );
+    rejected(
+        "task t(n: int) { if n > 0 { return 1.5 }\nreturn 1 }",
+        "on every path",
+    );
+}
+
+#[test]
+fn scripts_can_reuse_toolkit_type_names() {
+    for name in ["Hit", "Failure", "Document", "Run", "Outcome"] {
+        let src = format!("type {name} = {{ id: int }}\nlet xs: {name}[] = [{name} {{ id: 1 }}]\nreturn {{ {name}: xs }}");
+        assert_eq!(ok(&src), json!({ name: [{"id":1}] }), "{name}");
+    }
+    // The toolkit's own types are unaffected.
+    let src = "type Failure = { why: string }\ntask t() needs p: Project {\nlet r = try p.test()\nreturn { theirs: r.failures.map(f => f.message), mine: Failure { why: \"x\" } }\n}";
+    invoke(&["inspect", "-"], src, true);
+    rejected(&src.replace("f.message", "f.why"), "Failure.why");
+    // A script's own set never widens the toolkit's set of the same name.
+    let own = "type Outcome = \"pased\" | \"passed\"\ntask t() needs p: Project {\nlet r = try p.test()\nreturn r.status == \"pased\"\n}";
+    rejected(own, "expected Outcome, choose");
+    let mixed = "type Outcome = \"pased\" | \"passed\"\ntask t() needs p: Project {\nlet r = try p.test()\nlet s: Outcome = r.status\nreturn s\n}";
+    rejected(mixed, "expected MyOutcome, got Outcome");
+    for src in [
+        "type Json = { a: int }\nreturn 1",
+        "type Hit = { a: int }\ntype Hit = { b: int }\nreturn 1",
+    ] {
+        assert_eq!(
+            invoke(&["inspect", "-"], src, false)["phase"],
+            "parse",
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn toolkit_type_aliases_leave_variables_and_wire_names_alone() {
+    let src = r#"type Hit = { id:int }
+        task example(Hit:int) {
+            let row = Hit { id: Hit }
+            return {Hit, row}
+        }"#;
+    let report = invoke(&["inspect", "-"], src, true);
+    assert_eq!(report["inputs"], json!({"Hit":"int"}));
+    assert_eq!(
+        invoke(&["run", "-", "--args", r#"{"Hit":7}"#], src, true),
+        json!({"Hit":7,"row":{"id":7}})
+    );
+    let src = "type Hit = { id:int }\nlet Hit = 5\nreturn {Hit}";
+    assert_eq!(ok(src), json!({"Hit":5}));
+}
+
+#[test]
+fn push_inspection_distinguishes_simple_filters_and_effects() {
+    let src = include_str!("../../bench/loops/push.jlt");
+    assert_eq!(
+        invoke(&["inspect", "-"], src, true)["loops"][0]["mode"],
+        "specialized"
+    );
+    let complex = src.replace("kept.push(x)", "kept.push(x + 1)");
+    assert_eq!(
+        invoke(&["inspect", "-"], &complex, true)["loops"][0]["mode"],
+        "interpreted"
+    );
+    let effect = r#"let logs: string[] = []
+        for name in ["log"] { if false { logs.push(repo.read(name).text) } }
+        return logs"#;
+    let report = invoke(&["inspect", "-"], effect, true);
+    assert_eq!(report["permissions"]["required"], json!(["repo.read"]));
+    invoke(&["run", "-", "--allow", "none"], effect, false);
+}

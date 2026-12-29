@@ -3133,3 +3133,6 @@ mod arrays;
 
 #[path = "cli/strings.rs"]
 mod strings;
+
+#[path = "cli/growth.rs"]
+mod growth;

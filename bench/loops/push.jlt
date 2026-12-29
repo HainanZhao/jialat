@@ -1,0 +1,7 @@
+task selectedSum(xs: int[]) {
+  let kept: int[] = []
+  for x in xs {
+    if x > 0 { kept.push(x) }
+  }
+  return kept.sum()
+}

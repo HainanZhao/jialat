@@ -5,6 +5,7 @@ use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visi
 use serde_json::Value;
 use std::fmt;
 
+#[derive(Clone)]
 pub enum Column {
     Int(Vec<i64>),
     Bool(Vec<u8>),
@@ -38,6 +39,22 @@ impl Column {
             Self::Text(xs) => xs[i].clone().into(),
         }
     }
+    pub(crate) fn empty_like(&self) -> Self {
+        match self {
+            Self::Int(_) => Self::Int(Vec::new()),
+            Self::Bool(_) => Self::Bool(Vec::new()),
+            Self::Float(_) => Self::Float(Vec::new()),
+            Self::Text(_) => Self::Text(Vec::new()),
+        }
+    }
+    pub fn accepts(&self, value: &Value) -> bool {
+        match self {
+            Self::Int(_) => value.is_i64(),
+            Self::Bool(_) => value.is_boolean(),
+            Self::Float(_) => value.is_f64(),
+            Self::Text(_) => value.is_string(),
+        }
+    }
     pub fn push(&mut self, value: Value) -> Option<()> {
         match self {
             Self::Int(xs) => xs.push(value.as_i64()?),
@@ -52,6 +69,7 @@ impl Column {
     }
 }
 
+#[derive(Clone)]
 pub struct Rows {
     keys: Vec<String>,
     columns: Vec<Column>,
@@ -81,6 +99,47 @@ impl Rows {
     pub fn data(&self, index: usize) -> &Column {
         &self.columns[index]
     }
+    pub(crate) fn empty_like(&self) -> Self {
+        Self {
+            keys: self.keys.clone(),
+            columns: self.columns.iter().map(Column::empty_like).collect(),
+        }
+    }
+
+    // The checker requires identical declared record types. A row copied
+    // from the same array still refers to the snapshot before the write.
+    pub(crate) fn append_rows(&mut self, source: &Self, indices: &[usize]) {
+        debug_assert_eq!(self.keys, source.keys);
+        for (dest, src) in self.columns.iter_mut().zip(&source.columns) {
+            match (dest, src) {
+                (Column::Int(d), Column::Int(s)) => d.extend(indices.iter().map(|&i| s[i])),
+                (Column::Float(d), Column::Float(s)) => d.extend(indices.iter().map(|&i| s[i])),
+                (Column::Bool(d), Column::Bool(s)) => d.extend(indices.iter().map(|&i| s[i])),
+                (Column::Text(d), Column::Text(s)) => {
+                    d.extend(indices.iter().map(|&i| s[i].clone()))
+                }
+                _ => unreachable!("checked row column"),
+            }
+        }
+    }
+
+    pub(crate) fn accepts(&self, value: &Value) -> bool {
+        value.as_object().is_some_and(|obj| {
+            obj.len() == self.keys.len()
+                && self
+                    .keys
+                    .iter()
+                    .zip(&self.columns)
+                    .all(|(k, col)| obj.get(k).is_some_and(|v| col.accepts(v)))
+        })
+    }
+
+    pub(crate) fn append_object(&mut self, mut value: Value) {
+        for (key, col) in self.keys.iter().zip(&mut self.columns) {
+            col.push(value[key].take()).expect("checked row field");
+        }
+    }
+
     pub fn object(&self, row: usize) -> Value {
         Value::Object(
             self.keys

@@ -2,7 +2,7 @@
 use anyhow::{anyhow, ensure, Context, Result};
 
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::LazyLock};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Ty {
@@ -220,6 +220,8 @@ pub enum Expr {
     Map(Vec<(Expr, Expr)>),
     // The checker records the key domain for decoding the JSON object keys.
     Keys(Box<Expr>, std::sync::OnceLock<bool>),
+    // Values in the order of `keys()`.
+    Values(Box<Expr>, std::sync::OnceLock<bool>),
     OptionalField(Box<Expr>, String),
     Match(Box<Expr>, Vec<Arm>),
     Interpolate(Vec<Expr>),
@@ -248,6 +250,8 @@ pub enum Statement {
     Break,
     Continue,
     Effect(Expr),
+    // Append to a writable local array.
+    Push(Local, Expr),
     Return(Expr),
     Throw(&'static str, Expr),
 }
@@ -272,6 +276,7 @@ struct Token<'a> {
 }
 struct Parser<'a> {
     tokens: Vec<Token<'a>>,
+    aliases: BTreeMap<String, String>,
     handles: BTreeMap<String, String>,
     i: usize,
     depth: usize,
@@ -364,6 +369,9 @@ impl<'a> Parser<'a> {
         self.i += 1;
         Ok(s.to_owned())
     }
+    fn type_name(&self, name: String) -> String {
+        self.aliases.get(&name).cloned().unwrap_or(name)
+    }
     fn ty(&mut self) -> Result<Ty> {
         self.depth += 1;
         ensure!(self.depth <= 48, "type nested too deeply");
@@ -391,7 +399,7 @@ impl<'a> Parser<'a> {
                     }
                     Ty::Map(Box::new(key), Box::new(value))
                 }
-                name => Ty::Record(name.to_owned()),
+                name => Ty::Record(self.type_name(name.to_owned())),
             }
         };
         for _ in 0..16 {
@@ -448,8 +456,9 @@ impl<'a> Parser<'a> {
     }
     fn record(&mut self, records: &mut Records) -> Result<()> {
         let name = self.ident()?;
+        let name = self.type_name(name);
         ensure!(
-            !matches!(name.as_str(), "Json" | "Document" | "Hit" | "Map"),
+            !matches!(name.as_str(), "Json" | "Map"),
             "reserved type {name}"
         );
         ensure!(
@@ -748,6 +757,19 @@ impl<'a> Parser<'a> {
                 self.want("]")?;
                 self.want("=")?;
                 Statement::Put(name.into(), key, self.expr(0)?)
+            } else if self.tokens.get(self.i + 1).is_some_and(|t| t.text == ".")
+                && self
+                    .tokens
+                    .get(self.i + 2)
+                    .is_some_and(|t| t.text == "push")
+                && !self.handles.contains_key(self.peek())
+            {
+                let name = self.ident()?;
+                self.i += 2;
+                self.want("(")?;
+                let value = self.expr(0)?;
+                self.want(")")?;
+                Statement::Push(name.into(), value)
             } else if self.peek() == "try"
                 || self.tokens.get(self.i + 1).is_some_and(|t| t.text == ".")
             {
@@ -922,6 +944,7 @@ impl<'a> Parser<'a> {
             }
             let mut p = Parser {
                 tokens: lex(&rest[1..end])?,
+                aliases: self.aliases.clone(),
                 i: 0,
                 depth: self.depth,
                 reductions: self.reductions,
@@ -1047,7 +1070,7 @@ impl<'a> Parser<'a> {
                 Call(name, self.call_args()?)
             } else if name.starts_with(char::is_uppercase) && self.eat("{") {
                 let fields = self.field_values()?;
-                Record(name, fields)
+                Record(self.type_name(name), fields)
             } else if self.peek() == "."
                 && self
                     .handles
@@ -1072,6 +1095,7 @@ impl<'a> Parser<'a> {
                         | "get"
                         | "take"
                         | "keys"
+                        | "values"
                         | "map"
                         | "filter"
                         | "sortBy"
@@ -1135,9 +1159,13 @@ impl<'a> Parser<'a> {
             } else {
                 self.want(".")?;
                 let field = self.ident()?;
-                if field == "keys" && self.eat("(") {
+                if matches!(field.as_str(), "keys" | "values") && self.eat("(") {
                     self.want(")")?;
-                    Keys(Box::new(e), Default::default())
+                    if field == "keys" {
+                        Keys(Box::new(e), Default::default())
+                    } else {
+                        Values(Box::new(e), Default::default())
+                    }
                 } else if matches!(field.as_str(), "get" | "take") && self.eat("(") {
                     let index = self.expr(0)?;
                     self.want(")")?;
@@ -1239,9 +1267,32 @@ pub fn keyword(s: &str) -> bool {
     )
 }
 
+// Resolve aliases only at declarations, type annotations and record
+// constructors. Variables, parameter names and wire keys stay untouched.
+fn type_aliases(tokens: &[Token]) -> BTreeMap<String, String> {
+    static NAMES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+        let mut records = Records::default();
+        crate::check::builtins(&mut records).expect("distinct built-in types");
+        let names = records.keys().chain(records.variants.keys());
+        names
+            .map(String::as_str)
+            .chain(["Document", "Hit"])
+            .map(|n| (n.to_owned(), format!("My{n}")))
+            .collect()
+    });
+    tokens
+        .windows(3)
+        .filter(|t| t[0].text == "type" && t[2].text == "=")
+        .filter_map(|t| NAMES.get_key_value(t[1].text))
+        .map(|(name, alias)| (name.clone(), alias.clone()))
+        .collect()
+}
+
 pub fn parse(src: &str, inline: bool) -> Result<Program> {
+    let tokens = lex(src)?;
     let mut p = Parser {
-        tokens: lex(src)?,
+        aliases: type_aliases(&tokens),
+        tokens,
         handles: crate::catalog::bindings(),
         i: 0,
         depth: 0,
