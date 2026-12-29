@@ -1077,7 +1077,7 @@ impl Checker<'_, '_> {
                 let t = self
                     .names
                     .get(source)
-                    .with_context(|| format!("unknown array {source}"))?
+                    .with_context(|| format!("unknown binding '{source}'"))?
                     .element()?;
                 self.forget_writes(body);
                 self.bind(it, t)?;

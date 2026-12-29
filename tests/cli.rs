@@ -873,7 +873,8 @@ fn discovery_and_narrow_read_grants() {
     }
     assert_eq!(
         run(&["tools", "ReadDir.lines"]),
-        json!({"repo":{"lines":"(path: string, first: int, last: int) -> Excerpt"}})
+        json!({"repo":{"lines":"(path: string, first: int, last: int) -> Excerpt"},
+            "types":{"Excerpt":"{ first: int, path: string, redactions: int, text: string }"}})
     );
     assert_eq!(invoke(&["tools", "repo.erase"], "", false)["phase"], "cli");
     let ws = Workspace::new();

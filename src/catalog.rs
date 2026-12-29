@@ -232,8 +232,84 @@ pub fn find(owner: &str, name: &str) -> Option<&'static Method> {
     METHODS.iter().find(|m| m.owner == owner && m.name == name)
 }
 
+// Describe every record a signature can return, so a caller never has to
+// guess field names.
+pub fn types<'a>(
+    records: &crate::syntax::Records,
+    roots: impl IntoIterator<Item = &'a Ty>,
+) -> Value {
+    let mut out = serde_json::Map::new();
+    let mut queue: Vec<Ty> = roots.into_iter().cloned().collect();
+    let list = |fields: Vec<(&String, &Ty)>| {
+        let fields: Vec<_> = fields
+            .iter()
+            .map(|(k, t)| format!("{k}: {}", t.name()))
+            .collect();
+        format!("{{ {} }}", fields.join(", "))
+    };
+    while let Some(ty) = queue.pop() {
+        let name = match ty {
+            Ty::Optional(t) | Ty::List(t) => {
+                queue.push(*t);
+                continue;
+            }
+            Ty::Map(k, v) => {
+                queue.extend([*k, *v]);
+                continue;
+            }
+            Ty::Document => {
+                out.insert("Document".into(), json!("{ path: string, text: string }"));
+                continue;
+            }
+            Ty::Hits => {
+                out.insert(
+                    "Hit[]".into(),
+                    json!("only .count(), or return the whole search"),
+                );
+                continue;
+            }
+            Ty::Record(name) => name,
+            _ => continue,
+        };
+        if out.contains_key(&name) {
+            continue;
+        }
+        let shape = if let Some(fields) = records.get(&name) {
+            queue.extend(fields.values().map(|(t, _)| t.clone()));
+            list(fields.iter().map(|(k, (t, _))| (k, t)).collect())
+        } else if let Some(cases) = records.variants.get(&name) {
+            let literal = records.is_literal(&name);
+            let cases: Vec<_> = cases
+                .iter()
+                .map(|(tag, fields)| {
+                    queue.extend(fields.iter().map(|(_, t)| t.clone()));
+                    if literal {
+                        format!("{tag:?}")
+                    } else {
+                        format!(
+                            "{tag} {}",
+                            list(fields.iter().map(|(k, t)| (k, t)).collect())
+                        )
+                    }
+                })
+                .collect();
+            cases.join(" | ")
+        } else {
+            continue;
+        };
+        out.insert(name, json!(shape));
+    }
+    Value::Object(out)
+}
+
+// A query lists handles or methods, separated by commas as in `--allow`.
+pub fn matches(query: &str, names: &[&str]) -> bool {
+    query.split(',').any(|q| names.contains(&q.trim()))
+}
+
 pub fn discover(filter: Option<&str>) -> Result<Value> {
     let mut out = json!({});
+    let mut used = vec![];
     for m in METHODS.iter() {
         let owner = m.owner;
         let name = m.name;
@@ -241,12 +317,13 @@ pub fn discover(filter: Option<&str>) -> Result<Value> {
             .iter()
             .find(|(_, kind)| *kind == owner)
             .map_or(owner, |p| p.0);
-        if filter.is_some_and(|q| {
-            q != owner
-                && q != alias
-                && q != format!("{owner}.{name}")
-                && q != format!("{alias}.{name}")
-        }) {
+        let names = [
+            owner,
+            alias,
+            &format!("{owner}.{name}"),
+            &format!("{alias}.{name}"),
+        ];
+        if filter.is_some_and(|q| !matches(q, &names)) {
             continue;
         }
         let args = m
@@ -265,23 +342,46 @@ pub fn discover(filter: Option<&str>) -> Result<Value> {
             .collect::<Vec<_>>()
             .join(", ");
         out[alias][name] = json!(format!("({args}) -> {}", m.result.name()));
+        used.extend(m.args.iter().map(|(_, ty, _)| ty).chain([&m.result]));
     }
     for (alias, owner, name, sig) in [
         ("repo", "ReadDir", "json", "<T>(path: string) -> T"),
         ("json", "json", "decode", "<T>(text: string) -> T"),
     ] {
-        if filter.is_none_or(|q| {
-            q == owner
-                || q == alias
-                || q == format!("{owner}.{name}")
-                || q == format!("{alias}.{name}")
-        }) {
+        let names = [
+            owner,
+            alias,
+            &format!("{owner}.{name}"),
+            &format!("{alias}.{name}"),
+        ];
+        if filter.is_none_or(|q| matches(q, &names)) {
             out[alias][name] = json!(sig);
         }
     }
-    ensure!(
-        !out.as_object().unwrap().is_empty(),
-        "unknown toolkit query"
-    );
+    if let Some(query) = filter {
+        for part in query.split(',').map(str::trim) {
+            let known = METHODS.iter().any(|m| {
+                let alias = HANDLES
+                    .iter()
+                    .find(|h| h.1 == m.owner)
+                    .map_or(m.owner, |h| h.0);
+                [m.owner, alias]
+                    .iter()
+                    .any(|h| part == *h || part.strip_prefix(h) == Some(&format!(".{}", m.name)))
+            }) || matches!(part, "repo.json" | "ReadDir.json" | "json.decode");
+            ensure!(known, "unknown toolkit query '{part}'");
+        }
+    }
+    if filter.is_none() {
+        // Every record at once would not fit the output limit.
+        out["types"] = json!("run `jialat tools NAME,...` to list record fields");
+        return Ok(out);
+    }
+    let mut records = crate::syntax::Records::default();
+    crate::check::builtins(&mut records)?;
+    let types = types(&records, used);
+    if types != json!({}) {
+        out["types"] = types;
+    }
     Ok(out)
 }
