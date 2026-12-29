@@ -224,7 +224,9 @@ fn category(text: &str, origin: Origin) -> Option<&'static str> {
             return Some(reason);
         }
     }
-    None
+    // A secret stored apart from its name matches none of these patterns, so
+    // the combined scan above can never rule it out.
+    pairs::found(text, origin != Origin::External).then_some("literalCredential")
 }
 
 fn pattern_category(text: &str, origin: Origin) -> Option<&'static str> {
@@ -290,9 +292,6 @@ fn pattern_category(text: &str, origin: Origin) -> Option<&'static str> {
         {
             return Some("literalCredential");
         }
-    }
-    if pairs::found(text, origin != Origin::External) {
-        return Some("literalCredential");
     }
     None
 }
@@ -476,6 +475,10 @@ fn combined_scan_agrees_with_full_classification() {
                 assert_eq!(category(&long, origin), expected);
             }
         }
+    }
+    let table = "| Setting | Password |\n|---|---|\n| db | hunter2xK9 |\n";
+    for long in [format!("{table}{pad}"), format!("{pad}{table}")] {
+        assert!(category(&long, Origin::External).is_some());
     }
     for piece in [r"contact\u0040example.com", "pass\x1b[31mword=demo"] {
         assert!(external(&format!("{pad}{piece}")).is_err());
