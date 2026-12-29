@@ -1,0 +1,3 @@
+task filtered(xs: string[]) {
+  return xs.filter(x => x.contains("ERROR")).count()
+}

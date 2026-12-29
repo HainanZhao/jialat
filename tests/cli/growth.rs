@@ -272,7 +272,7 @@ fn toolkit_type_aliases_leave_variables_and_wire_names_alone() {
 }
 
 #[test]
-fn push_inspection_distinguishes_simple_filters_and_effects() {
+fn push_inspection_distinguishes_checked_projections_and_effects() {
     let src = include_str!("../../bench/loops/push.jlt");
     assert_eq!(
         invoke(&["inspect", "-"], src, true)["loops"][0]["mode"],
@@ -281,7 +281,7 @@ fn push_inspection_distinguishes_simple_filters_and_effects() {
     let complex = src.replace("kept.push(x)", "kept.push(x + 1)");
     assert_eq!(
         invoke(&["inspect", "-"], &complex, true)["loops"][0]["mode"],
-        "interpreted"
+        "specialized"
     );
     let effect = r#"let logs: string[] = []
         for name in ["log"] { if false { logs.push(repo.read(name).text) } }
@@ -408,4 +408,23 @@ fn filtered_strings_keep_order_and_screen_before_counting() {
     let sensitive = r#"{"xs":["ERROR first","contact@example.com"]}"#;
     let refusal = invoke(&["run", "-", "--args", sensitive], src, false);
     assert_eq!(refusal["phase"], "privacy");
+}
+
+#[test]
+fn text_slots_compose_in_a_single_loop() {
+    for source in [
+        include_str!("../../bench/loops/both.jlt"),
+        include_str!("../../bench/loops/branch.jlt"),
+        include_str!("../../bench/loops/capture.jlt"),
+        include_str!("../../bench/loops/frequency.jlt"),
+        include_str!("../../bench/loops/conditional.jlt"),
+        include_str!("../../bench/loops/alternate.jlt"),
+        include_str!("../../bench/loops/selected.jlt"),
+    ] {
+        assert_eq!(
+            invoke(&["inspect", "-"], source, true)["loops"][0]["mode"],
+            "specialized",
+            "{source}"
+        );
+    }
 }

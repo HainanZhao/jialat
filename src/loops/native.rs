@@ -94,6 +94,7 @@ impl Lower<'_, '_> {
     fn block(&mut self, code: &[Step]) {
         for step in code {
             let (dst, value) = match *step {
+                Step::Extra(_) => unreachable!("interpreter operation"),
                 Step::Copy(to, x) => (to, self.b.use_var(self.vars[x])),
                 Step::Neg(to, x, line) => {
                     let v = self.b.use_var(self.vars[x]);
@@ -187,6 +188,7 @@ fn compile(
     b.seal_block(body);
     for (slot, ptr) in inputs.iter().zip(ptrs) {
         let v = match slot.kind {
+            Kind::Text => unreachable!("borrowed text is never a native input"),
             Kind::Bool => {
                 let addr = b.ins().iadd(ptr, i);
                 let byte = b.ins().load(types::I8, MemFlagsData::new(), addr, 0);
@@ -243,12 +245,15 @@ thread_local! {
     pub(super) static COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-pub(super) fn supported(plan: &Plan<'_, '_>) -> bool {
-    plan.columns.len() <= MAX_COLUMNS && plan.slots.len() <= MAX_SLOTS && usize::BITS == 64
+pub(super) fn supported(plan: &Plan<'_>) -> bool {
+    !plan.extended()
+        && plan.columns.len() <= MAX_COLUMNS
+        && plan.slots.len() <= MAX_SLOTS
+        && usize::BITS == 64
 }
 
 pub(super) fn run(
-    plan: &mut Plan<'_, '_>,
+    plan: &mut Plan<'_>,
     code: &[Step],
     remaining: &mut usize,
     engine: &mut Option<Engine>,

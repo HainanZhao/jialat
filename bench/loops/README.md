@@ -10,6 +10,17 @@ The command runs one ignored Rust test in isolation, then equivalent Python func
 
 Each program iterates in input order. The data repeats the integers from −50 through 49. Integer sums include positive items, boolean counts include true items, record sums include the value when keep is true and float sums square each item. The line case counts strings containing `ERROR`, with one match per five lines. Grouping adds integer values by team and compares the entire ten-key map. Its key count stays fixed to distinguish storage for new keys from per-row allocations. The three `push` cases build new arrays. One sums retained positive integers. The other two report the number of retained records or lines after selecting by a boolean field or the literal `ERROR`. Separate tests check the actual retained values, order and aliasing. The string and `push` cases use built-in Rust loops. The benchmark reports Cranelift execution separately in the JSON `native` field. The zero-length control measures fixed overhead and is excluded from the speed gate.
 
+Nine additional programs exercise combinations of operations. They test two substring checks, two counters, a captured word, a filtered count, per-key frequencies, a conditional sum, negation with short-circuit alternatives, mixed record fields and a projected count. The 18 programs give 54 nonempty comparisons. Both grouped updates compare every output key.
+
+For a compact report, capture the benchmark's standard output and run the [summary script](summary.jlt) against it.
+
+```sh
+python3 -B bench/loops/run.py --check >target/loops.log
+jialat bench/loops/summary.jlt --root target --allow repo.read --args '{"path":"loops.log"}'
+```
+
+The report shows the five smallest Python-to-JIALAT time ratios and preserves the benchmark's miss count from unrounded timings. It rejects a missing verdict or inconsistent row count. Use the independent benchmark exit status to decide whether the check passed.
+
 The reported time is the median of five samples per prepared call, after warm-up. The test parses and checks actual JIALAT source once. It decodes primitive task arguments through the runtime and flat records through the same decoder used by typed file reads. Python builds ordinary lists and dictionaries before timing. All paths include a fresh host frame and output checks. The first call includes engine construction and compilation when applicable. Only generated code is cached across calls. Parsing and input preparation are outside the timed region. The separate decode figure is one observation. These numbers do not predict CLI startup or end-to-end speed.
 
 The allocation probe counts allocator requests, including reallocations, during one additional untimed call. The test fails if either larger size makes more allocations than a thousand items. This compares allocation counts. Total allocated bytes can grow with the number of matches or input items. Run the test alone because the counter is process-wide. To reuse its output, save the following command's stdout and pass the file to `run.py --from-log FILE`.

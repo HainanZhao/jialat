@@ -1,0 +1,8 @@
+type Sample = { team: string, value: int }
+task conditional(xs: Sample[]) {
+  let totals: Map<string, int> = {}
+  for x in xs {
+    if x.value >= 0 { totals[x.team] = (totals.get(x.team) ?? 0) + x.value }
+  }
+  return totals
+}

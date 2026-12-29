@@ -196,6 +196,7 @@ pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
         add("text", name, vec![string("value"), string("needle")], Bool)
     }
     add("text", "lines", only("value"), String.list());
+    add("text", "words", only("value"), String.list());
     add(
         "text",
         "matchLines",

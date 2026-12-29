@@ -2,6 +2,42 @@ use super::{invoke, run, Workspace};
 use serde_json::json;
 
 #[test]
+fn loop_summary_reads_spacing_and_requires_the_benchmark_verdict() {
+    let ws = Workspace::new();
+    let summary = include_str!("../../bench/loops/summary.jlt");
+    let args = [
+        "run",
+        "-",
+        "--require-permissions",
+        "--root",
+        ws.path(),
+        "--allow",
+        "repo.read",
+        "--args",
+        r#"{"path":"result.log"}"#,
+    ];
+    let rows = "type   items   JIALAT ms   Python ms  allocations  first ms  decode ms\n\
+                lines   0   0.0  0.0  1 0.0 0.0\n\
+                lines\t1000   2.0  3.0  1 0.0 0.0\n\
+                both   1000  1.5  1.0  1 0.0 0.0\n";
+    for (verdict, ok) in [
+        ("", false),
+        ("0 of 3 nonempty cases missed the speed target", false),
+        ("1 of 2 nonempty cases missed the speed target", true),
+    ] {
+        ws.write("result.log", format!("{rows}{verdict}"));
+        let result = invoke(&args, summary, ok);
+        if ok {
+            assert_eq!(result["cases"], 2);
+            assert_eq!(result["misses"], 1);
+            assert_eq!(result["closest"][0]["name"], "both");
+        } else {
+            assert!(result["error"].as_str().unwrap().contains("incomplete"));
+        }
+    }
+}
+
+#[test]
 fn text_functions_work_as_methods() {
     for (method, function) in [
         (r#""a,b".split(",")"#, r#"text.split("a,b", ",")"#),
@@ -15,11 +51,14 @@ fn text_functions_work_as_methods() {
         ),
         (r#""aé".length()"#, r#"text.length("aé")"#),
         (r#""a\nb".lines()"#, r#"text.lines("a\nb")"#),
+        (r#""  a\tb ".words()"#, r#"text.words("  a\tb ")"#),
         (r#"["a", "b"].join("-")"#, r#"text.join(["a", "b"], "-")"#),
     ] {
         assert_eq!(run(&["eval", method]), run(&["eval", function]), "{method}");
     }
     for (src, expected) in [
+        (r#"return " \t\r\n ".words()"#,json!([])),
+        (r#"return "  π\t demo, ok\n42 ".words()"#,json!(["π","demo,","ok","42"])),
         ("let s = \" b,a \"\nreturn s.trim().split(\",\").sortBy(x => x).join(\"+\")", json!("a+b")),
         ("let xs = [\"ab\", \"c\"]\nreturn xs.filter(x => x.contains(\"b\")).map(x => x.length())", json!([2])),
         ("let xs = [\"a,b\"]\nreturn xs[0].split(\",\").count()", json!(2)),

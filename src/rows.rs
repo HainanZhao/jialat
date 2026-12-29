@@ -14,28 +14,18 @@ pub struct SelectedLines {
 }
 
 impl SelectedLines {
-    pub(crate) fn select(
-        source: &Rc<Value>,
-        previous: Option<&Self>,
-        keep: impl Fn(Option<&str>) -> bool,
-    ) -> Self {
-        let rows = source.as_array().expect("checked line array");
-        let len = previous.map_or(rows.len(), Self::len);
-        let mut indices = Vec::with_capacity(len);
-        for i in 0..len {
-            let index = previous.map_or(i, |view| view.indices[i]);
-            if keep(rows[index].as_str()) {
-                indices.push(index);
-            }
-        }
+    pub(crate) fn new(source: Rc<Value>, indices: Vec<usize>) -> Self {
         Self {
-            source: source.clone(),
+            source,
             indices,
             materialized: OnceCell::new(),
         }
     }
-    pub(crate) fn filter(&self, keep: impl Fn(Option<&str>) -> bool) -> Self {
-        Self::select(&self.source, Some(self), keep)
+    pub(crate) fn subset(&self, mut indices: Vec<usize>) -> Self {
+        for i in &mut indices {
+            *i = self.indices[*i];
+        }
+        Self::new(self.source.clone(), indices)
     }
     pub(crate) fn len(&self) -> usize {
         self.indices.len()

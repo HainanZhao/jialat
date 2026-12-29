@@ -571,6 +571,12 @@ impl<'a> Frame<'a> {
     pub(crate) fn get_mut(&mut self, name: &str) -> Option<&mut Data> {
         self.values[*self.names.get(name)?].as_mut()
     }
+    pub(crate) fn index(&self, name: &str) -> usize {
+        self.names[name]
+    }
+    pub(crate) fn store(&mut self, index: usize, value: Data) {
+        self.values[index] = Some(value);
+    }
     fn insert(&mut self, name: &str, value: Data) {
         self.values[self.names[name]] = Some(value);
     }
@@ -717,6 +723,7 @@ impl<'a> Host<'a> {
             let param = || args[1].text();
             return Ok(match op {
                 "lines" => parts(value().lines())?,
+                "words" => parts(value().split_whitespace())?,
                 "matchLines" => {
                     let regex = toolkit::line_regex(param())?;
                     parts(value().lines().filter(|line| regex.is_match(line)))?
@@ -918,6 +925,26 @@ impl<'a> Host<'a> {
         visited(self.eval(x)?)
     }
     fn collect(
+        &mut self,
+        values: Data,
+        body: &Expr,
+        name: &str,
+        guard: Option<&Expr>,
+    ) -> Result<Data> {
+        if let Some(done) = crate::loops::collect(
+            &values,
+            body,
+            name,
+            guard,
+            false,
+            &self.env,
+            &mut self.remaining,
+        ) {
+            return done;
+        }
+        self.collect_slow(values, body, name, guard)
+    }
+    fn collect_slow(
         &mut self,
         values: Data,
         body: &Expr,
@@ -1175,6 +1202,22 @@ impl<'a> Host<'a> {
                     // A failed up-front reservation could hide an earlier
                     // projection error. Reuse the input on the checked path.
                     self.collect(input, body, name, guard.as_deref())?
+                } else if let (Reduction::Count, Collect(body, name, source, guard)) =
+                    (kind, x.as_ref())
+                {
+                    let input = self.items(source)?;
+                    if let Some(done) = crate::loops::collect(
+                        &input,
+                        body,
+                        name,
+                        guard.as_deref(),
+                        true,
+                        &self.env,
+                        &mut self.remaining,
+                    ) {
+                        return done;
+                    }
+                    self.collect_slow(input, body, name, guard.as_deref())?
                 } else {
                     self.eval(x)?
                 };

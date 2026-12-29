@@ -1,0 +1,36 @@
+permissions { repo.read }
+
+type Timing = { name: string, items: int, jialatMs: float64, pythonMs: float64 }
+
+// Read the printed table. The benchmark's own verdict uses unrounded times.
+task summary(path: string) needs repo: ReadDir {
+  let rows: Timing[] = []
+  let table = false
+  let cases = 0
+  let misses = -1
+  let log = try repo.read(path)
+  for line in log.text.lines() {
+    let fields = line.words()
+    if not table {
+      table = line.startsWith("type ") and line.contains("allocations")
+      continue
+    }
+    if line.endsWith("nonempty cases missed the speed target") {
+      misses = try json.decode<int>(fields[0])
+      cases = try json.decode<int>(fields[2])
+      break
+    }
+    if fields.count() != 7 { throw DecodeError("invalid loop timing row") }
+    let items = try json.decode<int>(fields[1])
+    if items == 0 { continue }
+    let jialatMs = try json.decode<float64>(fields[2])
+    let pythonMs = try json.decode<float64>(fields[3])
+    if items < 0 or jialatMs <= 0.0 or pythonMs <= 0.0 { throw DecodeError("invalid timing") }
+    rows.push(Timing { name: fields[0], items, jialatMs, pythonMs })
+  }
+  if cases != rows.count() or cases == 0 or misses < 0 or misses > cases {
+    throw DecodeError("incomplete or inconsistent loop report")
+  }
+  let closest = rows.sortBy(r => r.pythonMs / r.jialatMs).take(5)
+  return { cases, misses, closest }
+}

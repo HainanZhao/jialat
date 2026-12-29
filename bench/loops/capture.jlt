@@ -1,0 +1,8 @@
+task capture(xs: string[]) {
+  let word = "ERROR"
+  let total = 0
+  for x in xs {
+    if x.contains(word) { total += 1 }
+  }
+  return total
+}

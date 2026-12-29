@@ -1,0 +1,7 @@
+task both(xs: string[]) {
+  let total = 0
+  for x in xs {
+    if x.contains("worker") and x.contains("ERROR") { total += 1 }
+  }
+  return total
+}

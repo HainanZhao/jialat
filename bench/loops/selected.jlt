@@ -1,0 +1,8 @@
+type Sample = { team: string, value: int }
+task selected(xs: Sample[]) {
+  let total = 0
+  for x in xs {
+    if x.team != "team3" and x.value >= 0 { total += x.value }
+  }
+  return total
+}

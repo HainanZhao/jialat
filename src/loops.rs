@@ -1,9 +1,10 @@
-// Lower pure, checked integer and boolean loop bodies to a small slot machine.
+// Lower checked scalar and text loop bodies to a small slot machine.
 // Reject the entire plan before taking a step if anything needs the evaluator.
 mod native;
 mod push;
 mod text;
 pub(crate) use native::Cache;
+use text::{Action, Bindings, Text};
 #[cfg(test)]
 pub(crate) fn native_calls() -> usize {
     native::COUNT.get()
@@ -25,6 +26,7 @@ use std::collections::HashMap;
 enum Kind {
     Int,
     Bool,
+    Text,
 }
 
 fn scalar(v: &Value) -> Option<(Kind, i64)> {
@@ -37,6 +39,7 @@ fn scalar(v: &Value) -> Option<(Kind, i64)> {
 
 enum Input<'a> {
     List(&'a [Value], Kind),
+    Lines(Text<'a>, usize),
     Packed(&'a Column),
     Table(&'a Rows),
 }
@@ -46,8 +49,12 @@ impl<'a> Input<'a> {
         match data {
             Data::Packed(xs) if xs.len() > 0 => Some(Self::Packed(xs)),
             Data::Table(t) if t.len() > 0 => Some(Self::Table(t)),
+            Data::Selected(xs) => Some(Self::Lines(Text::Selected(xs), xs.len())),
             Data::Val(v) => {
                 let xs = v.as_array()?;
+                if xs.first()?.is_string() {
+                    return Some(Self::Lines(Text::Lines(xs), xs.len()));
+                }
                 let kind = scalar(xs.first()?)?.0;
                 Some(Self::List(xs, kind))
             }
@@ -57,6 +64,7 @@ impl<'a> Input<'a> {
 
     fn len(&self) -> usize {
         match self {
+            Self::Lines(_, n) => *n,
             Self::List(xs, _) => xs.len(),
             Self::Table(t) => t.len(),
             Self::Packed(xs) => xs.len(),
@@ -64,6 +72,7 @@ impl<'a> Input<'a> {
     }
     fn column(&self, col: usize) -> Option<Source<'a>> {
         let column = match self {
+            Self::Lines(..) => return None,
             Self::List(xs, kind) => return Some(Source::Values(xs, *kind)),
             Self::Table(t) => t.data(col),
             Self::Packed(xs) => xs,
@@ -122,6 +131,7 @@ enum Op {
 
 #[derive(Clone, PartialEq)]
 enum Step {
+    Extra(Action),
     Copy(usize, usize),
     Neg(usize, usize, usize),
     Binary(usize, Op, usize, usize, usize),
@@ -129,30 +139,44 @@ enum Step {
     Branch(usize, Vec<Step>, Vec<Step>, Option<usize>),
 }
 
-struct Plan<'a, 'env> {
+struct Plan<'a> {
     input: Input<'a>,
     slots: Vec<i64>,
     columns: Vec<(usize, Slot, Source<'a>)>,
     changed: HashMap<&'a str, Slot>,
     names: HashMap<&'a str, Slot>,
-    capture: &'env dyn Fn(&str) -> Option<(Kind, i64)>,
+    bindings: Bindings<'a>,
+    extra: text::State<'a>,
+    budget: usize,
     item: &'a str,
 }
 
-impl<'a, 'env> Plan<'a, 'env> {
-    fn new(
-        item: &'a str,
-        input: Input<'a>,
-        capture: &'env dyn Fn(&str) -> Option<(Kind, i64)>,
-    ) -> Self {
+impl<'a> Plan<'a> {
+    fn new(item: &'a str, input: Input<'a>, bindings: Bindings<'a>, budget: usize) -> Self {
         Self {
             input,
             slots: vec![],
             columns: vec![],
             changed: HashMap::new(),
             names: HashMap::new(),
-            capture,
+            bindings,
+            budget,
+            extra: text::State::default(),
             item,
+        }
+    }
+
+    fn extended(&self) -> bool {
+        !self.extra.sources.is_empty() || !self.extra.arrays.is_empty()
+    }
+    fn valid(&self) -> bool {
+        match self.input {
+            Input::Lines(Text::Lines(xs), _) => xs.iter().take(self.budget).all(Value::is_string),
+            Input::List(xs, kind) if !self.columns.is_empty() => xs
+                .iter()
+                .take(self.budget)
+                .all(|v| scalar(v).is_some_and(|(k, _)| k == kind)),
+            _ => true,
         }
     }
 
@@ -165,6 +189,14 @@ impl<'a, 'env> Plan<'a, 'env> {
     fn column(&mut self, col: usize) -> Option<Slot> {
         if let Some((_, slot, _)) = self.columns.iter().find(|(c, _, _)| *c == col) {
             return Some(*slot);
+        }
+        if let Input::Lines(text, _) = self.input {
+            return Some(self.text(text));
+        }
+        if let Input::Table(table) = self.input {
+            if let Column::Text(values) = table.data(col) {
+                return Some(self.text(Text::Column(values)));
+            }
         }
         let source = self.input.column(col)?;
         let slot = self.slot(source.kind(), 0);
@@ -182,8 +214,11 @@ impl<'a, 'env> Plan<'a, 'env> {
             }
             return self.column(0);
         }
-        let (kind, n) = (self.capture)(name)?;
-        let slot = self.slot(kind, n);
+        let slot = if let Some((kind, n)) = self.bindings.scalar(name) {
+            self.slot(kind, n)
+        } else {
+            self.text(Text::Constant(self.bindings.string(name)?))
+        };
         self.names.insert(name, slot);
         Some(slot)
     }
@@ -192,6 +227,16 @@ impl<'a, 'env> Plan<'a, 'env> {
         use Expr::*;
         match expr {
             Var(name) => self.resolve(name),
+            Str(s) => Some(self.text(Text::Constant(s))),
+            Method(handle, op, args) if handle == "text" => {
+                let [left, right] = args.as_slice() else {
+                    return None;
+                };
+                let a = self.expr(left, code, line)?;
+                let b = self.expr(right, code, line)?;
+                self.test(op, a, b, code)
+            }
+            Binary(op, read, default) if op == "??" => self.lookup(read, default, code, line),
             Int(n) => Some(self.slot(Kind::Int, *n)),
             Bool(b) => Some(self.slot(Kind::Bool, *b as i64)),
             Field(row, key) if matches!(row.as_ref(), Var(n) if n.as_str() == self.item) => {
@@ -244,6 +289,18 @@ impl<'a, 'env> Plan<'a, 'env> {
                 };
                 let a = self.expr(l, code, line)?;
                 let b = self.expr(r, code, line)?;
+                if a.kind == Kind::Text || b.kind == Kind::Text {
+                    return self.test(
+                        match op {
+                            Op::Eq => "==",
+                            Op::Ne => "!=",
+                            _ => return None,
+                        },
+                        a,
+                        b,
+                        code,
+                    );
+                }
                 let kind = match op {
                     Op::Add | Op::Sub | Op::Mul | Op::Div => Kind::Int,
                     _ => Kind::Bool,
@@ -260,8 +317,12 @@ impl<'a, 'env> Plan<'a, 'env> {
         let mut code = vec![];
         for (line, s) in body {
             match s {
-                Statement::Let(name, None | Some(Ty::Int | Ty::Bool), expr) => {
+                Statement::Let(name, None | Some(Ty::Int | Ty::Bool | Ty::String), expr) => {
                     let src = self.expr(expr, &mut code, *line)?;
+                    if src.kind == Kind::Text {
+                        self.names.insert(name, src);
+                        continue;
+                    }
                     let dst = self.slot(src.kind, 0);
                     self.names.insert(name, dst);
                     code.push(Step::Copy(dst.index, src.index));
@@ -269,13 +330,26 @@ impl<'a, 'env> Plan<'a, 'env> {
                 Statement::Set(name, expr) => {
                     let dst = self.resolve(name)?;
                     let src = self.expr(expr, &mut code, *line)?;
-                    if src.kind != dst.kind {
+                    if src.kind != dst.kind || src.kind == Kind::Text {
                         return None;
                     }
-                    if (self.capture)(name).is_some() {
+                    if self.bindings.scalar(name).is_some() {
                         self.changed.insert(name, dst);
                     }
                     code.push(Step::Copy(dst.index, src.index));
+                }
+                Statement::Put(name, key, value) => {
+                    let map = self.map(name)?;
+                    let key = self.expr(key, &mut code, *line)?;
+                    let value = self.expr(value, &mut code, *line)?;
+                    if key.kind != Kind::Text || value.kind != Kind::Int {
+                        return None;
+                    }
+                    code.push(Step::Extra(Action::Store(map, key.index, value.index)));
+                }
+                Statement::Push(name, value) => {
+                    let src = self.expr(value, &mut code, *line)?;
+                    self.append(name, src, &mut code)?;
                 }
                 Statement::If(test, a, b) => {
                     let condition = self.expr(test, &mut code, *line)?;
@@ -302,20 +376,29 @@ impl<'a, 'env> Plan<'a, 'env> {
             for &(_, slot, source) in &self.columns {
                 self.slots[slot.index] = source.load(i);
             }
-            execute(code, &mut self.slots)?;
+            execute(code, &mut self.slots, &mut self.extra, i)?;
         }
         Ok(())
     }
 }
 
-fn execute(code: &[Step], slots: &mut [i64]) -> Result<()> {
+fn message(line: usize, error: &str) -> String {
+    if line == 0 {
+        error.into()
+    } else {
+        format!("line {line}: {error}")
+    }
+}
+
+fn execute(code: &[Step], slots: &mut [i64], extra: &mut text::State, i: usize) -> Result<()> {
     for step in code {
         match *step {
+            Step::Extra(action) => extra.execute(action, slots, i),
             Step::Copy(to, from) => slots[to] = slots[from],
             Step::Neg(to, x, line) => {
                 slots[to] = slots[x]
                     .checked_neg()
-                    .with_context(|| format!("line {line}: integer overflow"))?;
+                    .with_context(|| message(line, "integer overflow"))?;
             }
             Step::Binary(to, op, x, y, line) => {
                 let (a, b) = (slots[x], slots[y]);
@@ -331,10 +414,14 @@ fn execute(code: &[Step], slots: &mut [i64]) -> Result<()> {
                     Op::Le => Some((a <= b) as i64),
                     Op::Ge => Some((a >= b) as i64),
                 }
-                .with_context(|| format!("line {line}: integer overflow or division by zero"))?;
+                .with_context(|| message(line, "integer overflow or division by zero"))?;
             }
             Step::Branch(test, ref yes, ref no, line) => {
-                let result = execute(if slots[test] != 0 { yes } else { no }, slots);
+                let branch = if slots[test] != 0 { yes } else { no };
+                if branch.is_empty() {
+                    continue;
+                }
+                let result = execute(branch, slots, extra, i);
                 if let Some(line) = line {
                     result.with_context(|| format!("line {line}"))?;
                 } else {
@@ -362,28 +449,22 @@ pub(crate) fn mode(
         Ty::Record(name) if name != "Run" => Data::Table(Rows::new(records.get(name)?, 0)?.into()),
         _ => return None,
     };
-    if push::plan(item, body, &schema).is_some() {
-        return Some("specialized");
-    }
     let input = match &schema {
-        Data::Val(_) => return text::plan(item, body).map(|_| "specialized"),
+        Data::Val(_) => Input::Lines(Text::Lines(&[]), 0),
         Data::Packed(column) => Input::Packed(column),
-        Data::Table(table) => {
-            if let Some(plan) = text::plan(item, body) {
-                return plan.supports(table).then_some("specialized");
-            }
-            Input::Table(table)
+        Data::Table(table) => Input::Table(table),
+        _ => return push::plan(item, body, &schema).map(|_| "specialized"),
+    };
+    let mut plan = Plan::new(item, input, Bindings::Types(names), 0);
+    if plan.block(body).is_some() {
+        if plan.extended() {
+            return Some("specialized");
         }
-        _ => return None,
-    };
-    let capture = |name: &str| match names.get(name)? {
-        Ty::Int => Some((Kind::Int, 0)),
-        Ty::Bool => Some((Kind::Bool, 0)),
-        _ => None,
-    };
-    let mut plan = Plan::new(item, input, &capture);
-    plan.block(body)?;
-    native::supported(&plan).then_some("adaptive")
+        if native::supported(&plan) {
+            return Some("adaptive");
+        }
+    }
+    push::plan(item, body, &schema).map(|_| "specialized")
 }
 
 pub fn try_run(
@@ -394,31 +475,24 @@ pub fn try_run(
     remaining: &mut usize,
     engine: &mut Option<crate::jit::Engine>,
 ) -> Option<Result<()>> {
-    if let Some(plan) = text::plan(item, body) {
-        return plan.run(data, env, remaining);
-    }
-    if let Some(plan) = push::plan(item, body, data) {
-        return plan.run(data, env, remaining);
-    }
-    let capture = |name: &str| match env.get(name)? {
-        Data::Int(n) => Some((Kind::Int, *n)),
-        Data::Bool(b) => Some((Kind::Bool, i64::from(*b))),
-        _ => None,
-    };
-    let mut plan = Plan::new(item, Input::prepare(data)?, &capture);
-    let code = plan.block(body)?;
-    // A JSON-backed list can be nullable. Check the reachable elements
-    // before committing to a slot kind. Never scan beyond the step budget
-    // or scan at all for unsupported bodies such as an early break.
-    if let Input::List(xs, kind) = plan.input {
-        if !plan.columns.is_empty()
-            && !xs
-                .iter()
-                .take(*remaining)
-                .all(|v| scalar(v).is_some_and(|(k, _)| k == kind))
-        {
-            return None;
+    // Keep the column-copy kernel for pure selections of packed data.
+    if !matches!(data, Data::Val(_) | Data::Selected(_)) {
+        if let Some(plan) = push::plan(item, body, data) {
+            return plan.run(data, env, remaining);
         }
+    }
+    let mut plan = Plan::new(
+        item,
+        Input::prepare(data)?,
+        Bindings::Values(env),
+        *remaining,
+    );
+    let Some(code) = plan.block(body) else {
+        drop(plan);
+        return push::plan(item, body, data)?.run(data, env, remaining);
+    };
+    if !plan.valid() {
+        return None;
     }
     match native::run(&mut plan, &code, remaining, engine) {
         Err(err) => return Some(Err(err)),
@@ -429,14 +503,75 @@ pub fn try_run(
             }
         }
     }
-    let Plan { changed, slots, .. } = plan;
-    for (name, slot) in changed {
-        let n = slots[slot.index];
+    // Borrowed operands must be dropped before writing back any binding.
+    let mut writes =
+        Vec::with_capacity(plan.changed.len() + plan.extra.maps.len() + plan.extra.arrays.len());
+    for (name, slot) in &plan.changed {
+        let n = plan.slots[slot.index];
         let value = match slot.kind {
+            Kind::Text => unreachable!("immutable text operands"),
             Kind::Bool => Data::Bool(n != 0),
             Kind::Int => Data::Int(n),
         };
-        *env.get_mut(name).unwrap() = value;
+        writes.push((env.index(name), value));
+    }
+    for (name, map) in plan.extra.maps.drain(..) {
+        writes.push((env.index(name), Data::Val(map)));
+    }
+    for (name, array) in plan.extra.arrays.drain(..) {
+        writes.push((env.index(name), array.finish(data)));
+    }
+    drop(plan);
+    for (index, value) in writes {
+        env.store(index, value);
     }
     Some(Ok(()))
+}
+
+// A collection is a guarded projection. Even for count(), evaluate the
+// projection so that arithmetic errors are reported at the original row.
+pub(crate) fn collect(
+    data: &Data,
+    body: &Expr,
+    name: &str,
+    guard: Option<&Expr>,
+    count: bool,
+    env: &crate::runtime::Frame,
+    remaining: &mut usize,
+) -> Option<Result<Data>> {
+    let mut plan = Plan::new(
+        name,
+        Input::prepare(data)?,
+        Bindings::Values(env),
+        *remaining,
+    );
+    let mut code = Vec::new();
+    let mut project = Vec::new();
+    let identity_row =
+        matches!(body,Expr::Var(n) if n.as_str()==name) && matches!(data, Data::Table(_));
+    if !count || !identity_row {
+        let val = plan.expr(body, &mut project, 0)?;
+        if !count {
+            plan.append("", val, &mut project)?;
+        }
+    }
+    if count {
+        project.push(Step::Extra(Action::Count));
+    }
+    if let Some(test) = guard {
+        let ok = plan.expr(test, &mut code, 0)?;
+        code.push(Step::Branch(ok.index, project, vec![], None));
+    } else {
+        code = project;
+    }
+    if !plan.valid() {
+        return None;
+    }
+    Some(plan.run(&code, remaining).map(|()| {
+        if count {
+            Data::Int(plan.extra.count)
+        } else {
+            plan.extra.arrays.pop().unwrap().1.finish(data)
+        }
+    }))
 }

@@ -280,7 +280,19 @@ fn compare_interpreted(source: &str, input: Value, table: bool) {
 #[test]
 fn text_predicates_match_reference_including_overflow_order() {
     let lines = include_str!("lines.jlt");
-    let input = json!(["", "ERROR", "πERROR", "π", "ERRORπ", "eRRor"]);
+    let input = json!([
+        "",
+        "ERROR",
+        "πERROR",
+        "π",
+        "ERRORπ",
+        "eRRor",
+        "EERROR",
+        "EEERRERROR",
+        "EEEE",
+        "EπEERROR",
+        "x".repeat(32) + "ERROR"
+    ]);
     for predicate in [
         r#"x.contains("ERROR")"#,
         r#"x.contains("")"#,
@@ -491,4 +503,90 @@ fn retained_line_snapshots_match_the_evaluator() {
     );
     let seeded = src.replace("= []", r#"= ["seed"]"#);
     compare_interpreted(&seeded, input, false);
+}
+
+#[test]
+fn composed_predicates_and_writes_match_the_statement_evaluator() {
+    let data = json!([
+        "",
+        "π",
+        "worker 1 ok",
+        "worker 2 ERROR",
+        "worker 3 ok",
+        "πERROR"
+    ]);
+    for source in [
+        include_str!("both.jlt"),
+        include_str!("capture.jlt"),
+        include_str!("branch.jlt"),
+        include_str!("alternate.jlt"),
+        r#"task split(xs:string[]) {
+           let needle = "π"
+           let kept:string[] = []
+           let other:string[] = []
+           let totals:Map<string,int> = {}
+           let n = 0
+           for x in xs {
+               let key = x
+               if x.startsWith(needle) or x == "" {
+                   totals[key] = (totals.get(x) ?? 1) + n
+                   kept.push(x)
+                   n += 1
+               } else {
+                   other.push(x)
+                   if not x.endsWith("ok") { kept.push(x) }
+               }
+           }
+           return {kept, other, totals, n}
+        }"#,
+    ] {
+        compare_interpreted(source, data.clone(), false);
+    }
+    let rows = json!([{"team":"π","value":0},{"team":"z","value":i64::MAX},
+                     {"team":"z","value":1},{"team":"π","value":-1}]);
+    for source in [
+        include_str!("conditional.jlt"),
+        include_str!("frequency.jlt"),
+        include_str!("selected.jlt"),
+        r#"type Sample = {team:string,value:int}
+        task counts(xs:Sample[]) {
+            let n = 0
+            for x in xs {
+                if x.team != "π" and 1 / x.value == 1 { n += 1 }
+            }
+            return n
+        }"#,
+    ] {
+        compare_interpreted(source, rows.clone(), true);
+    }
+}
+
+#[test]
+fn projected_count_preserves_errors_and_materialization_order() {
+    let lines = json!(["π", "a", "πa", ""]);
+    let source = r#"task project(xs:string[]) {
+        let word = "π"
+        let kept = xs.filter(x => x.contains(word) and x != word)
+        let flags = kept.map(x => x.endsWith("a"))
+        return {kept, flags}
+    }"#;
+    assert_eq!(
+        task(source, &lines, 5, false).unwrap(),
+        json!({"kept":["πa"],"flags":[true]})
+    );
+    assert!(task(source, &lines, 4, false)
+        .unwrap_err()
+        .contains("iteration budget"));
+    for expr in [
+        "xs.map(x => 8 / x).count()",
+        "xs.filter(x => 8 / x > 1).count()",
+    ] {
+        let src = format!("task project(xs:int[]) {{ return {expr} }}");
+        assert!(task(&src, &json!([0, 1]), 1, false)
+            .unwrap_err()
+            .contains("division by zero"));
+        assert!(task(&src, &json!([1, 0]), 1, false)
+            .unwrap_err()
+            .contains("iteration budget"));
+    }
 }

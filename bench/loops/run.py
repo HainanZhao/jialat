@@ -81,17 +81,97 @@ def retained_lines(xs):
     return len(kept)
 
 
+def both_loop(xs):
+    total = 0
+    for x in xs:
+        if "worker" in x and "ERROR" in x:
+            total += 1
+    return total
+
+
+def branch_loop(xs):
+    total = other = 0
+    for x in xs:
+        if "ERROR" in x:
+            total += 1
+        else:
+            other += 1
+    return total + 2 * other
+
+
+def capture_loop(xs):
+    word = "ERROR"
+    total = 0
+    for x in xs:
+        if word in x:
+            total += 1
+    return total
+
+
+def filtered_loop(xs):
+    return len([x for x in xs if "ERROR" in x])
+
+
+def frequency_loop(xs):
+    totals = {}
+    for x in xs:
+        team = x["team"]
+        totals[team] = totals.get(team, 0) + 1
+    return totals
+
+
+def conditional_loop(xs):
+    totals = {}
+    for x in xs:
+        if x["value"] >= 0:
+            team = x["team"]
+            totals[team] = totals.get(team, 0) + x["value"]
+    return totals
+
+
+def alternate_loop(xs):
+    total = 0
+    for x in xs:
+        if not x.endswith("ok") or x.startswith("worker 1 "):
+            total += 1
+    return total
+
+
+def selected_loop(xs):
+    total = 0
+    for x in xs:
+        if x["team"] != "team3" and x["value"] >= 0:
+            total += x["value"]
+    return total
+
+
+def projected_loop(xs):
+    return len([x.endswith("ok") for x in xs])
+
+
+LINES = ("lines", "retain", "both", "branch", "capture", "filtered", "alternate", "projected")
+GROUPS = ("group", "frequency", "conditional", "selected")
 CASES = {"int": positive, "bool": count_true, "record": selected, "float": squares,
          "lines": count_errors, "group": grouped, "push": selected_sum, "pick": selected_rows,
-         "retain": retained_lines}
+         "retain": retained_lines,
+         "both": both_loop,
+         "branch": branch_loop,
+         "capture": capture_loop,
+         "filtered": filtered_loop,
+         "frequency": frequency_loop,
+         "conditional": conditional_loop,
+         "alternate": alternate_loop,
+         "selected": selected_loop,
+         "projected": projected_loop,
+         }
 SIZES = (0, 1000, 100_000, 1_000_000)
 
 
 def inputs(kind, n):
     values = (i % 100 - 50 for i in range(n))
-    if kind in ("lines", "retain"):
+    if kind in LINES:
         return [f"worker {i % 100} " + ("ERROR" if i % 5 == 0 else "ok") for i in range(n)]
-    if kind == "group":
+    if kind in GROUPS:
         return [dict(team=f"team{i % 10}", value=x) for i, x in enumerate(values)]
     if kind in ("record", "pick"):
         return [dict(keep=x % 2 == 0, value=x) for x in values]

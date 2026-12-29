@@ -108,9 +108,10 @@ the answer reaches the agent.
 
 ## Use JIALAT ourselves
 
-- Write new repository scripts in JIALAT when it can do the job. This covers
-  searching, reading logs and summarizing results. When it cannot, record the
-  missing feature in [ROADMAP.md](ROADMAP.md).
+- Use JIALAT for scripting, including one-off analysis, log processing and
+  repository automation. When a task exposes a missing feature, implement
+  and test it, then use it in the script. Record remaining gaps in
+  [ROADMAP.md](ROADMAP.md). Invoke existing build and test tools directly.
 - Checks that judge JIALAT itself stay independent of it: leak tests, reference
   answers and the Python side of comparisons. A bug must not hide itself.
 

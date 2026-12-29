@@ -8,7 +8,7 @@ import subprocess
 import sys
 from time import perf_counter_ns
 
-from run import CASES, inputs
+from run import CASES, GROUPS, LINES, inputs
 
 
 def main():
@@ -17,7 +17,7 @@ def main():
     args = parser.parse_args()
     print("type     items    JIALAT ms   Python ms")
     for kind, fn in CASES.items():
-        size = 200_000 if kind in ("record", "group", "lines", "pick", "retain") else 1_000_000
+        size = 200_000 if kind in (*GROUPS, *LINES, "record", "pick") else 1_000_000
         values = inputs(kind, size)
         expected = fn(values)
         raw = json.dumps({"xs": values}, separators=(",", ":")).encode()

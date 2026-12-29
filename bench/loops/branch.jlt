@@ -1,0 +1,8 @@
+task branch(xs: string[]) {
+  let other = 0
+  let total = 0
+  for x in xs {
+    if x.contains("ERROR") { total += 1 } else { other += 1 }
+  }
+  return total + 2 * other
+}

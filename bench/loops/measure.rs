@@ -49,11 +49,14 @@ fn input(kind: &str, n: usize) -> String {
                 "int" | "push" => x.to_string(),
                 "bool" => (i % 2 == 0).to_string(),
                 "record" | "pick" => format!(r#"{{"keep":{},"value":{x}}}"#, i % 2 == 0),
-                "lines" | "retain" => format!(
+                "lines" | "retain" | "both" | "branch" | "capture" | "filtered" | "alternate"
+                | "projected" => format!(
                     r#""worker {i} {}""#,
                     if i % 5 == 0 { "ERROR" } else { "ok" }
                 ),
-                "group" => format!(r#"{{"team":"team{}","value":{x}}}"#, i % 10),
+                "group" | "frequency" | "conditional" | "selected" => {
+                    format!(r#"{{"team":"team{}","value":{x}}}"#, i % 10)
+                }
                 "float" => format!("{x}.0"),
                 _ => unreachable!(),
             }
@@ -107,6 +110,15 @@ fn prepared() {
         ("push", include_str!("push.jlt"), json!(1225)),
         ("pick", include_str!("pick.jlt"), json!(50)),
         ("retain", include_str!("retain.jlt"), json!(20)),
+        ("both", include_str!("both.jlt"), json!(20)),
+        ("branch", include_str!("branch.jlt"), json!(180)),
+        ("capture", include_str!("capture.jlt"), json!(20)),
+        ("filtered", include_str!("filtered.jlt"), json!(20)),
+        ("frequency", include_str!("frequency.jlt"), Value::Null),
+        ("conditional", include_str!("conditional.jlt"), Value::Null),
+        ("alternate", include_str!("alternate.jlt"), json!(21)),
+        ("selected", include_str!("selected.jlt"), json!(1110)),
+        ("projected", include_str!("projected.jlt"), json!(100)),
     ] {
         let mut program = syntax::parse(source, false).unwrap();
         check::builtins(&mut program.records).unwrap();
@@ -116,7 +128,10 @@ fn prepared() {
             let raw = input(kind, n);
             let args = format!(r#"{{"xs":{raw}}}"#);
             let start = Instant::now();
-            let inputs = if matches!(kind, "record" | "group" | "pick") {
+            let inputs = if matches!(
+                kind,
+                "record" | "pick" | "group" | "frequency" | "conditional" | "selected"
+            ) {
                 let fields = program.records.get("Sample").unwrap();
                 vec![Data::Table(Rc::new(
                     Rows::decode(fields, &raw).unwrap().unwrap(),
@@ -126,13 +141,19 @@ fn prepared() {
             };
             let decode = start.elapsed().as_nanos();
             let expected = match per_hundred.as_i64() {
-                _ if kind == "group" => {
+                _ if per_hundred.is_null() => {
                     let mut totals = serde_json::Map::new();
                     if n > 0 {
                         for i in 0..10 {
                             totals.insert(
                                 format!("team{i}"),
-                                json!((10 * i - 50) * (n as i64 / 100)),
+                                json!(
+                                    match kind {
+                                        "frequency" => 10,
+                                        "conditional" => 100 + 5 * i,
+                                        _ => 10 * i - 50,
+                                    } * (n as i64 / 100)
+                                ),
                             );
                         }
                     }
