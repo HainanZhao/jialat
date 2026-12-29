@@ -127,7 +127,7 @@ See all [examples](examples).
 
 ## Benchmarks
 
-These compare prepared scripts. They do not show how often an agent writes a correct script on the first try. That [evaluation](bench/agents/README.md) has not been run yet.
+These compare prepared scripts. They do not show how often an agent writes a correct script on the first try. That [comparison with Python](bench/agents/README.md) has not been run yet.
 
 ### Output tokens
 
@@ -138,9 +138,8 @@ Tokens needed to return 20 compiler errors with every field intact, counted with
 | Plain JSON objects | 883 | 883 |
 | JSON with column names once | 680 | 675 |
 | JIALAT `--compact` | **264** | **648** |
-| Python or TypeScript with a custom grouping helper | **264** | **648** |
 
-The saving comes from grouping repeated values. JIALAT has it built in, while Python and TypeScript need a helper. [Reproduce this](bench/output).
+JIALAT groups repeated values for you with `--compact`. Python and TypeScript can produce the same output, but you have to write the grouping code yourself. [Reproduce this](bench/output).
 
 ### Execution time
 
