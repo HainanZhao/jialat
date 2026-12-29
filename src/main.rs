@@ -555,3 +555,7 @@ fn main() -> ExitCode {
     }
     ExitCode::FAILURE
 }
+
+#[cfg(test)]
+#[path = "../bench/loops/measure.rs"]
+mod loop_bench;

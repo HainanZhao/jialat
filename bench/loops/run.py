@@ -1,0 +1,108 @@
+"""Compare prepared JIALAT calls and equivalent Python functions, outside CLI startup."""
+import argparse
+import json
+from pathlib import Path
+import platform
+from statistics import median
+import subprocess
+from timeit import Timer
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def positive(xs):
+    total = 0
+    for x in xs:
+        if x > 0:
+            total += x
+    return total
+
+
+def count_true(xs):
+    total = 0
+    for x in xs:
+        if x:
+            total += 1
+    return total
+
+
+def selected(xs):
+    total = 0
+    for x in xs:
+        if x["keep"]:
+            total += x["value"]
+    return total
+
+
+def squares(xs):
+    total = 0.0
+    for x in xs:
+        total += x * x
+    return total
+
+
+CASES = {"int": positive, "bool": count_true, "record": selected, "float": squares}
+SIZES = (0, 1000, 1_000_000)
+
+
+def inputs(kind, n):
+    values = (i % 100 - 50 for i in range(n))
+    if kind == "record":
+        return [dict(keep=x % 2 == 0, value=x) for x in values]
+    if kind == "bool":
+        return [x % 2 == 0 for x in values]
+    if kind == "float":
+        return list(map(float, values))
+    return list(values)
+
+
+def measure(row):
+    fn = CASES[row["kind"]]
+    xs = inputs(row["kind"], row["n"])
+    expected = fn(xs)
+    if expected != row["value"] or type(expected) is not type(row["value"]):
+        raise ValueError(f"answer mismatch: {row['kind']} at {row['n']}")
+    timer = Timer(lambda: fn(xs))
+    count = 1
+    while timer.timeit(count) < 0.002 and count < 2048:
+        count *= 2
+    return round(median(timer.repeat(repeat=5, number=count)) * 1e9 / count)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--from-log", type=Path, help="reuse a saved Rust benchmark run")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--check", action="store_true", help="fail on any loop slower than or tied with Python")
+    args = parser.parse_args()
+    if args.from_log:
+        log = args.from_log.read_text(encoding="utf8")
+    else:
+        log = subprocess.check_output([
+            "cargo", "test", "--release", "--locked", "--bin", "jialat",
+            "loop_bench::prepared", "--", "--exact", "--ignored", "--nocapture",
+        ], cwd=ROOT, text=True)
+    rows = [json.loads(line[5:]) for line in log.splitlines() if line.startswith("LOOP ")]
+    if ([(r["kind"], r["n"]) for r in rows] != [(k, n) for k in CASES for n in SIZES]
+            or "test result: ok. 1 passed" not in log):
+        raise ValueError("incomplete or invalid benchmark")
+    misses = []
+    for row in rows:
+        row["python_ns"] = measure(row)
+        if row["n"] and row["ns"] >= row["python_ns"]:
+            misses.append([row["kind"], row["n"]])
+    if args.json:
+        print(json.dumps(dict(python=platform.python_version(), rows=rows, misses=misses)))
+    else:
+        print(f"Python {platform.python_version()} | medians of five samples | prepared calls")
+        print("type     items    JIALAT ms   Python ms   allocations  first ms  decode ms")
+        for r in rows:
+            print(f"{r['kind']:6} {r['n']:7} {r['ns']/1e6:12.5f} {r['python_ns']/1e6:11.5f}"
+                  f" {r['allocations']:13} {r['first_ns']/1e6:9.4f} {r['decode_ns']/1e6:10.4f}")
+        print(f"{len(misses)} of {len(CASES)*(len(SIZES)-1)} nonempty cases missed the speed target")
+    if args.check and misses:
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

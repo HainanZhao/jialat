@@ -1,0 +1,8 @@
+type Sample = { keep: bool, value: int }
+task selected(xs: Sample[]) {
+  let total = 0
+  for x in xs {
+    if x.keep { total += x.value }
+  }
+  return total
+}

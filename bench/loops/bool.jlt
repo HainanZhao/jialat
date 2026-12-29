@@ -1,0 +1,7 @@
+task countTrue(xs: bool[]) {
+  let total = 0
+  for x in xs {
+    if x { total += 1 }
+  }
+  return total
+}
