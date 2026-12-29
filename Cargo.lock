@@ -539,6 +539,7 @@ dependencies = [
  "regex",
  "regex-syntax",
  "rustix",
+ "same-file",
  "serde",
  "serde_json",
  "sha2",

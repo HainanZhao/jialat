@@ -19,6 +19,16 @@ pub fn builtins(records: &mut Records) -> Result<()> {
             "FileStat",
             vec![("path", String), ("bytes", Int), ("directory", Bool)],
         ),
+        ("LogLine", vec![("line", Int), ("text", String)]),
+        (
+            "LogPage",
+            vec![
+                ("lines", Record("LogLine".into()).list()),
+                ("next", String),
+                ("more", Bool),
+                ("pending", Bool),
+            ],
+        ),
         (
             "Excerpt",
             vec![("path", String), ("first", Int), ("text", String)],

@@ -2316,3 +2316,147 @@ fn wait_command_distinguishes_readiness_timeout_and_denial_without_content() {
     invoke(&["wait", "job log"], "", false);
     invoke(&["eval", "true", "--contains", "READY"], "", false);
 }
+
+#[test]
+fn log_cursor_round_trip_across_processes_preserves_boundaries() {
+    let ws = Workspace::new();
+    ws.write("job.log", "π\r\n\nworking");
+    let page = |cursor: &str, finished: bool, ok| {
+        let expr = format!(r#"repo.log("job.log",after:"{cursor}",limit:1,finished:{finished})"#);
+        invoke(
+            &["eval", &expr, "--allow", "repo.log", "--root", ws.path()],
+            "",
+            ok,
+        )
+    };
+    let a = page("", false, true);
+    assert_eq!(a["lines"], json!([{"line":1,"text":"π\r\n"}]));
+    assert_eq!(a["more"], true);
+    assert_eq!(a["pending"], true);
+    let b = page(a["next"].as_str().unwrap(), false, true);
+    assert_eq!(b["lines"], json!([{"line":2,"text":"\n"}]));
+    assert_eq!(b["more"], false);
+    let next = b["next"].as_str().unwrap();
+    let idle = page(next, false, true);
+    assert_eq!(idle["lines"], json!([]));
+    assert_eq!(idle["next"], next);
+    assert_eq!(idle["pending"], true);
+    let append = |bytes: &[u8]| {
+        fs::OpenOptions::new()
+            .append(true)
+            .open(ws.0.join("job.log"))
+            .unwrap()
+            .write_all(bytes)
+            .unwrap()
+    };
+    append(b" still\ndone");
+    let c = page(next, false, true);
+    assert_eq!(c["lines"], json!([{"line":3,"text":"working still\n"}]));
+    let d = page(c["next"].as_str().unwrap(), true, true);
+    assert_eq!(d["lines"], json!([{"line":4,"text":"done"}]));
+    assert_eq!(d["pending"], false);
+    append(b" appended");
+    assert_eq!(
+        page(d["next"].as_str().unwrap(), true, false)["phase"],
+        "execute"
+    );
+}
+
+#[test]
+fn cursors_reject_changes_rotation_other_roots_and_sensitive_suffixes() {
+    let ws = Workspace::new();
+    let other = Workspace::new();
+    let content = "start\nsecond\n";
+    ws.write("job.log", content);
+    other.write("job.log", content);
+    ws.write("alias.log", content);
+    let get = |dir: &Workspace, path: &str, after: &str, ok| {
+        let args = json!({"path":path,"after":after}).to_string();
+        invoke(
+            &[
+                "examples/log.jlt",
+                "--root",
+                dir.path(),
+                "--allow",
+                "repo.log",
+                "--require-permissions",
+                "--args",
+                &args,
+            ],
+            "",
+            ok,
+        )
+    };
+    let a = get(&ws, "job.log", "", true);
+    let cursor = a["next"].as_str().unwrap();
+    get(&other, "job.log", cursor, false);
+    get(&ws, "alias.log", cursor, false);
+    get(&ws, "job.log", "invalid", false);
+    fs::rename(ws.0.join("job.log"), ws.0.join("rotated.log")).unwrap();
+    ws.write("job.log", content);
+    get(&ws, "job.log", cursor, false);
+    let b = get(&ws, "job.log", "", true);
+    let next = b["next"].as_str().unwrap();
+    ws.write("job.log", "START\nsecond\n");
+    get(&ws, "job.log", next, false);
+    ws.write("job.log", "short");
+    get(&ws, "job.log", next, false);
+    ws.write("job.log", "start\nsecond\npassword=synthetic");
+    assert_eq!(get(&ws, "job.log", next, false)["phase"], "privacy");
+    let expr = r#"repo.log("job.log",limit:1).lines"#;
+    assert_eq!(
+        invoke(&["eval", expr, "--root", ws.path()], "", false)["phase"],
+        "privacy"
+    );
+    assert_eq!(
+        invoke(
+            &["eval", expr, "--root", ws.path(), "--allow", "repo.read"],
+            "",
+            false
+        )["phase"],
+        "authorize"
+    );
+}
+
+#[test]
+fn log_pages_bound_encoded_bytes_and_refuse_invalid_input() {
+    let ws = Workspace::new();
+    let eval = |expr: &str, ok| invoke(&["eval", expr, "--root", ws.path()], "", ok);
+    let line = format!("{}\n", "\t".repeat(1100));
+    ws.write("out", line.repeat(2));
+    let first = eval(r#"repo.log("out")"#, true);
+    assert_eq!(first["lines"].as_array().unwrap().len(), 1);
+    assert_eq!(first["more"], true);
+    let second = eval(
+        &format!(r#"repo.log("out", after:{})"#, first["next"]),
+        true,
+    );
+    assert_eq!(second["lines"][0]["text"], line);
+    assert_eq!(second["more"], false);
+    for bad in [
+        r#"repo.log("out",limit:0)"#,
+        r#"repo.log("../out")"#,
+        r#"repo.log(".env")"#,
+        r#"repo.log("out",limit:101)"#,
+    ] {
+        eval(bad, false);
+    }
+    for bytes in [vec![0], vec![255], vec![b'x'; 5000]] {
+        ws.write("out", bytes);
+        eval(r#"repo.log("out",finished:true)"#, false);
+    }
+}
+
+#[test]
+fn overloaded_toolkit_names_resolve_defaults_from_declared_receiver() {
+    let src = r#"task check() needs git: ReadDir, repo: Git {
+        let changes = try repo.log(1)
+        let recent = try git.log("build.log", finished: true)
+        return recent.lines.count() + changes.count()
+    }"#;
+    let info = invoke(&["inspect", "-"], src, true);
+    assert_eq!(
+        info["permissions"]["required"],
+        json!(["git.log", "repo.log"])
+    );
+}

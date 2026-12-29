@@ -454,6 +454,13 @@ impl<'a> Host<'a> {
                 });
                 json!(toolkit::wait(root(), args[0].text(), condition, until)?)
             }
+            ("ReadDir", "log") => crate::logs::page(
+                root(),
+                args[0].text(),
+                args[1].text(),
+                args[2].int(),
+                args[3].truth(),
+            )?,
             ("ReadDir", "stat") => toolkit::stat(root(), args[0].text())?,
             ("ReadDir", "exists") => json!(toolkit::exists(root(), args[0].text())?),
             ("ReadDir", "list") => toolkit::list(root(), args[0].text())?,

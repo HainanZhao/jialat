@@ -198,6 +198,7 @@ struct Token<'a> {
 }
 struct Parser<'a> {
     tokens: Vec<Token<'a>>,
+    handles: BTreeMap<String, String>,
     i: usize,
     depth: usize,
 }
@@ -563,8 +564,10 @@ impl<'a> Parser<'a> {
             }
         }
         self.want("{")?;
+        let outer = std::mem::replace(&mut self.handles, needs);
         let body = self.statements()?;
         let (line, result) = self.result()?;
+        let needs = std::mem::replace(&mut self.handles, outer);
         self.want("}")?;
         Ok(Item {
             name,
@@ -701,9 +704,10 @@ impl<'a> Parser<'a> {
     fn args(&mut self, receiver: &str, method: &str) -> Result<Vec<Expr>> {
         self.want("(")?;
         let mut args = Vec::new();
-        let params = crate::catalog::METHODS
-            .iter()
-            .find(|m| m.name == method && (receiver == "text") == (m.owner == "text"))
+        // Defaults belong to the declared receiver, even when aliases
+        // shadow the conventional names of other toolkit handles.
+        let owner = self.handles.get(receiver).map_or(receiver, String::as_str);
+        let params = crate::catalog::find(owner, method)
             .map(|m| m.args.as_slice())
             .unwrap_or_default();
         while !self.eat(")") {
@@ -808,6 +812,7 @@ impl<'a> Parser<'a> {
                 tokens: lex(&rest[1..end])?,
                 i: 0,
                 depth: self.depth,
+                handles: self.handles.clone(),
             };
             let expr = p.expr(0)?;
             ensure!(p.peek().is_empty(), "invalid interpolation");
@@ -968,6 +973,7 @@ impl<'a> Parser<'a> {
 pub fn parse(src: &str, inline: bool) -> Result<Program> {
     let mut p = Parser {
         tokens: lex(src)?,
+        handles: crate::catalog::bindings(),
         i: 0,
         depth: 0,
     };

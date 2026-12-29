@@ -52,6 +52,17 @@ fn directory(root: &Dir, parts: &[&str]) -> Result<Dir> {
     }
     Ok(dir)
 }
+pub fn log_file(root: &Dir, path: &str) -> Result<cap_std::fs::File> {
+    let parts = checked_parts(path)?;
+    let (file, parent) = parts.split_last().unwrap();
+    let dir = directory(root, parent)?;
+    let meta = dir.symlink_metadata(file)?;
+    ensure!(
+        meta.is_file() && !meta.is_symlink(),
+        "expected a regular log file"
+    );
+    Ok(dir.open(file)?)
+}
 pub fn read(root: &Dir, path: &str) -> Result<String> {
     let parts = checked_parts(path)?;
     let (file, parent) = parts.split_last().unwrap();

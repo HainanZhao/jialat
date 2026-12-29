@@ -1,0 +1,5 @@
+permissions { repo.log }
+
+task updates(path: string, after: string = "") needs repo: ReadDir {
+  return try repo.log(path, after: after)
+}

@@ -44,6 +44,17 @@ pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
     let only = |name| vec![(name, String, None)];
     let dir = "ReadDir";
     add(dir, "read", vec![path()], Document);
+    add(
+        dir,
+        "log",
+        vec![
+            path(),
+            ("after", String, Some(Expr::Str("".into()))),
+            ("limit", Int, Some(Expr::Int(20))),
+            ("finished", Bool, Some(Expr::Bool(false))),
+        ],
+        rec("LogPage"),
+    );
     add(dir, "stat", vec![path()], rec("FileStat"));
     add(dir, "exists", vec![path()], Bool);
     add(

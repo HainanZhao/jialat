@@ -74,6 +74,7 @@ ReadDir.projects(under: string = "."): Manifest[] throws IOError
 ReadDir.files(pattern: string = "**/*", minBytes: int = 0, ignored: bool = false): FileInfo[] throws IOError
 ReadDir.search(text: string, inFiles: string = "**/*", regex: bool = false, context: int = 0, ignored: bool = false): Hit[] throws IOError
 ReadDir.read(path: string): Document throws IOError
+ReadDir.log(path: string, after: string = "", limit: int = 20, finished: bool = false): LogPage throws IOError
 ReadDir.lines(path: string, first: int, last: int): Excerpt throws IOError
 ReadDir.waitFile(path: string, minBytes: int = 0): bool throws IOError
 ReadDir.waitText(path: string, text: string): bool throws IOError
@@ -89,6 +90,8 @@ type FileInfo = { path: string, bytes: int, version: string }
 type Manifest = { path: string, adapter: string, actions: string[] }
 type Hit = { path: string, line: int, column: int, snippet: string, version: string }
 type Document = { path: string, text: string, version: string }
+type LogLine = { line: int, text: string }
+type LogPage = { lines: LogLine[], next: string, more: bool, pending: bool }
 type Excerpt = { path: string, first: int, text: string, version: string }
 type Diff = { paths: string[], text: string }
 ```

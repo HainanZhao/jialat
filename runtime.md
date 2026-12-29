@@ -126,7 +126,7 @@ Use `jialat tools` for all runtime signatures. Filter with `jialat tools git`, `
 
 | Alias | Type | Available operations | Host flags |
 | --- | --- | --- | --- |
-| `repo` | ReadDir | exists, waitFile, waitText, stat, list, files, projects, instructions, read, lines, tail, search, json | `--root DIR`, optionally `--allow` |
+| `repo` | ReadDir | exists, waitFile, waitText, log, stat, list, files, projects, instructions, read, lines, tail, search, json | `--root DIR`, optionally `--allow` |
 | `out` | WriteDir | writeJson, create, copy | `--write-root DIR`, plus `--allow-create` for create and copy |
 | `git` | Git | branch, status, changed, diff, log | `--git-client ABSOLUTE_PATH --git-root DIR` |
 | `project` | Project | test | `--test-program ABSOLUTE_PATH --project-root DIR`, optionally `--test-files GLOB` |
@@ -153,6 +153,28 @@ J=./target/release/jialat
 - `repo.lines(path, first, last)` uses inclusive one-based ranges and clips at EOF. `repo.tail(path, count)` selects the last positive number of lines. Both preserve line endings and return `path`, `first` and `text`. Each line is limited to 8 MiB.
 - `repo.json(path)` returns dynamic JSON. `repo.json<T>(path)` decodes a checked value. Both use the `read` grant. `json.at(value, keys)` looks up literal object keys. Missing keys fail and explicit null survives. Text length counts Unicode scalar values. Text functions have no external effects.
 - `out.create(name, text)` and `out.copy(document, name)` create a single new file in the granted directory. Copy uses the text captured by `repo.read`. Existing files are never replaced.
+
+### Read new log lines
+
+```sh
+jialat examples/log.jlt --root ./build --allow repo.log --args '{"path":"job.log"}'
+```
+
+Pass the returned `next` string as the next call's `after` argument. The
+[example](examples/log.jlt) uses `repo.log(path, after: "", limit: 20, finished: false)`.
+The response contains one-based line numbers and exact text including the line
+endings. `more` means another page is ready. `pending` means the writer left an
+unterminated line. It will be returned once complete. Use `finished: true` only
+after the writer closes the file to include its final unterminated line.
+
+The limit is 1–100 lines. Rows together fit within 3,200 encoded bytes. A
+single oversize line fails explicitly. Every call reopens the file under the
+current read grant, scans up to 16 MiB of UTF-8 for sensitive content and
+checks the previously consumed prefix. NUL bytes, links and detected changes
+during a read fail. A cursor is a consistency check. It gives no access and
+may expire across tool versions. If a file rotates or previously consumed
+bytes change, discard the cursor and restart explicitly. A cursor cannot
+detect a rewrite that restores the same bytes in the same file.
 
 ### Wait for a build
 
