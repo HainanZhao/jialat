@@ -219,16 +219,16 @@ impl Scratch {
     pub fn new() -> Result<Self> {
         let path =
             std::env::temp_dir().join(format!("jialat-verify-{:032x}", crate::toolkit::nonce()?));
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
         let mut run = RUN.lock().unwrap();
         run.check();
         ensure!(run.scratch.is_none(), "another snapshot is active");
-        builder.create(&path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        }
+        #[cfg(not(unix))]
+        std::fs::create_dir(&path)?;
         run.scratch = Some(path.clone());
         Ok(Self(path))
     }
