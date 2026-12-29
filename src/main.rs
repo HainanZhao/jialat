@@ -532,12 +532,12 @@ fn main() -> ExitCode {
     if error.is::<privacy::Blocked>() || privacy::text(&message).is_err() {
         eprintln!(
             "{}",
-            json!({"phase":"privacy","error":privacy::Blocked.to_string()})
+            limits::diagnostic("privacy", &privacy::Blocked.to_string())
         );
     } else {
-        let diagnostic = json!({"phase":phase,"error":message});
+        let diagnostic = limits::diagnostic(phase, &message);
         let line = json::bounded(&diagnostic, 4096).unwrap_or_else(|_| {
-            json!({"phase":phase,"error":"diagnostic exceeds 4096 bytes"}).to_string()
+            limits::diagnostic(phase, "diagnostic exceeds 4096 bytes").to_string()
         });
         eprintln!("{line}");
     }

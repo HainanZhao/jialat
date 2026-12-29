@@ -1,7 +1,7 @@
 // A fresh stdio process per public call. Never replay a tool request or
 // return provider text, stderr, schema descriptions or RPC error payloads.
 use crate::{
-    adapters,
+    adapters, limits,
     module::{self, Method, Module},
     permissions::Policy,
     process,
@@ -12,10 +12,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},
     process::{ChildStdin, ChildStdout},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+    sync::Arc,
 };
 
 const VERSION: &str = "2026-07-28";
@@ -88,10 +85,10 @@ impl Binding {
         crate::json::bounded(&arguments, 256 * 1024)?;
         let mut cmd = process::command(&self.program);
         cmd.args(&self.args);
-        let sent = Arc::new(AtomicBool::new(false));
-        let uncertain = sent.clone();
-        let response = process::exchange(cmd, self.timeout, move |input, output| {
+        let ticket = limits::discover();
+        process::exchange(cmd, self.timeout, move |input, output| {
             let mut peer = Peer {
+                ticket,
                 input,
                 output: BufReader::new(output),
                 id: 0,
@@ -99,13 +96,12 @@ impl Binding {
             };
             peer.discover(&target, spec)?;
             let params = json!({"name":target,"arguments":arguments});
-            sent.store(true, Ordering::Release);
             let mut result = peer.request("tools/call", params)?;
+            limits::received_reply();
             let failure = match result.get("isError") {
                 None => false,
                 Some(flag) => flag.as_bool().context("invalid MCP error flag")?,
             };
-            sent.store(false, Ordering::Release);
             ensure!(!failure, "MCP tool failed");
             let value = result
                 .get_mut("structuredContent")
@@ -117,15 +113,12 @@ impl Binding {
                 "unexpected trailing MCP output"
             );
             Ok(value)
-        });
-        if response.is_err() && uncertain.load(Ordering::Acquire) {
-            return response.context("MCP completion unknown; do not retry automatically");
-        }
-        response
+        })
     }
 }
 
 struct Peer {
+    ticket: Arc<()>,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     id: u64,
@@ -141,7 +134,11 @@ impl Peer {
             "io.modelcontextprotocol/clientCapabilities":{}
         });
         let request = json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params});
-        writeln!(self.input, "{}", crate::json::bounded(&request, MAX_FRAME)?)?;
+        let frame = crate::json::bounded(&request, MAX_FRAME)?;
+        if method == "tools/call" {
+            limits::dispatch(&self.ticket)?;
+        }
+        writeln!(self.input, "{frame}")?;
         self.input.flush()?;
         let mut frame = Vec::new();
         let limit = self.remaining.min(MAX_FRAME);

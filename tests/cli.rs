@@ -3025,6 +3025,5 @@ fn proposal_checks_approval_and_withdrawal_without_touching_the_checkout() {
 #[path = "cli/verify.rs"]
 mod verify;
 
-#[cfg(unix)]
 #[path = "cli/mcp.rs"]
 mod mcp;

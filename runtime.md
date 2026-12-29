@@ -481,10 +481,17 @@ a fixed argument array. The following template shows all five required keys.
   inputs must be named and can appear in any order. Input and output
   schemas must match exactly, including closed objects and field names.
   Documentation annotations and required-field order are ignored.
-- Provider errors raise `ModuleError`. No provider stderr, error payload
-  or redundant text enters the result. JIALAT never retries automatically.
-  If a reply is lost after dispatch, check the provider before retrying.
-  A timeout or termination cannot undo an external side effect.
+- Discovery errors can raise a catchable `ModuleError`. Once JIALAT starts
+  writing a tool call, any failure ends the run, even inside `catch`.
+  Diagnostics include `"dispatched":true`. A write attempt counts because
+  JIALAT cannot prove how much reached the server.
+  `"completion":"unknown"` means no matching complete reply was confirmed.
+  Check the provider before retrying. `"completion":"completed"` means
+  the provider sent a matching complete reply, even if it reported a tool
+  error. If validation, privacy screening, shutdown or a run limit prevents
+  accepting that reply, `"resultDiscarded":true` reports the loss.
+  Provider stderr and error payloads stay private. Server retry hints have
+  no effect. Starting a new run cannot undo or deduplicate earlier actions.
 - `--timeout-ms` defaults to 30,000 per child. Process, call and overall
   deadline limits also apply. Contract and binding files are limited to
   64 KiB each. Encoded arguments are limited to 256 KiB. Discovery allows

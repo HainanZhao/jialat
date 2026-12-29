@@ -4,7 +4,7 @@ use anyhow::{ensure, Result};
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Mutex,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -46,7 +46,57 @@ fn peak_bytes() -> Option<u64> {
     None
 }
 
+// The worker can outlive a discovery timeout. Tie permission to send to
+// this exact exchange so a late worker cannot use the next call's grant.
+enum Call {
+    Discovering(Arc<()>),
+    Unknown,
+    Completed,
+}
+
+pub fn discover() -> Arc<()> {
+    let ticket = Arc::new(());
+    RUN.lock().unwrap().call = Some(Call::Discovering(ticket.clone()));
+    ticket
+}
+
+pub fn dispatch(ticket: &Arc<()>) -> Result<()> {
+    let mut run = RUN.lock().unwrap();
+    run.check();
+    ensure!(
+        matches!(&run.call, Some(Call::Discovering(current)) if Arc::ptr_eq(current, ticket)),
+        "expired MCP exchange"
+    );
+    // A partial write can reach the server. Mark before touching the pipe.
+    run.call = Some(Call::Unknown);
+    Ok(())
+}
+
+pub fn received_reply() {
+    RUN.lock().unwrap().call = Some(Call::Completed);
+}
+
+// Revoke an unsent request atomically with deciding whether catch is safe.
+pub fn cancel_discovery() -> bool {
+    let mut run = RUN.lock().unwrap();
+    if matches!(run.call, Some(Call::Discovering(_))) {
+        run.call = None;
+    }
+    run.call.is_none()
+}
+
+pub fn accept_reply() {
+    let mut run = RUN.lock().unwrap();
+    run.check();
+    run.call = None;
+}
+
+pub fn diagnostic(phase: &str, error: &str) -> serde_json::Value {
+    RUN.lock().unwrap().diagnostic(phase, error)
+}
+
 struct Run {
+    call: Option<Call>,
     scratch: Option<std::path::PathBuf>,
     memory: Option<u64>,
     deadline: Option<Instant>,
@@ -56,6 +106,7 @@ struct Run {
 }
 
 static RUN: Mutex<Run> = Mutex::new(Run {
+    call: None,
     scratch: None,
     deadline: None,
     memory: None,
@@ -65,6 +116,27 @@ static RUN: Mutex<Run> = Mutex::new(Run {
 });
 
 impl Run {
+    fn diagnostic(&self, phase: &str, error: &str) -> serde_json::Value {
+        use serde_json::json;
+        let mut value = json!({"phase": phase, "error": error});
+        match self.call {
+            Some(Call::Unknown) => {
+                value["dispatched"] = json!(true);
+                value["completion"] = json!("unknown");
+                value["error"] = json!(format!(
+                    "{error} (MCP completion unknown, check provider before retrying)"
+                ));
+            }
+            Some(Call::Completed) => {
+                value["dispatched"] = json!(true);
+                value["completion"] = json!("completed");
+                value["resultDiscarded"] = json!(true);
+            }
+            _ => (),
+        }
+        value
+    }
+
     fn check(&self) {
         if self.deadline.is_some_and(|until| Instant::now() >= until) {
             self.stop("run deadline exceeded");
@@ -94,10 +166,7 @@ impl Run {
         } else {
             "no answer"
         };
-        eprintln!(
-            "{}",
-            serde_json::json!({"phase":self.operation,"error":error})
-        );
+        eprintln!("{}", self.diagnostic(self.operation, error));
         std::process::exit(1);
     }
 }

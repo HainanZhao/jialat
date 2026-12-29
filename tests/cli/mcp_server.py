@@ -8,7 +8,8 @@ import time
 mode = sys.argv[1]
 marker = Path(sys.argv[2])
 assert "HOME" not in os.environ
-marker.write_text("started")
+with marker.open("a") as stream:
+    stream.write("started")
 integer = {"type": "integer"}
 tool = {"name": "add_numbers", "inputSchema": {
     "type": "object", "required": ["y", "x"], "additionalProperties": False,
@@ -63,6 +64,11 @@ for line in sys.stdin.buffer:
             packet["id"] = 0
         elif mode == "drop":
             break
-        elif mode == "hang":
+        elif mode in ("hang", "deadline"):
             time.sleep(30)
     print(json.dumps(packet), flush=True)
+    if req["method"] == "tools/call":
+        if mode == "exit":
+            sys.exit(1)
+        if mode == "linger":
+            time.sleep(30)

@@ -65,7 +65,13 @@ fn module_contracts_are_offline_typed_and_collision_checked() {
 #[test]
 fn native_mcp_checks_grants_schemas_and_completion_without_disclosing_provider_logs() {
     let Some(python) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|dir| dir.join("python3"))
+        .map(|dir| {
+            dir.join(if cfg!(windows) {
+                "python.exe"
+            } else {
+                "python3"
+            })
+        })
         .find(|p| p.is_absolute() && p.is_file())
     else {
         return;
@@ -82,7 +88,7 @@ fn native_mcp_checks_grants_schemas_and_completion_without_disclosing_provider_l
         .to_string(),
     );
     let hash = run(&["tools", "--module", contract.to_str().unwrap()])["module"]["hash"].clone();
-    let call = |mode: &str, expr: &str, allow: &str, ok: bool| {
+    let configure = |mode: &str| {
         let _ = fs::remove_file(&marker);
         let mut binding = json!({"moduleHash":hash,"program":python,"protocolVersion":"2026-07-28",
             "args":["-I","-B",server,mode,marker],"tools":{"add":"add_numbers"}});
@@ -93,6 +99,9 @@ fn native_mcp_checks_grants_schemas_and_completion_without_disclosing_provider_l
             binding["tools"] = json!({});
         }
         ws.write("binding.json", binding.to_string());
+    };
+    let call = |mode: &str, expr: &str, allow: &str, ok: bool| {
+        configure(mode);
         let result = invoke(
             &[
                 "eval",
@@ -115,6 +124,85 @@ fn native_mcp_checks_grants_schemas_and_completion_without_disclosing_provider_l
         assert!(!result.to_string().contains("synthetic"));
         result
     };
+    // Give the script enough launches to expose replays. The peer appends
+    // one marker per actual tool call, even across process restarts.
+    let script = r#"let i = 0
+        while i < 5 {
+            let r = math.add(x: 9, y: 3) catch e => Answer { sum: 0 }
+            i += 1
+        }
+        return i"#;
+    for (mode, completion) in [
+        ("drop", "unknown"),
+        ("shape", "completed"),
+        ("exit", "completed"),
+        ("linger", "completed"),
+        ("hang", "unknown"),
+        ("deadline", "unknown"),
+        ("wrong-id", "unknown"),
+        ("sensitive", "completed"),
+        ("error", "completed"),
+    ] {
+        configure(mode);
+        let failure = invoke(
+            &[
+                "run",
+                "-",
+                "--module",
+                contract.to_str().unwrap(),
+                "--mcp",
+                config.to_str().unwrap(),
+                "--allow",
+                "math.add",
+                "--timeout-ms",
+                if matches!(mode, "hang" | "linger") {
+                    "1500"
+                } else {
+                    "10000"
+                },
+                "--deadline-ms",
+                if mode == "deadline" { "1500" } else { "15000" },
+            ],
+            script,
+            false,
+        );
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            "started called",
+            "{mode}"
+        );
+        assert_eq!(failure["dispatched"], true, "{mode}: {failure}");
+        assert_eq!(failure["completion"], completion, "{mode}: {failure}");
+        if completion == "completed" {
+            assert_eq!(failure["resultDiscarded"], true, "{mode}");
+        }
+        if mode == "deadline" {
+            assert_eq!(failure["phase"], "limit");
+        }
+        assert!(!failure.to_string().contains("private-marker"));
+        assert!(!failure.to_string().contains("synthetic"));
+    }
+    for (mode, calls) in [("ok", "started called"), ("schema", "started")] {
+        configure(mode);
+        assert_eq!(
+            invoke(
+                &[
+                    "run",
+                    "-",
+                    "--module",
+                    contract.to_str().unwrap(),
+                    "--mcp",
+                    config.to_str().unwrap(),
+                    "--allow",
+                    "math.add"
+                ],
+                script,
+                true
+            ),
+            5
+        );
+        assert_eq!(fs::read_to_string(&marker).unwrap(), calls.repeat(5));
+    }
     let expr = "math.add(y: 3, x: 9).sum";
     for (mode, source, allow) in [
         ("ok", expr, "none"),
@@ -139,7 +227,8 @@ fn native_mcp_checks_grants_schemas_and_completion_without_disclosing_provider_l
         "oversize",
         "unknown",
     ] {
-        call(mode, expr, "math.add", false);
+        let failure = call(mode, expr, "math.add", false);
+        assert!(failure.get("dispatched").is_none());
         assert_eq!(fs::read_to_string(&marker).unwrap(), "started", "{mode}");
     }
     for mode in [
@@ -171,6 +260,7 @@ fn native_mcp_checks_grants_schemas_and_completion_without_disclosing_provider_l
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn mixed_capabilities_require_a_review_pin_and_check_data_before_dispatch() {
     let ws = Workspace::new();

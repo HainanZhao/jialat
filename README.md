@@ -125,6 +125,11 @@ the provider's schema, screens its structured response and filters locally.
 The model sees two titles in the [local demo](runtime.md#call-an-mcp-tool).
 The provider still sends its full result to JIALAT.
 
+If a tool files an issue and the connection drops, retrying can create a
+duplicate. A failure after dispatch stops the script, even in a `catch`
+loop. The [diagnostic](runtime.md#call-an-mcp-tool) tells the host whether
+a complete reply arrived or the outcome is unknown.
+
 ### What goes back to the model?
 
 When a build fails, an agent needs file names, line numbers and error messages. In our [diagnostics example](bench/output/diagnose.jlt), 20 errors took **883 output tokens** as JSON objects. JIALAT returned all six fields of every error in **264 tokens** with `--compact`.

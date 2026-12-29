@@ -697,7 +697,13 @@ impl<'a> Host<'a> {
                     .as_ref()
                     .context("missing module grant")?
                     .call(op, spec, inputs)
-                    .map_err(|e| recoverable("ModuleError", e))?;
+                    .map_err(|e| {
+                        if crate::limits::cancel_discovery() {
+                            recoverable("ModuleError", e)
+                        } else {
+                            e
+                        }
+                    })?;
                 privacy::value(&result)?;
                 check::validate(
                     &self.program.records,
@@ -705,12 +711,8 @@ impl<'a> Host<'a> {
                     &mut result,
                     "module response",
                 )
-                .map_err(|_| {
-                    recoverable(
-                        "ModuleError",
-                        anyhow::anyhow!("invalid module result shape"),
-                    )
-                })?;
+                .map_err(|_| anyhow::anyhow!("invalid module result shape"))?;
+                crate::limits::accept_reply();
                 result.into()
             }
             Method(n, m, args) => {
