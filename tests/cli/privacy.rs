@@ -136,7 +136,7 @@ fn blocked_diagnostics_are_safe_and_only_name_explicit_paths() {
             "before\nlet password = r#\"Planted_Canary_73\"#;",
             "literalCredential",
         ),
-        ("before\nperson@example.invalid", "personalData"),
+        ("before\n+1 555 010 0199", "personalData"),
     ] {
         ws.write("code.rs", text);
         for (expr, named) in [
@@ -373,5 +373,120 @@ fn typed_declarations_are_masked_and_identifiers_stay_readable() {
         ws.write(name, text);
         let expr = format!("repo.read({}).text", json!(name));
         assert_eq!(run(&["eval", &expr, "--root", ws.path()]), text);
+    }
+}
+
+#[test]
+fn addresses_are_masked_in_source_and_refused_elsewhere() {
+    let ws = Workspace::new();
+    for (name, text, hidden) in [
+        (
+            "a.rs",
+            "// Copyright person@example.invalid\nfn main() {}",
+            1,
+        ),
+        (
+            "a.go",
+            "// a <person@example.invalid>, b@example.invalid\nvisible",
+            2,
+        ),
+        ("a.py", "# Email: person@example.invalid\nvisible = 1", 1),
+        (
+            "a.ts",
+            "const email = \"person@example.invalid\";\nvisible",
+            1,
+        ),
+        (
+            "b.ts",
+            "const password = \"person@example.invalid\";\nvisible",
+            1,
+        ),
+    ] {
+        ws.write(name, text);
+        let doc = run(&[
+            "eval",
+            &format!("repo.read({})", json!(name)),
+            "--root",
+            ws.path(),
+        ]);
+        assert_eq!(doc["redactions"], hidden, "{text}");
+        assert!(!doc.to_string().contains("example"), "{text}");
+    }
+    let hits = run(&["eval", r#"repo.search("person@")"#, "--root", ws.path()]);
+    assert_eq!(
+        (&hits["total"], &hits["redactions"]),
+        (&json!(0), &json!(6))
+    );
+    for (name, text) in [
+        ("job.log", "sent to person@example.invalid"),
+        ("c.rs", "// https://user:synthetic@example.invalid"),
+        ("c.py", "# password: person@example.invalid"),
+        ("c.ts", "// ghp_Planted_Canary_73 person@example.invalid"),
+    ] {
+        ws.write(name, text);
+        let expr = format!("repo.read({})", json!(name));
+        let err = invoke(&["eval", &expr, "--root", ws.path()], "", false);
+        assert_eq!(err["phase"], "privacy", "{text}");
+    }
+    ws.write("a.rs", "// person@example.invalid");
+    let strict = &[
+        "eval",
+        r#"repo.read("a.rs")"#,
+        "--root",
+        ws.path(),
+        "--strict-privacy",
+    ];
+    assert_eq!(invoke(strict, "", false)["category"], "personalData");
+}
+
+#[test]
+fn only_plausible_card_numbers_are_personal_data() {
+    let ws = Workspace::new();
+    // Published test numbers. The rest fail the checksum or the prefix.
+    for card in [
+        "4111111111111111",
+        "5555 5555 5555 4444",
+        "3530-1113-3330-0000",
+    ] {
+        for text in [
+            format!("x {card} y"),
+            format!("[{}]", card.replace([' ', '-'], "")),
+        ] {
+            ws.write("data.json", text);
+            let err = invoke(
+                &[
+                    "eval",
+                    r#"repo.read("data.json").text"#,
+                    "--root",
+                    ws.path(),
+                ],
+                "",
+                false,
+            );
+            assert_eq!(err["category"], "personalData", "{card}");
+        }
+    }
+    for number in ["4111111111111112", "1000000000000000", "9007199254740992"] {
+        ws.write("data.json", format!("[{number}]"));
+        for (expr, expected) in [
+            (
+                r#"repo.read("data.json").text"#,
+                json!(format!("[{number}]")),
+            ),
+            (
+                r#"repo.json<int[]>("data.json")"#,
+                serde_json::from_str(&format!("[{number}]")).unwrap(),
+            ),
+        ] {
+            assert_eq!(run(&["eval", expr, "--root", ws.path()]), expected);
+        }
+        let strict = &[
+            "eval",
+            r#"repo.read("data.json").text"#,
+            "--root",
+            ws.path(),
+            "--strict-privacy",
+        ];
+        assert_eq!(invoke(strict, "", false)["category"], "personalData");
     }
 }

@@ -183,6 +183,21 @@ static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
 static BASIC: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i-u)basic[ \t]+([a-z0-9._+/=-]{8,})").unwrap());
 
+// Sixteen digits are common in numeric code. Require an issuer prefix and a
+// valid check digit before calling them a card number.
+fn payment_card(digits: &[u8]) -> bool {
+    let sum: u32 = digits
+        .iter()
+        .rev()
+        .enumerate()
+        .map(|(i, b)| {
+            let n = u32::from(b - b'0') << (i % 2);
+            n / 10 + n % 10
+        })
+        .sum();
+    matches!(digits.first(), Some(b'2'..=b'6')) && sum.is_multiple_of(10)
+}
+
 fn category(text: &str, origin: Origin) -> Option<&'static str> {
     if text.len() < 4 {
         return None;
@@ -230,10 +245,13 @@ fn category(text: &str, origin: Origin) -> Option<&'static str> {
             && PERSONAL.find_iter(text).any(|m| {
                 // Decimal fractional digits are not a standalone card number.
                 let prefix = &text.as_bytes()[..m.start()];
+                let digits: Vec<u8> = m.as_str().bytes().filter(u8::is_ascii_digit).collect();
                 strict()
-                    || m.as_str().len() != 16
-                    || !m.as_str().bytes().all(|b| b.is_ascii_digit())
-                    || !matches!(prefix, [.., d, b'.'] if d.is_ascii_digit())
+                    || digits.len() != 16
+                    || m.as_str().starts_with('+')
+                    || payment_card(&digits)
+                        && !(m.as_str().len() == 16
+                            && matches!(prefix, [.., d, b'.'] if d.is_ascii_digit()))
             }))
     {
         return Some("personalData");
@@ -338,7 +356,8 @@ fn check_value(data: &Value, origin: Origin) -> Result<()> {
         }
         Value::Number(n)
             if n.as_u64()
-                .is_some_and(|v| (1_000_000_000_000_000..10_000_000_000_000_000).contains(&v)) =>
+                .map(|v| v.to_string())
+                .is_some_and(|s| s.len() == 16 && (strict() || payment_card(s.as_bytes()))) =>
         {
             return Err(Blocked::new("personalData").into())
         }

@@ -6,12 +6,48 @@ JIALAT is a statically typed scripting language for AI agents. A script is check
 
 > **Status: 0.2, experimental.** Run trusted scripts only. JIALAT is not an OS sandbox. Its privacy checks are still being improved and can miss secrets, so keep sensitive files outside the folders you grant.
 
-## Why JIALAT
+## The problems it solves
+
+### 1. Your agent reads a file, and your password goes to the LLM
+
+You ask an agent to look at a config file. It contains your database password, or the folder holds an SSH private key. Whatever the agent reads is sent to the model.
+
+**JIALAT screens files before the agent sees them.** This is the result of reading a config file with a database password in it:
+
+```json
+{"category":"literalCredential","error":"sensitive data blocked","path":"app.properties","phase":"privacy"}
+```
+
+Folders such as `.ssh` are off limits, and a private key is blocked wherever it is saved. In source code, JIALAT can hide a simple quoted password and keep the rest of the file readable. Screening works by pattern matching, so it lowers the risk but cannot catch every secret.
+
+### 2. Your agent writes a 1,000-line shell script and asks you to approve it
+
+You can't tell what it will really do, or what access it needs. So you approve it and hope.
+
+**A JIALAT script states its permissions on the first line.**
+
+```jialat
+permissions { repo.files }
+
+return repo.files(minBytes: 10485760)
+```
+
+This script can list large files. It cannot read, change or delete them. `jialat inspect` finds every tool a script can reach and compares that with the declared list before anything runs. You review a short list of permissions, and a script that tries to use anything else is rejected.
+
+### 3. Your agent fills its context with long scripts and longer logs
+
+It writes long shell scripts, then reads thousands of lines of output to find one error. That uses up tokens and leaves less room for the real work.
+
+**JIALAT does the filtering inside the script and returns only the answer.** In one test, a command printed 1,501 lines (18 KB) with a single error. A two-line script returned this:
+
+```json
+{"code":1,"errors":["error: missing semicolon at a.c:7"]}
+```
+
+### Also built in
 
 - **Static types.** A misspelled field or a missing value is caught before the script runs.
-- **Permissions in the language.** A script declares what it may do. The checker verifies it, and the host decides what to allow.
 - **The same script on every platform.** File search, reads and JSON work on Linux, macOS and Windows without a shell, ripgrep or jq.
-- **Fewer tokens.** Filtering happens inside the script, so the agent sees a short result and not the raw data.
 
 ## Example
 

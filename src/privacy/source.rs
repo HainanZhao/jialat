@@ -1,6 +1,6 @@
 // Classification is deliberately narrower than a parser. A source extension
 // allows bounded replacement of a literal, never bypassing a hard denial.
-use super::{file, strict, Blocked, Origin, LABEL};
+use super::{file, strict, Blocked, Origin, EMAIL_PATTERN, LABEL};
 use anyhow::Result;
 use regex::{Match, Regex};
 use std::{ops::Range, sync::LazyLock};
@@ -231,12 +231,18 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
         || raw.contains("\\u00")
         || !error
             .downcast_ref::<Blocked>()
-            .is_some_and(|b| b.category == "literalCredential")
+            .is_some_and(|b| matches!(b.category, "literalCredential" | "personalData"))
     {
         return Err(error);
     }
-    let mut cleaned = String::new();
-    let mut hidden = Vec::new();
+    // Known credential formats were ruled out on the original text above, so
+    // hiding a span here cannot remove the evidence for a hard denial.
+    let emails: Vec<_> = if raw.contains('@') {
+        EMAIL_PATTERN.find_iter(&raw).map(|m| m.range()).collect()
+    } else {
+        vec![]
+    };
+    let mut spans: Vec<Range<usize>> = Vec::new();
     let mut literals = Vec::new();
     let mut start = 0;
     let mut context = Context::new(&raw, Origin::Source);
@@ -245,6 +251,13 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
             continue;
         }
         let rest = raw[hit.end()..].trim_start_matches([' ', '\t']);
+        let value = raw.len() - rest.len();
+        let contact = hit.as_str().to_ascii_lowercase().contains("mail");
+        if let Some(email) = emails.iter().find(|e| contact && e.start == value) {
+            start = email.end;
+            spans.push(hit.start()..start);
+            continue;
+        }
         let Some(literal) = LITERAL.captures(rest).and_then(|m| m.get(1)) else {
             return Err(error);
         };
@@ -258,13 +271,28 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
         if !suffix.is_empty() && !suffix.starts_with([';', ',', ')', '}', '\r', '\n']) {
             return Err(error);
         }
-        cleaned.push_str(&raw[start..hit.start()]);
+        start = value + literal.end();
+        spans.push(hit.start()..start);
+    }
+    spans.extend(emails);
+    spans.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
+    let mut cleaned = String::new();
+    let mut hidden = Vec::new();
+    let mut end = 0;
+    for span in spans {
+        if span.end <= end {
+            continue; // inside a hidden value
+        }
+        if span.start < end {
+            return Err(error);
+        }
+        cleaned.push_str(&raw[end..span.start]);
         let at = cleaned.len();
         cleaned.push_str("[redacted]");
         hidden.push(at..cleaned.len());
-        start = raw.len() - rest.len() + literal.end();
+        end = span.end;
     }
-    cleaned.push_str(&raw[start..]);
+    cleaned.push_str(&raw[end..]);
     if literals
         .iter()
         .any(|value| !value.is_empty() && cleaned.contains(value))
