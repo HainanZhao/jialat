@@ -41,15 +41,22 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --reviewed sha256:HEX pins the source bytes returned by inspect.
 --write-root DIR grants new JSON files. Add --allow-create for other new text files.
 --git-client PATH --git-root DIR grants Git inspection.
---tool PATH [--tool-args JSON_ARRAY] [--tool-cwd DIR] [--timeout-ms N] grants a fixed program.
---test-program PATH --project-root DIR [--test-args JSON_ARRAY] [--test-files GLOB] grants tests.
+--tool PATH [--tool-args JSON_ARRAY] [--tool-env NAMES] [--tool-cwd DIR] [--timeout-ms N] grants a fixed program.
+--test-program PATH --project-root DIR [--test-args JSON_ARRAY] [--test-env NAMES] [--test-files GLOB] grants tests.
 --compact renders repeated records as a table.
 --os enables local telemetry [--os-root DIR] [--temperature-file PATH].
 --cron-program PATH enables planning [--install-cron SCHEDULE --crontab PATH].
 --ssh-client PATH --ssh-host ALIAS grants remote system info.
 Outputs are JSON. An error is written to stderr and exits with status 1."#;
 fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|_| anyhow::anyhow!("arguments must be UTF-8"))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter();
     let first = args.next().unwrap_or_default();
     let (cmd, source) = match first.as_str() {
         "" | "--help" | "-h" => {
@@ -88,11 +95,11 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
         );
         let value = match key.as_str() {
             "--require-permissions" | "--os" | "--compact" | "--allow-create" => String::new(),
-            "--test-program" | "--test-args" | "--project-root" | "--test-files" | "--reviewed"
-            | "--git-client" | "--git-root" | "--tool" | "--tool-args" | "--tool-cwd"
-            | "--timeout-ms" | "--install-cron" | "--args" | "--allow" | "--root"
-            | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
-            | "--crontab" | "--ssh-client" | "--ssh-host" => args
+            "--tool-env" | "--test-env" | "--test-program" | "--test-args" | "--project-root"
+            | "--test-files" | "--reviewed" | "--git-client" | "--git-root" | "--tool"
+            | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron" | "--args"
+            | "--allow" | "--root" | "--write-root" | "--os-root" | "--temperature-file"
+            | "--cron-program" | "--crontab" | "--ssh-client" | "--ssh-host" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
                 .with_context(|| format!("missing value for {key}"))?,
@@ -217,6 +224,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             "Project" => {
                 grants.project = Some(project::Project::new(
                     require("--test-program")?,
+                    process::environment(get("--test-env"))?,
                     get("--test-args").unwrap_or("[]"),
                     require("--project-root")?,
                     get("--test-files"),
@@ -226,6 +234,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             "Tool" => {
                 grants.tool.executable = require("--tool")?.into();
                 adapters::executable(&grants.tool.executable)?;
+                grants.tool.environment = process::environment(get("--tool-env"))?;
                 grants.tool.args = serde_json::from_str(get("--tool-args").unwrap_or("[]"))?;
                 grants.tool.cwd = get("--tool-cwd").unwrap_or(".").into();
                 ensure!(

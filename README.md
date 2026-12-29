@@ -39,7 +39,7 @@ The script can list paths and sizes in `./build`. It can’t open a file with `r
 
 `inspect` reports declared, required and unused permissions without running the script. For automation, [require an exact header and pin the reviewed source](runtime.md#permissions).
 
-The host must control the launch command. An agent with independent shell access can still run commands outside JIALAT. Approved external programs inherit the host’s OS permissions. Use OS isolation for untrusted code.
+The host must control the launch command. An agent with independent shell access can still run commands outside JIALAT. External programs start with a cleared environment and retain the host’s OS permissions. The host can [pass selected variables](runtime.md#run-a-host-selected-program) to tools and tests. Use OS isolation for untrusted code.
 
 ### Can a search leak a password?
 

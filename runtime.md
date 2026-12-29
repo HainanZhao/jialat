@@ -181,12 +181,14 @@ The result includes a status, nullable pass and fail counts and optional process
 ### Run a host-selected program
 
 ```sh
-"$J" examples/diagnostics.jlt --tool "$(command -v cargo)" --tool-args '["check","--locked"]' --tool-cwd . --timeout-ms 120000
+"$J" examples/diagnostics.jlt --tool "$(command -v cargo)" --tool-args '["check","--locked"]' --tool-env PATH,HOME --tool-cwd . --timeout-ms 120000
 ```
 
-The host selects one executable and a fixed JSON array of string arguments. `tool.run()` cannot change them. It runs without an implicit shell, inherits the host environment and OS permissions, and may be called more than once. A program can access files outside the workspace grant. Only authorize trusted programs and arguments. The working directory defaults to the caller's current directory. The default timeout is 30 seconds, configurable from 1 to 600,000 ms. On Unix a timeout terminates the child’s process group. Descendants that leave the group can survive. Windows timeout cleanup covers the direct child.
+The host selects one executable and a fixed JSON array of string arguments. `tool.run()` cannot change them. It runs without an implicit shell, retains the host’s OS permissions and may be called more than once. A program can access files outside the workspace grant. Only authorize trusted programs and arguments. The working directory defaults to the caller's current directory. The default timeout is 30 seconds, configurable from 1 to 600,000 ms. On Unix a timeout terminates the child’s process group. Descendants that leave the group can survive. Windows timeout cleanup covers the direct child.
 
-The result contains `exitCode`, `timedOut`, `complete`, `stdout` and `stderr`. A nonzero exit is a result. A timeout reports -1 and incomplete output. The runner retains at most 128 KiB per stream, decodes invalid UTF-8 with replacement and marks overflow incomplete. Filter large results before returning them. The diagnostics example looks for the literal word fragment `error` and preserves the process status.
+External commands start with a cleared environment. Windows keeps `SystemRoot`. Git receives fixed noninteractive settings. The host can pass selected variables by name with `--tool-env PATH,HOME` or `--test-env PATH`. The two lists are independent. Missing names, invalid names and duplicate entries fail during authorization. The host must trust every variable it forwards and the program that receives it. A child can still read files under its OS account. Cron and SSH clients receive no ambient credentials, including the SSH agent socket. Configure trusted client programs accordingly.
+
+The result contains `exitCode`, `timedOut`, `complete`, `stdout` and `stderr`. A nonzero exit is a result. A timeout reports -1 and incomplete output. The runner accepts UTF-8 and retains at most 128 KiB per stream. If either stream overflows, both are withheld and `complete` is false. Filter large results before returning them. The diagnostics example looks for the literal word fragment `error` and preserves the process status.
 
 ### Compact output
 
@@ -221,7 +223,7 @@ J=./target/release/jialat
 - `Cron.plan(schedule)` renders a preview for the host's `--cron-program`. Supply a simple absolute Unix executable path without arguments. Schedules use five fields separated by single spaces. Each field accepts a number, `*` or `*/n`. No client runs during planning. The installed and changed flags are false for a plan.
 - `Cron.install(schedule)` also requires Unix, an executable job, `--crontab ABSOLUTE_CLIENT` and `--install-cron '0 3 * * *'` matching the requested schedule exactly. It reads the existing user table via `-l`, skips exact duplicates and checks the table a second time before replacing it with the appended entry via stdin. A failed read stops installation, including on clients reporting a missing initial table as an error. This update is **not atomic** against simultaneous writers. Use a single writer and verify the table after an interrupted call. The installed flag means the client accepted the entry or the exact line already existed. It does not establish that the daemon ran the job.
 - `SSH.info()` requires `--ssh-client ABSOLUTE_CLIENT --ssh-host ALIAS` and JIALAT available on the remote PATH. It requests `jialat info` and validates the returned SystemInfo. Other SSH methods run fixed JIALAT telemetry expressions through a POSIX-compatible remote shell and check the response type. The host owns SSH config, client, alias, credentials and known hosts. The adapter requests batch mode and strict host key checking, disables agent and other forwarding, and caps stdout at 4 KiB. It exposes no arbitrary remote command interface.
-- Cron and SSH clients have a 15-second limit per invocation. Their timeout cleanup targets the direct process only. Cron and SSH use trusted external programs. Their integration tests run against local fixtures.
+- Cron and SSH clients have a 15-second limit per invocation. Timeouts use the same process cleanup as local tools. Cron and SSH use trusted external programs. Their integration tests run against local fixtures.
 
 ## Search behavior
 

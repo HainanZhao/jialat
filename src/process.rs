@@ -1,13 +1,48 @@
 // The CLI supplies the entire executable and argument vector. Neither shell
 // evaluation nor expansion of paths from a script takes place here.
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
-    io::{self, Read},
+    ffi::OsString,
+    io::{self, Read, Write},
     process::{Command, Stdio},
     thread,
     time::{Duration, Instant},
 };
+
+// Construct every external program with a fresh environment. In particular,
+// a script cannot choose which of its host's variables a tool can see.
+pub fn command(path: &str) -> Command {
+    let mut cmd = Command::new(path);
+    cmd.env_clear();
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", root);
+    }
+    cmd
+}
+
+pub type Environment = Vec<(String, OsString)>;
+pub fn environment(names: Option<&str>) -> Result<Environment> {
+    let mut vars = Environment::new();
+    if let Some(names) = names {
+        for key in names.split(',') {
+            ensure!(
+                !key.is_empty()
+                    && !key.as_bytes()[0].is_ascii_digit()
+                    && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+                "invalid environment variable name"
+            );
+            ensure!(
+                !vars.iter().any(|(n, _)| n.eq_ignore_ascii_case(key)),
+                "duplicate environment variable"
+            );
+            let value = std::env::var_os(key).context("requested environment variable is unset")?;
+            vars.push((key.to_owned(), value));
+        }
+    }
+    Ok(vars)
+}
 
 fn drain(
     mut pipe: impl Read + Send + 'static,
@@ -30,13 +65,29 @@ pub struct Output {
     pub complete: bool,
 }
 pub fn capture(cmd: &mut Command, timeout_ms: u64, limit: usize) -> Result<Output> {
+    capture_input(cmd, None, timeout_ms, limit)
+}
+pub fn capture_input(
+    cmd: &mut Command,
+    input: Option<Vec<u8>>,
+    timeout_ms: u64,
+    limit: usize,
+) -> Result<Output> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(cmd, 0);
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    let writer = input.map(|input| {
+        let mut pipe = child.stdin.take().unwrap();
+        thread::spawn(move || pipe.write_all(&input))
+    });
     let out = drain(child.stdout.take().unwrap(), limit);
     let err = drain(child.stderr.take().unwrap(), limit);
     let start = Instant::now();
@@ -44,7 +95,8 @@ pub fn capture(cmd: &mut Command, timeout_ms: u64, limit: usize) -> Result<Outpu
     let code = loop {
         // Keep the group leader unreaped while descendants hold the pipes.
         // That keeps its process group ID from being recycled during cleanup.
-        if out.is_finished() && err.is_finished() {
+        if out.is_finished() && err.is_finished() && writer.as_ref().is_none_or(|t| t.is_finished())
+        {
             if let Some(exit) = child.try_wait()? {
                 break exit.code().unwrap_or(-1);
             }
@@ -67,6 +119,9 @@ pub fn capture(cmd: &mut Command, timeout_ms: u64, limit: usize) -> Result<Outpu
         }
         thread::sleep(Duration::from_millis(3));
     };
+    if let Some(writer) = writer {
+        writer.join().ok().context("stdin writer failed")??;
+    }
     let mut stdout = out.join().ok().context("stdout reader failed")??;
     let mut stderr = err.join().ok().context("stderr reader failed")??;
     let complete = stdout.len() <= limit && stderr.len() <= limit;
@@ -83,6 +138,7 @@ pub fn capture(cmd: &mut Command, timeout_ms: u64, limit: usize) -> Result<Outpu
 
 #[derive(Default)]
 pub struct Tool {
+    pub environment: Environment,
     pub executable: String,
     pub args: Vec<String>,
     pub cwd: String,
@@ -91,15 +147,25 @@ pub struct Tool {
 impl Tool {
     pub fn run(&self) -> Result<Value> {
         let output = capture(
-            Command::new(&self.executable)
+            command(&self.executable)
+                .envs(self.environment.iter().map(|(k, v)| (k, v)))
                 .args(&self.args)
                 .current_dir(&self.cwd),
             self.timeout_ms,
             128 * 1024,
         )?;
+        // A truncated stream can separate a credential from the label that
+        // identifies it. Release neither stream unless both are complete.
+        let (stdout, stderr) = if output.complete {
+            (
+                String::from_utf8(output.stdout)?,
+                String::from_utf8(output.stderr)?,
+            )
+        } else {
+            (String::new(), String::new())
+        };
         Ok(json!({"exitCode":output.code,"timedOut":output.timeout,
-            "stdout":String::from_utf8_lossy(&output.stdout),
-            "stderr":String::from_utf8_lossy(&output.stderr),
+            "stdout":stdout,"stderr":stderr,
             "complete":output.complete}))
     }
 }

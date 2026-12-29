@@ -5,9 +5,9 @@ use anyhow::{ensure, Context, Result};
 use cap_std::{ambient_authority, fs::Dir};
 use globset::GlobMatcher;
 use serde_json::{json, Value};
-use std::process::Command;
 
 pub struct Project {
+    environment: process::Environment,
     program: String,
     args: Vec<String>,
     cwd: std::path::PathBuf,
@@ -19,6 +19,7 @@ pub struct Project {
 impl Project {
     pub fn new(
         program: &str,
+        environment: process::Environment,
         args: &str,
         cwd: &str,
         pattern: Option<&str>,
@@ -29,6 +30,7 @@ impl Project {
         privacy::path(cwd)?;
         privacy::text(args)?;
         Ok(Self {
+            environment,
             program: program.into(),
             args: serde_json::from_str(args)?,
             cwd: std::path::absolute(cwd)?,
@@ -40,7 +42,8 @@ impl Project {
 
     pub fn test(&self, targets: &Value, timeout: i64) -> Result<Value> {
         ensure!(timeout > 0, "expected positive timeout");
-        let mut cmd = Command::new(&self.program);
+        let mut cmd = process::command(&self.program);
+        cmd.envs(self.environment.iter().map(|(k, v)| (k, v)));
         cmd.current_dir(&self.cwd).args(&self.args);
         if targets.is_null() {
             ensure!(

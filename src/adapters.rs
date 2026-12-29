@@ -1,13 +1,7 @@
 // Only the CLI host supplies program paths, target and job executable.
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{
-    io::{Read, Write},
-    path::Path,
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
+use std::path::Path;
 
 pub fn executable(path: &str) -> Result<()> {
     let p = Path::new(path);
@@ -29,50 +23,23 @@ pub fn executable(path: &str) -> Result<()> {
 }
 
 fn adapter(path: &str, args: &[&str], input: Option<Vec<u8>>, limit: u64) -> Result<Vec<u8>> {
-    let mut child = Command::new(path)
-        .args(args)
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let writer = input.map(|bytes| {
-        let mut pipe = child.stdin.take().unwrap();
-        thread::spawn(move || pipe.write_all(&bytes))
-    });
-    let stdout = child.stdout.take().unwrap();
-    let reader = thread::spawn(move || -> std::io::Result<Vec<u8>> {
-        let mut buf = vec![];
-        stdout.take(limit + 1).read_to_end(&mut buf)?;
-        Ok(buf)
-    });
-    let start = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait()? {
-            ensure!(status.success(), "adapter exited with {status}");
-            if reader.is_finished() && writer.as_ref().is_none_or(|w| w.is_finished()) {
-                break;
-            }
-        }
-        if start.elapsed() > Duration::from_secs(15) {
-            let _ = child.kill();
-            let _ = child.wait();
-            anyhow::bail!("adapter timed out, check state before retrying")
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    if let Some(w) = writer {
-        w.join()
-            .map_err(|_| anyhow::anyhow!("adapter writer failed"))??;
-    }
-    let bytes = reader
-        .join()
-        .map_err(|_| anyhow::anyhow!("adapter reader failed"))??;
-    ensure!(bytes.len() as u64 <= limit, "adapter output too large");
-    Ok(bytes)
+    let response = crate::process::capture_input(
+        crate::process::command(path).args(args),
+        input,
+        15000,
+        usize::try_from(limit)?,
+    )?;
+    ensure!(
+        !response.timeout,
+        "adapter timed out, check state before retrying"
+    );
+    ensure!(
+        response.code == 0,
+        "adapter failed with exit code {}",
+        response.code
+    );
+    ensure!(response.complete, "adapter output too large");
+    Ok(response.stdout)
 }
 
 pub fn check_alias(alias: &str) -> Result<()> {

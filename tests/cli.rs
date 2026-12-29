@@ -1929,3 +1929,76 @@ fn runnable_examples_have_exact_headers_and_matching_schemas() {
         assert_eq!(report["sourceHash"], schema["sourceHash"], "{file}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn only_named_host_variables_reach_the_approved_child() {
+    let ws = Workspace::new();
+    let program = fixture(&ws, r#"printf '%s|%s' "$JLT_ONE" "$JLT_TWO""#);
+    let exec = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_jialat"))
+            .args(["eval", "tool.run().stdout", "--tool", &program])
+            .args(extra)
+            .env("JLT_ONE", "one")
+            .env("JLT_TWO", "two")
+            .output()
+            .unwrap()
+    };
+    for (extra, want) in [
+        (vec![], "|"),
+        (vec!["--tool-env", "JLT_ONE"], "one|"),
+        (vec!["--test-env", "JLT_ONE"], "|"),
+    ] {
+        let out = exec(&extra);
+        assert!(out.status.success());
+        assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap(), want);
+    }
+    for bad in [
+        "JLT_ONE,JLT_ONE",
+        "JLT_ONE=other",
+        "*",
+        "JLT_ONE,",
+        "9abc",
+        "JLT_MISSING_12345",
+    ] {
+        let out = exec(&["--tool-env", bad]);
+        assert!(!out.status.success());
+        assert_eq!(
+            serde_json::from_slice::<Value>(&out.stderr).unwrap()["phase"],
+            "authorize"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn incomplete_tool_streams_are_withheld() {
+    let ws = Workspace::new();
+    let tool = fixture(
+        &ws,
+        r#"echo "other stream" >&2
+printf '%140000s' marker"#,
+    );
+    let result = run(&["eval", "tool.run()", "--tool", &tool]);
+    assert_eq!(
+        result,
+        json!({"exitCode":0,"timedOut":false,"complete":false,"stdout":"","stderr":""})
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_unicode_cli_input_never_panics_or_echoes_raw_data() {
+    use std::os::unix::ffi::OsStringExt;
+    let output = Command::new(env!("CARGO_BIN_EXE_jialat"))
+        .arg("ask")
+        .arg(std::ffi::OsString::from_vec(vec![0xff]))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.stderr).unwrap(),
+        json!({"phase":"ask","error":"no answer"})
+    );
+}

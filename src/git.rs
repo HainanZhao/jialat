@@ -1,7 +1,7 @@
 use crate::{process, toolkit};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{path::Path, process::Command};
+use std::path::Path;
 
 #[derive(Default)]
 pub struct Git {
@@ -10,16 +10,7 @@ pub struct Git {
 }
 impl Git {
     fn run(&self, args: &[&str]) -> Result<String> {
-        let mut cmd = Command::new(&self.client);
-        for (key, _) in std::env::vars_os() {
-            if key
-                .to_string_lossy()
-                .to_ascii_uppercase()
-                .starts_with("GIT_")
-            {
-                cmd.env_remove(key);
-            }
-        }
+        let mut cmd = process::command(&self.client);
         cmd.current_dir(&self.root)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_NO_LAZY_FETCH", "1")
