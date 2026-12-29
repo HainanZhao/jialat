@@ -2002,3 +2002,58 @@ fn invalid_unicode_cli_input_never_panics_or_echoes_raw_data() {
         json!({"phase":"ask","error":"no answer"})
     );
 }
+
+#[test]
+fn duplicate_json_keys_are_rejected_before_projection_or_effects() {
+    let ws = Workspace::new();
+    let src = r#"type Item = { n: int }
+    task save(x: Item) needs out: WriteDir {
+        return try out.writeJson("result.json", x.n)
+    }"#;
+    for data in [
+        r#"{"x":{"n":1},"x":{"n":2}}"#,
+        r#"{"x":{"n":1,"\u006e":2}}"#,
+    ] {
+        let err = invoke(
+            &["run", "-", "--args", data, "--write-root", ws.path()],
+            src,
+            false,
+        );
+        assert_eq!(err["phase"], "arguments");
+        assert!(err["error"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate JSON key"));
+        assert!(!ws.0.join("result.json").exists());
+    }
+    ws.write("data.json", r#"[{"n":0},{"n":null,"n":1}]"#);
+    for ty in ["Item[]", "Json"] {
+        let src = format!("type Item = {{ n: int }}\nreturn repo.json<{ty}>(\"data.json\")");
+        let err = invoke(&["run", "-", "--root", ws.path()], &src, false);
+        assert!(err["error"]
+            .as_str()
+            .unwrap()
+            .contains("duplicate JSON key"));
+    }
+    ws.write("package.json", r#"{"scripts":{},"scripts":{}}"#);
+    assert_eq!(
+        invoke(&["eval", "repo.projects()", "--root", ws.path()], "", false)["phase"],
+        "execute"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn conflicting_runner_counts_never_establish_success() {
+    let ws = Workspace::new();
+    let program = fixture(&ws, r#"echo '{"passed":4,"failed":2,"failed":0}'"#);
+    let result = run(&[
+        "eval",
+        "project.test()",
+        "--test-program",
+        &program,
+        "--project-root",
+        ws.path(),
+    ]);
+    assert_eq!(result["status"], "unknown");
+}

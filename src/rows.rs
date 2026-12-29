@@ -120,6 +120,12 @@ impl<'de> Visitor<'de> for Row<'_> {
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         while let Some(col) = map.next_key_seed(Column(self.keys, self.index))? {
+            if self.slots[col].is_some() {
+                return Err(A::Error::custom(format_args!(
+                    "$[{}]: duplicate JSON key",
+                    self.index
+                )));
+            }
             self.slots[col] = Some(map.next_value()?);
         }
         Ok(())

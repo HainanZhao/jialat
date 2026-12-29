@@ -107,7 +107,8 @@ impl Project {
 }
 
 fn counts(stdout: &[u8]) -> Option<(u32, u32)> {
-    if let Ok(data) = serde_json::from_slice::<Value>(stdout) {
+    if stdout.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') {
+        let data = crate::json::parse(stdout).ok()?;
         return Some((
             data["passed"].as_u64()?.try_into().ok()?,
             data["failed"].as_u64()?.try_into().ok()?,

@@ -424,7 +424,7 @@ pub fn projects(root: &Dir, under: &str) -> Result<Value> {
         let adapter = match path.rsplit('/').next().unwrap() {
             "Cargo.toml" => "cargo",
             "package.json" => {
-                let pkg: Value = serde_json::from_str(&read(root, path)?)
+                let pkg: Value = crate::json::parse(read(root, path)?.as_bytes())
                     .with_context(|| format!("invalid {path}"))?;
                 if let Some(scripts) = pkg.get("scripts").and_then(Value::as_object) {
                     actions.extend(

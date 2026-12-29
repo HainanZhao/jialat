@@ -79,7 +79,7 @@ pub fn remote(client: &str, alias: &str, method: &str) -> Result<Value> {
         None,
         4096,
     )?;
-    Ok(serde_json::from_slice(&bytes)?)
+    Ok(crate::json::parse(&bytes)?)
 }
 
 pub fn check_job(program: &str) -> Result<()> {

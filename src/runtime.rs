@@ -149,7 +149,11 @@ fn typed(program: &Program, ty: &Ty, mut v: Value, path: &str) -> Result<Data> {
 }
 
 pub fn arguments(program: &Program, item: &Item, args: &str) -> Result<Vec<Data>> {
-    let mut fields: serde_json::Map<String, Value> = serde_json::from_str(args)?;
+    let input = crate::json::parse(args.as_bytes())?;
+    privacy::value(&input)?;
+    let Value::Object(mut fields) = input else {
+        bail!("task arguments must be a JSON object")
+    };
     let mut inputs = vec![];
     for (name, ty) in &item.params {
         let value = fields
@@ -614,7 +618,9 @@ impl<'a> Host<'a> {
                                 .context("expected JSON array of float64")?,
                         ))
                     } else {
-                        typed(self.program, ty, serde_json::from_str(input.text())?, "$")?
+                        let value = crate::json::parse(input.text().as_bytes())?;
+                        privacy::value(&value)?;
+                        typed(self.program, ty, value, "$")?
                     })
                 })()
                 .map_err(|e| recoverable("DecodeError", e))?

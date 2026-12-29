@@ -4,6 +4,7 @@ mod check;
 mod filter;
 mod git;
 mod jit;
+mod json;
 mod permissions;
 mod privacy;
 mod process;
