@@ -1,5 +1,4 @@
 """One fresh development trial. Only result metadata for the hidden fixture leaves the host."""
-import inspect
 import math
 import re
 from pathlib import Path
@@ -10,19 +9,13 @@ import time
 
 from ..harness.client import Client
 from ..harness.fixtures import TASKS, encode, fixture
-from ..harness.host import ENV, MODULE, Host
+from ..harness.host import ENV, Host
 from ..harness.oracle import Result, correct, parse
-from ..harness.replay import LOCK, ROOT, digest, verify
+from ..harness.replay import LOCK, digest, verify
 from ..observe import phase
 from . import sandbox
+from .catalog import contract, prompt
 
-PYTHON = {
-    "repo.read": ("read", "json"), "repo.search": ("search", "count"),
-    "repo.log": ("log",), "repo.files": ("files",), "out.writeJson": ("write_json",),
-    "tool.run": ("run",), "git.changed": ("changed",), "project.test": ("test",),
-    "git.plan": ("plan",), "git.propose": ("propose",), "issues.search": ("search_issues",),
-    "issues.create": ("create_issue",),
-}
 ONCE = {"D04", "D14", "D15"}
 
 
@@ -50,34 +43,6 @@ class TimedHost(Host):
             # Do not retry if a dispatched operation's outcome is uncertain.
             raise sandbox.Unavailable("CLI did not terminate after its host deadline") from None
         return Result(proc.returncode, proc.stdout, proc.stderr)
-
-
-def prompt(binary, case, language):
-    spec = (ROOT / "development.md").read_text(encoding="utf8")
-    row, = (line for line in spec.splitlines() if line.startswith(f"| {case.task} |"))
-    guide = (ROOT / "guides" / f"{language}.md").read_text(encoding="utf8")
-    if language == "python":
-        catalog = []
-        for op in case.grants:
-            for name in PYTHON[op]:
-                sig = str(inspect.signature(getattr(Client, name))).replace("self, ", "").replace("(self)", "()")
-                catalog.append(name + sig.replace("client.", "").replace("bench.agents.harness.", ""))
-    else:
-        def tools(*flags):
-            return parse(subprocess.check_output([binary, "tools", *flags], env=ENV, timeout=10))
-        builtins = tools()
-        methods = tools("--module", MODULE)["methods"] if "issues" in case.grants[0] else {}
-        catalog = []
-        for op in case.grants:
-            handle, name = op.split(".")
-            catalog.append(op + (methods[op] if op in methods else builtins[handle][name]))
-        for handle in ("text", "json"):
-            catalog.extend(f"{handle}.{k}{v}" for k, v in builtins[handle].items())
-    args = f"Visible arguments {encode(case.inputs).decode()}." if case.inputs else "No task inputs."
-    return "\n".join([guide.strip(), spec.splitlines()[2], row, args,
-                      "Use only these methods and the granted operations.",
-                      *catalog, "Submit raw source only. Three attempts, 30 seconds per execution, "
-                      "4096 output bytes. The second fixture is private."])
 
 
 def screen(binary, text):
@@ -180,7 +145,10 @@ def trial(binary, task, language, number, submit, *, settings):
     fingerprint = digest(binary.read_bytes())
     if not screen(binary, encode(settings).decode()):
         raise ValueError("sensitive trial metadata")
-    message = prompt(binary, fixture(task, False), language)
+    case = fixture(task, False)
+    message = prompt(binary, case, language)
+    contract_hash = digest(contract(case).encode())
+    prompt_hash = digest(message.encode())
     messages, attempts = [], []
     complete = True
     for _ in range(3):
@@ -202,6 +170,7 @@ def trial(binary, task, language, number, submit, *, settings):
     record = dict(task=task, trial=number, language=language, attempt=1,
                   **attempts[0], retries=attempts[1:], binary=fingerprint,
                   lock=digest(encode(lock)), fixtures=lock["fixtures"][task],
+                  contractHash=contract_hash, promptHash=prompt_hash,
                   python=platform.python_version(), settings=settings)
     if complete:
         record["messages"] = messages

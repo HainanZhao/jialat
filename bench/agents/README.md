@@ -40,10 +40,18 @@ For the 13 tasks solved in both versions, `o200k_base` counted **762 → 608 sou
 
 ## Local development trial runner
 
+### Session prompts
+
+Give the agent the task statement and its [public contract](trials/contracts.json). The final column of [development.md](development.md) is evaluator-only because it describes the fixtures. Both languages get identical input and output requirements, effects, refusal rules and visible arguments. Never construct a prompt from a hidden fixture. Supply the language guide, granted signatures and relevant record fields separately. Older binaries lacking fields in `tools` can expose them through `schema` without running a script.
+
+The runner records a SHA-256 digest of the shared task contract and another of the complete language-specific prompt. The scorer rejects mismatched contracts within a pair and checks each recorded prompt against its transcript when available. The [494-word Python draft](guides/python-pilot-draft.md) was written with task knowledge. It is excluded from trials. The frozen 215-word guides remain active. Any comparison that changes guides or public contracts requires fresh sessions on both sides.
+
+### Running a trial
+
 The [runner](trials/) takes one open task and one language. It starts no model. A trusted driver supplies a fresh session and the pinned model settings. For a controlled check, pass a complete source string as a JSON object on one line of stdin for each requested attempt. The CLI requires the executable from the selected side of the saved replay.
 
 ```sh
-python3 -B -m bench.agents.trials target/release/jialat \
+python3 -B -m bench.agents.trials /path/to/after/jialat \
   --replay replay.json --build after --language python --task D01 --trial 1 \
   --model synthetic-probe --sampling '{"temperature":0}' --record target/probe.jsonl
 ```

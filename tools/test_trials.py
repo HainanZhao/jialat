@@ -200,3 +200,44 @@ class TrialTests(unittest.TestCase):
             self.assertNotEqual(p.returncode, 0)
             self.assertFalse(record.exists())
             self.assertFalse(p.stdout)
+
+
+@unittest.skipUnless(BINARY.is_file(), "requires built JIALAT")
+class TrialPromptTests(unittest.TestCase):
+    def test_hidden_arguments_cannot_supply_the_prompt(self):
+        from bench.agents.trials.catalog import contract
+        with self.assertRaises(ValueError):
+            contract(fixture("D11", True))
+
+    def test_shared_contract_excludes_fixture_instructions(self):
+        from bench.agents.trials.runner import prompt
+        from bench.agents.harness.fixtures import TASKS
+        for task in TASKS:
+            case = fixture(task, False)
+            prompts = [prompt(BINARY, case, lang) for lang in ("jialat", "python")]
+            contracts = []
+            for text in prompts:
+                self.assertNotIn("one fixture", text.lower())
+                self.assertNotIn("both fixtures", text.lower())
+                self.assertNotIn("string \"3\"", text)
+                self.assertNotIn("include a hit after", text.lower())
+                self.assertNotIn("the other has", text.lower())
+                self.assertNotIn("private-fixture", text)
+                self.assertNotIn("| D", text)
+                contracts.append(next(s for s in text.splitlines() if s.startswith(task+" ")))
+            self.assertEqual(*contracts)
+
+    def test_fields_are_visible_only_for_granted_operations(self):
+        from bench.agents.trials.runner import prompt
+        for lang in ("jialat","python"):
+            log = prompt(BINARY, fixture("D11",False), lang)
+            for name in ("after", "line", "text", "more", "next", "pending"):
+                self.assertIn(name, log)
+            self.assertNotIn("stdout", log)
+            self.assertNotIn("failures:", log)
+            issues = prompt(BINARY, fixture("D14",False), lang)
+            self.assertIn("open:", issues)
+            self.assertIn("title:", issues)
+            self.assertNotIn("issues.create", issues)
+            build = prompt(BINARY, fixture("D04",False), lang)
+            self.assertIn("timedOut:", build)

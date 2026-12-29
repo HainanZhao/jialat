@@ -1,5 +1,7 @@
 """Summarize paired first submissions from trusted harness records on stdin."""
 import argparse
+import hashlib
+import re
 import json
 import sys
 
@@ -99,6 +101,25 @@ def score_trial(row, record, token_count):
         row["successfulTokens" if solved else "failedTokens"] += cost
 
 
+def check_prompts(pair):
+    # Older scorer records have no prompt identities. Once present, the
+    # public task must match across every language in the pair.
+    if any("contractHash" in r or "promptHash" in r for r in pair):
+        expected = pair[0].get("contractHash")
+        if (not isinstance(expected, str) or not re.fullmatch("[0-9a-f]{64}", expected)
+                or any(r.get("contractHash") != expected for r in pair)):
+            raise ValueError("missing or inconsistent task contract")
+    for record in pair:
+        if "promptHash" not in record:
+            continue
+        if record.get("transcriptWithheld") is True and "messages" not in record:
+            continue
+        messages = record.get("messages")
+        if (not isinstance(messages, list) or not messages or not isinstance(messages[0], str)
+                or hashlib.sha256(messages[0].encode()).hexdigest() != record["promptHash"]):
+            raise ValueError("trial prompt differs from the recorded prompt hash")
+
+
 def summarize(records, *, four_way=False, token_count=None):
     languages = LANGUAGES + ("shell", "rtk") if four_way else LANGUAGES
     remaining = {}
@@ -135,6 +156,7 @@ def summarize(records, *, four_way=False, token_count=None):
                     continue
                 if None in pair:
                     raise ValueError("missing comparison for this task and trial")
+                check_prompts(pair)
                 pairs += 1
                 for record in pair:
                     score_trial(stats[record["language"]], record, token_count)

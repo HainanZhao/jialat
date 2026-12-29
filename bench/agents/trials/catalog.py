@@ -1,0 +1,114 @@
+"""Build one public task description. Never pass oracle notes to a session."""
+import inspect
+from pathlib import Path
+import subprocess
+
+from ..harness.bridge import METHODS
+from ..harness.client import Client
+from ..harness.fixtures import encode
+from ..harness.host import ENV, MODULE
+from ..harness.oracle import parse
+from ..harness.replay import ROOT
+
+PYTHON = {
+    "repo.read": ("read", "json"), "repo.search": ("search", "count"),
+    "repo.log": ("log",), "repo.files": ("files",), "out.writeJson": ("write_json",),
+    "tool.run": ("run",), "git.changed": ("changed",), "project.test": ("test",),
+    "git.plan": ("plan",), "git.propose": ("propose",), "issues.search": ("search_issues",),
+    "issues.create": ("create_issue",),
+}
+
+
+def contract(case):
+    if case.hidden:
+        raise ValueError("private fixture cannot supply a session prompt")
+    spec = (ROOT / "development.md").read_text(encoding="utf8").splitlines()
+    row, = (s for s in spec if s.startswith(f"| {case.task} |"))
+    # Only the public prompt column is allowed. The last column describes
+    # specific fixture construction and belongs exclusively to the evaluator.
+    task = row.split("|")[2].strip()
+    shape = parse(Path(__file__).with_name("contracts.json").read_bytes())[case.task]
+    args = f"Visible arguments {encode(case.inputs).decode()}." if case.inputs else "No task inputs."
+    return "\n".join([spec[2], f"{case.task} {task} {shape}", args])
+
+
+def typename(schema):
+    if type(schema.get("const")) is bool:
+        return "bool"
+    if "$ref" in schema:
+        return schema["$ref"].split("/")[-1]
+    if "anyOf" in schema:
+        inner, = [x for x in schema["anyOf"] if x.get("type") != "null"]
+        return typename(inner) + "?"
+    if schema.get("type") == "array":
+        return typename(schema["items"]) + "[]"
+    if "enum" in schema:
+        return " | ".join(encode(v).decode() for v in schema["enum"])
+    return {"integer":"int", "boolean":"bool", "string":"string", "number":"float64"}[schema["type"]]
+
+
+def legacy_fields(binary, op, flags):
+    # Older pinned builds support schema, but tools has no field descriptions.
+    if op == "repo.read":
+        return {"Document": "{ path: string, text: string }"}
+    if op == "repo.search":
+        return {"Hit[]": "only .count(), or return the whole search"}
+    kind, params, expr = METHODS[op]
+    source = f"task fields({params}) needs {op.split('.')[0]}:{kind} {{ return try {expr} }}"
+    data = parse(subprocess.check_output([binary, "schema", "-", *flags], input=source.encode(),
+                                        env=ENV, timeout=10))
+    fields = {}
+    for name, definition in data["outputSchema"].get("$defs", {}).items():
+        if name == "Run" and "oneOf" in definition:
+            # Only the complete capture variant exposes the stream fields
+            # available to scripts. Omitted byte counts are display metadata.
+            definition, = (v for v in definition["oneOf"]
+                           if v["properties"]["complete"].get("const") is True)
+        if "properties" in definition:
+            pairs = (f"{k}: {typename(v)}" for k, v in definition["properties"].items())
+            fields[name] = "{ " + ", ".join(pairs) + " }"
+        else:
+            fields[name] = typename(definition)
+    return fields
+
+
+def prompt(binary, case, language):
+    public = contract(case)
+    if language not in ("python", "jialat"):
+        raise ValueError("unsupported language")
+    guide = (ROOT / "guides" / f"{language}.md").read_text(encoding="utf8")
+
+    def tools(*flags):
+        return parse(subprocess.check_output([binary, "tools", *flags], env=ENV, timeout=10))
+
+    catalog, fields = [], {}
+    for op in case.grants:
+        handle, name = op.split(".")
+        flags = ["--module", MODULE] if handle == "issues" else []
+        data = tools(op, *flags)
+        if op not in ("repo.read", "repo.search") or language == "jialat":
+            fields.update(data["types"] if "types" in data else legacy_fields(binary, op, flags))
+        if language == "python":
+            for method in PYTHON[op]:
+                sig = str(inspect.signature(getattr(Client, method)))
+                sig = sig.replace("self, ", "").replace("(self)", "()")
+                catalog.append("client." + method + sig.replace("bench.agents.harness.client.", ""))
+        else:
+            catalog.append(op + (data["methods"][op] if flags else data[handle][name]))
+    if language == "jialat":
+        builtins = tools()
+        if "repo.read" in case.grants:
+            catalog.append("repo.json" + builtins["repo"]["json"])
+        for handle in ("text", "json"):
+            catalog.extend(f"{handle}.{k}{v}" for k, v in builtins[handle].items())
+    if language == "python" and fields:
+        catalog.append("Records are dictionaries. T[] means a list and T? permits None.")
+    for name, shape in sorted(fields.items()):
+        line = f"{name} = {shape}"
+        if language == "python":
+            for old, new in (("FileInfo", "File"), ("LogPage", "Page"), ("LogLine", "Line")):
+                line = line.replace(old, new)
+        catalog.append(line)
+    return "\n".join([guide.strip(), public, "Available methods and result types.",
+                      *catalog, "Submit raw source only. Three attempts, 30 seconds per execution, "
+                      "4096 output bytes. The second fixture is private."])

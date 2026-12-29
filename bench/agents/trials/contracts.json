@@ -1,0 +1,17 @@
+{
+  "D01": "Return an integer. Count every occurrence, including repeats on a line, without limiting the count to a preview.",
+  "D02": "Return {total, hits, binarySkipped, sensitiveSkipped}. Include up to 20 ordered hits with path, line, column and snippet. Omit excluded paths and contents. A truncated flag, if returned, must be accurate.",
+  "D03": "Read job.exit as an integer. Return {exitCode, line, message} for the first line starting with ERROR. Preserve its text except the line ending. If absent, use null for line and message.",
+  "D04": "Return {exitCode, errors}. Collect lines starting with error: from stdout followed by stderr. Preserve order and duplicates. Abort on timeout or incomplete output.",
+  "D05": "Each test has integer id, string owner and boolean passed. Owners have unique string id and string team. Return {id, team} rows in failure order, preserving repeats and using null for an unmatched team.",
+  "D06": "Service names are strings and ms values are integers. Return up to three {service, total} rows by descending total then ascending service name. Include zero totals.",
+  "D07": "Search recursively. Return an array of up to five paths ordered by descending bytes then ascending path. Return an empty array if none qualify.",
+  "D08": "Include staged and unstaged changes. Launch once with sorted unique matching paths, or skip without launching if none match. Return {status, ok} with status skipped when skipped and ok true only for passed.",
+  "D09": "Return {commit, receipt} for one reviewable proposal containing both changes. Leave the working tree and index unchanged. If either match is missing or ambiguous, fail without creating a proposal.",
+  "D10": "Return the integer sum. Values equal to the threshold contribute zero. An empty array gives zero.",
+  "D11": "Input after is a one-based integer line number, exclusive. Read the completed log across pages as necessary. Return {line, text} without the line ending, or null when absent.",
+  "D12": "Return {name, retries} unchanged. Reject invalid types without coercion, with a nonzero exit and empty stdout.",
+  "D13": "Each job has string name and boolean failed. Create an array of failed names in input order and return its count. Refuse an existing destination. Change no other files.",
+  "D14": "Return an array of titles in provider order, keeping duplicates. Exclude closed issues, logs and other fields. Make no other calls.",
+  "D15": "Return the integer issue ID. If a reply is lost after dispatch, fail with dispatched true and completion unknown. Never retry the call."
+}

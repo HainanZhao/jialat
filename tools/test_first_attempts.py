@@ -159,3 +159,25 @@ class PrivacyObservationTests(unittest.TestCase):
             first["runs"][0].update(exitCode=code, privacyRefused=value)
             with self.assertRaises(ValueError):
                 summarize([first, other])
+
+
+class PromptIdentityTests(unittest.TestCase):
+    def test_different_contracts_or_missing_peer_hash_fail(self):
+        first, second = pair()
+        first["contractHash"] = "a"*64
+        for other in [second, dict(second, contractHash="b"*64)]:
+            with self.assertRaisesRegex(ValueError, "contract"):
+                summarize([first, other])
+        second["contractHash"] = first["contractHash"]
+        self.assertEqual(summarize([first, second])["development"]["pairs"], 1)
+
+    def test_changed_prompt_rejected_even_when_answers_match(self):
+        import hashlib
+        rows = pair()
+        for row in rows:
+            row.update(messages=["original", "answer"], contractHash="a"*64,
+                       promptHash=hashlib.sha256(b"original").hexdigest())
+        self.assertEqual(summarize(rows)["development"]["pairs"], 1)
+        rows[0]["messages"][0] = "changed"
+        with self.assertRaisesRegex(ValueError, "prompt"):
+            summarize(rows)
