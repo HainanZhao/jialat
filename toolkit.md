@@ -75,6 +75,8 @@ ReadDir.files(pattern: string = "**/*", minBytes: int = 0, ignored: bool = false
 ReadDir.search(text: string, inFiles: string = "**/*", regex: bool = false, context: int = 0, ignored: bool = false): Hit[] throws IOError
 ReadDir.read(path: string): Document throws IOError
 ReadDir.lines(path: string, first: int, last: int): Excerpt throws IOError
+ReadDir.waitFile(path: string, minBytes: int = 0): bool throws IOError
+ReadDir.waitText(path: string, text: string): bool throws IOError
 ReadDir.tail(path: string, count: int): Excerpt throws IOError
 ReadDir.json(path: string): Json throws IOError | DecodeError
 ReadDir.diffSinceStart(): Diff throws IOError
