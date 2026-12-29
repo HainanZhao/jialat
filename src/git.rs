@@ -163,7 +163,7 @@ impl Git {
         &self,
         path: &str,
         staged: bool,
-        sources: &mut crate::privacy::Sources,
+        trace: &mut crate::privacy::Trace,
     ) -> Result<Value> {
         ensure!(
             path == "."
@@ -224,7 +224,9 @@ impl Git {
         );
         if source_only {
             crate::privacy::file(paths[0], &patch)?;
-            sources.remember(&patch);
+            *trace = crate::privacy::Trace::fields(
+                [("text".into(), crate::privacy::Trace::Source)].into(),
+            );
         }
         Ok(json!({"paths":paths,"text":patch}))
     }

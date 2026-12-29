@@ -27,6 +27,7 @@ pub struct Edit {
     pub path: String,
     pub old: String,
     pub replacement: String,
+    pub source_replacement: bool,
 }
 
 // Find an entry's object id. Git's NUL format preserves quoting, whitespace
@@ -131,11 +132,14 @@ impl Git {
         &self,
         mut edits: Vec<Edit>,
         publish: bool,
-        sources: &mut privacy::Sources,
+        trace: &mut privacy::Trace,
     ) -> Result<Value> {
         ensure!(edits.len() <= MAX_EDITS, "more than {MAX_EDITS} edits");
         let mut size = 0;
         for edit in &edits {
+            if !edit.source_replacement {
+                privacy::text(&edit.replacement)?;
+            }
             ensure!(
                 edit.path.len() <= 512 && !edit.path.contains(char::is_control),
                 "edit path exceeds limits or contains controls"
@@ -206,9 +210,6 @@ impl Git {
             );
             privacy::file(path, &changed)?;
             for (edit, at) in group.iter().zip(found) {
-                if privacy::is_source(path) {
-                    sources.remember(&edit.old);
-                }
                 let prefix = &text[..at];
                 let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
                 let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
@@ -223,11 +224,29 @@ impl Git {
         plan["id"] = json!(id);
         plan["base"] = json!(base);
         plan["also"] = json!(places);
-        sources.value(&plan)?;
+        let origin = |entry: &Value| privacy::Trace::path(entry["path"].as_str().unwrap());
+        let also = privacy::Trace::items(
+            plan["also"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(origin)
+                .collect(),
+        );
+        *trace = privacy::Trace::fields(
+            [
+                ("old".into(), origin(&plan)),
+                ("replacement".into(), origin(&plan)),
+                ("also".into(), also),
+            ]
+            .into(),
+        );
+        trace.value(&plan)?;
         crate::json::bounded(&plan, limit)?;
         if !publish {
             return Ok(plan);
         }
+        *trace = privacy::Trace::Plain;
         // Objects written before the transaction are unreachable if a later
         // step fails. They can be collected by ordinary Git maintenance.
         let mut objects = BTreeMap::new();
@@ -309,6 +328,7 @@ fn edits_to_one_file_use_original_positions_and_cannot_overlap() {
         path: "a".into(),
         old: old.into(),
         replacement: replacement.into(),
+        source_replacement: false,
     };
     let (found, text) = apply("one two three", &[edit("three", "one"), edit("one", "1")]).unwrap();
     assert_eq!((found, text.as_str()), (vec![8, 0], "1 two one"));

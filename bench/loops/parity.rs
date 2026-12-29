@@ -375,12 +375,17 @@ fn text_predicates_match_reference_including_overflow_order() {
         "EEERRERROR",
         "EEEE",
         "EπEERROR",
+        "  ERROR  ",
+        "\u{2003}π\t",
         "x".repeat(32) + "ERROR"
     ]);
     for predicate in [
         r#"x.contains("ERROR")"#,
         r#"x.contains("")"#,
         r#"x.contains("π")"#,
+        r#"x.trim().contains("π")"#,
+        r#"x.trim().endsWith("ERROR")"#,
+        r#"x.trim() == "π""#,
         r#"x.startsWith("ERROR")"#,
         r#"x.endsWith("π")"#,
         r#"x == "π""#,

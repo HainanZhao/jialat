@@ -145,6 +145,8 @@ Run Rust formatting, warning-free Clippy, release integration tests with an empt
 - [x] Return a search preview alongside other fields with the same totals and exclusions.
 - [x] Skip invalid UTF-8 in previews and reject incomplete counts and iteration.
 - [x] List skipped paths, categories and available line numbers as typed data. Count protected paths without naming them.
+- [x] Keep narrow searches complete when unrelated protected files are present.
+- [x] Preserve source origin when agents join lines and format search hits. Avoid hashing each line and allocating a trimmed copy inside eligible loops.
 - [x] Read files that pin `tiktoken` or compare and pass variables with secret-like names.
 - [ ] Accept inline code in Markdown that assigns a secret-like name from a call.
 - [ ] Look up a type by name with `jialat tools Hit`.

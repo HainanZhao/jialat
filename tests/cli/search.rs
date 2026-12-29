@@ -61,6 +61,74 @@ fn invalid_utf8_keeps_the_preview_but_prevents_complete_answers() {
 }
 
 #[test]
+fn protected_files_only_invalidate_matching_searches() {
+    let ws = Workspace::new();
+    ws.write("a.py", "user = 1\n");
+    ws.write(".env", "user");
+    ws.write("src/secret.py", "user");
+    let go = |s: &str, ok| invoke(&["run", "-", "--root", ws.path()], s, ok);
+    assert_eq!(
+        go(
+            r#"let rows: string[] = []
+        for h in repo.search("user", inFiles:"*.py") { rows.push(h.path) }
+        return rows"#,
+            true
+        ),
+        json!(["a.py"])
+    );
+    assert_eq!(
+        go(
+            r#"return repo.search("user",inFiles:"*.py").hiddenPaths"#,
+            true
+        ),
+        0
+    );
+    let preview = go(r#"return repo.search("user", inFiles:"**/*.py")"#, true);
+    assert_eq!(preview["total"], 1);
+    assert_eq!(preview["sensitiveSkipped"], 1);
+    assert!(!preview.to_string().contains("secret"));
+    let error = go(
+        r#"return repo.search("user", inFiles:"**/*.py").count()"#,
+        false,
+    );
+    assert!(!error.to_string().contains("secret"));
+    assert_eq!(go(r#"return repo.search("user").hiddenPaths"#, true), 2);
+}
+
+#[test]
+fn protected_directories_contribute_once_only_for_matching_descendants() {
+    let ws = Workspace::new();
+    ws.write("a.py", "user");
+    ws.write(".ssh/id_rsa", "user");
+    ws.write("src/.aws/nested/notes.txt", "user");
+    ws.write("src/.aws/.ignore", b"\xff");
+    let go = |s: &str, ok| invoke(&["run", "-", "--root", ws.path()], s, ok);
+    let count = r#"return repo.search("user",inFiles:"**/*.py").count()"#;
+    assert_eq!(go(count, true), 1);
+    ws.write("src/.aws/nested/private.py", b"\xff");
+    ws.write("src/.aws/other.py", "user");
+    assert_eq!(
+        go(r#"return repo.search("user",inFiles:"*.py").count()"#, true),
+        1
+    );
+    let result = go(
+        r#"let s = repo.search("user",inFiles:"**/*.py")
+        return {scan:s, hidden:s.hiddenPaths, skipped:s.skipped}"#,
+        true,
+    );
+    assert_eq!(result["hidden"], 1);
+    assert_eq!(result["skipped"], json!([]));
+    assert_eq!(result["scan"]["total"], 1);
+    assert_eq!(result["scan"]["sensitiveSkipped"], 1);
+    assert!(result["scan"].get("invalidUtf8Skipped").is_none());
+    for answer in [result, go(count, false)] {
+        for name in [".aws", ".ssh", "private.py", "other.py"] {
+            assert!(!answer.to_string().contains(name));
+        }
+    }
+}
+
+#[test]
 fn typed_search_skips_never_name_protected_paths() {
     let ws = Workspace::new();
     ws.write(".env", "hidden");

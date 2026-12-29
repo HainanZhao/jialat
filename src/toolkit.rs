@@ -88,23 +88,6 @@ pub struct Search {
     skip_overflow: bool,
 }
 impl Search {
-    pub fn remember_sources(&self, sources: &mut privacy::Sources) {
-        for (rows, key) in [
-            (&self.rows[..], "snippet"),
-            (
-                self.all.as_array().map(Vec::as_slice).unwrap_or_default(),
-                "text",
-            ),
-        ] {
-            for row in rows {
-                if row["path"].as_str().is_some_and(privacy::is_source) {
-                    if let Some(text) = row[key].as_str() {
-                        sources.remember(text);
-                    }
-                }
-            }
-        }
-    }
     pub fn incomplete(&self) -> bool {
         self.protected != 0 || self.binary != 0 || self.invalid_utf8 != 0 || self.redactions != 0
     }
@@ -202,6 +185,46 @@ struct Scan<'a> {
     out: Search,
 }
 impl Scan<'_> {
+    // Look only at entry names and types. Never open a protected file,
+    // including ignore files, or propagate diagnostics from this walk.
+    fn protected_match(
+        &self,
+        entry: &cap_std::fs::DirEntry,
+        path: &str,
+        depth: usize,
+    ) -> Result<bool> {
+        let pattern = self.matcher.glob().glob();
+        if !pattern.contains('/') && !pattern.contains("**") {
+            return Ok(false);
+        }
+        if depth > 128 {
+            return Ok(true);
+        }
+        for child in entry.open_dir()?.entries()? {
+            let child = child?;
+            let ty = child.file_type()?;
+            if ty.is_symlink() || !(ty.is_file() || ty.is_dir()) {
+                continue;
+            }
+            let Ok(name) = child.file_name().into_string() else {
+                return Ok(true);
+            };
+            if metadata_name(&name) {
+                continue;
+            }
+            let child_path = format!("{path}/{name}");
+            let relevant = if ty.is_dir() {
+                self.protected_match(&child, &child_path, depth + 1)?
+            } else {
+                self.matcher.is_match(&child_path)
+            };
+            if relevant {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn walk(&mut self, dir: &Dir, prefix: &str, depth: usize) -> Result<()> {
         ensure!(depth <= 128, "directory nesting exceeds 128 at {prefix}");
         let mut entries = vec![];
@@ -216,8 +239,19 @@ impl Scan<'_> {
                 continue;
             }
             if privacy::path(&name).is_err() {
-                self.out.protected += 1;
-                self.out.hidden_paths += 1;
+                // repo.files omits protected paths without inspecting them.
+                if self.minimum.is_none() {
+                    let path = format!("{prefix}{name}");
+                    let relevant = if ty.is_dir() {
+                        self.protected_match(&e, &path, depth + 1).unwrap_or(true)
+                    } else {
+                        self.matcher.is_match(&path)
+                    };
+                    if relevant {
+                        self.out.protected += 1;
+                        self.out.hidden_paths += 1;
+                    }
+                }
                 continue;
             }
             entries.push((name, ty.is_dir()));
@@ -419,7 +453,7 @@ pub fn files(root: &Dir, pattern: &str, minimum: i64) -> Result<Value> {
     Ok(Value::Array(scan.out.rows))
 }
 
-pub fn write_json(root: &Dir, name: &str, value: &Value, sources: &privacy::Sources) -> Result<()> {
+pub fn write_json(root: &Dir, name: &str, value: &Value, sources: &privacy::Trace) -> Result<()> {
     ensure!(
         name.ends_with(".json") && name.len() > 5 && !name.contains(['/', '\\', ':', '\0']),
         "expected a single .json filename"
@@ -436,7 +470,7 @@ pub fn write_json(root: &Dir, name: &str, value: &Value, sources: &privacy::Sour
     }
     write_bytes(root, name, &bytes)
 }
-pub fn create(root: &Dir, name: &str, bytes: &[u8], sources: &privacy::Sources) -> Result<()> {
+pub fn create(root: &Dir, name: &str, bytes: &[u8], sources: &privacy::Trace) -> Result<()> {
     ensure!(
         checked_parts(name)?.len() == 1 && !name.ends_with([' ', '.']),
         "expected one filename"

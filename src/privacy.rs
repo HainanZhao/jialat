@@ -4,7 +4,7 @@ mod source;
 use anyhow::Result;
 use regex::Regex;
 use serde_json::Value;
-pub use source::{is_source, screen, Sources, View};
+pub use source::{is_source, screen, Trace, View};
 use std::{
     fmt,
     sync::{
@@ -467,36 +467,39 @@ fn check_text(s: &str, origin: Origin) -> Result<()> {
 }
 
 pub fn value(data: &Value) -> Result<()> {
-    check_value(data, Origin::Released, None)
+    check_value(data, Origin::Released, &Trace::Plain)
 }
 
 pub fn external_value(data: &Value) -> Result<()> {
-    check_value(data, Origin::External, None)
+    check_value(data, Origin::External, &Trace::Plain)
 }
 
-fn check_value(data: &Value, origin: Origin, sources: Option<&Sources>) -> Result<()> {
+fn check_value(data: &Value, origin: Origin, trace: &Trace) -> Result<()> {
     match data {
-        Value::String(s) if sources.is_some_and(|known| known.contains(s)) => {
-            check(s, Origin::Source)?
-        }
+        Value::String(s) if trace.trusted() => check(s, Origin::Source)?,
         Value::String(s) => check(s, origin)?,
         Value::Object(map) => {
             if pairs::object(map) {
                 return Err(Blocked::new("sensitiveField").into());
             }
             for (key, item) in map {
-                if KEY.is_match(key) || check(key, origin).is_err() {
+                let key_origin = if trace.source_key(key) {
+                    Origin::Source
+                } else {
+                    origin
+                };
+                if KEY.is_match(key) || check(key, key_origin).is_err() {
                     return Err(Blocked::new("sensitiveField").into());
                 }
-                check_value(item, origin, sources)?;
+                check_value(item, origin, trace.field(key))?;
             }
         }
         Value::Array(items) => {
             if pairs::list(items) {
                 return Err(Blocked::new("sensitiveField").into());
             }
-            for item in items {
-                check_value(item, origin, sources)?;
+            for (i, item) in items.iter().enumerate() {
+                check_value(item, origin, trace.index(i))?;
             }
         }
         Value::Number(n)

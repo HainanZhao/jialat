@@ -1,10 +1,9 @@
-// File classification is independent of syntax. Non-source and strict
-// inputs are always checked before any text is registered for output.
+// File classification is independent of syntax. Check each input before
+// assigning its origin to any runtime values.
 use super::{file, strict, Blocked, Origin, EMAIL_PATTERN};
 use anyhow::Result;
 use regex::{Match, Regex};
-use sha2::{Digest, Sha256};
-use std::{collections::HashSet, ops::Range, sync::LazyLock};
+use std::{collections::BTreeMap, ops::Range, rc::Rc, sync::LazyLock};
 
 pub fn is_source(path: &str) -> bool {
     let Some((_, ext)) = path.rsplit_once('.') else {
@@ -52,31 +51,119 @@ pub fn is_source(path: &str) -> bool {
         )
 }
 
-// One invocation only. A fingerprint applies to the exact returned string,
-// never every string in the answer or a whole destination file.
-#[derive(Default)]
-pub struct Sources(HashSet<[u8; 32]>);
+// Travel with the value, never its spelling. A uniform collection (such
+// as lines from one document) needs just the scalar tag.
+#[derive(Clone, Default, PartialEq)]
+pub enum Trace {
+    #[default]
+    Plain,
+    Literal,
+    // Formatting built solely from literals can still accompany source.
+    // It must pass the normal output check when returned on its own.
+    LiteralExpression,
+    Source,
+    Items(Rc<Vec<Trace>>),
+    Fields(Rc<BTreeMap<String, Trace>>),
+    // A dynamic map key can come from a different input than its value.
+    Map(Rc<BTreeMap<String, (bool, Trace)>>),
+}
 
-impl Sources {
-    pub fn remember(&mut self, text: &str) {
-        if !strict() && text.len() >= 4 && self.0.len() < 131_072 {
-            self.0.insert(Sha256::digest(text.as_bytes()).into());
+impl Trace {
+    pub fn path(path: &str) -> Self {
+        if is_source(path) {
+            Self::Source
+        } else {
+            Self::Plain
         }
     }
-    pub fn contains(&self, text: &str) -> bool {
-        if strict() || self.0.is_empty() || text.len() < 4 {
-            return false;
+    pub fn field(&self, key: &str) -> &Self {
+        match self {
+            Self::Fields(fields) => fields.get(key).unwrap_or(&Self::Plain),
+            Self::Map(entries) => entries.get(key).map_or(&Self::Plain, |(_, t)| t),
+            Self::Items(_) => &Self::Plain,
+            t => t,
         }
-        let id: [u8; 32] = Sha256::digest(text.as_bytes()).into();
-        self.0.contains(&id)
+    }
+    pub fn source_key(&self, key: &str) -> bool {
+        !strict()
+            && match self {
+                Self::Source => true,
+                Self::Map(entries) => entries.get(key).is_some_and(|(source, _)| *source),
+                _ => false,
+            }
+    }
+    pub fn index(&self, i: usize) -> &Self {
+        match self {
+            Self::Items(rows) => rows.get(i).unwrap_or(&Self::Plain),
+            Self::Fields(_) | Self::Map(_) => &Self::Plain,
+            t => t,
+        }
+    }
+    pub fn fields(mut fields: BTreeMap<String, Self>) -> Self {
+        fields.retain(|_, t| *t != Self::Plain);
+        if fields.is_empty() {
+            Self::Plain
+        } else {
+            Self::Fields(Rc::new(fields))
+        }
+    }
+    pub fn items(rows: Vec<Self>) -> Self {
+        match rows.first() {
+            None => Self::Plain,
+            Some(t @ (Self::Plain | Self::Source | Self::Literal | Self::LiteralExpression))
+                if rows.iter().all(|r| r == t) =>
+            {
+                t.clone()
+            }
+            _ => Self::Items(Rc::new(rows)),
+        }
+    }
+    pub fn select(&self, indices: impl IntoIterator<Item = usize>) -> Self {
+        match self {
+            Self::Items(rows) => {
+                Self::items(indices.into_iter().map(|i| rows[i].clone()).collect())
+            }
+            t => t.clone(),
+        }
+    }
+    pub fn push(&mut self, len: usize, next: Self) {
+        if len == 0 && !matches!(next, Self::Items(_) | Self::Fields(_) | Self::Map(_)) {
+            *self = next;
+        } else if let Self::Items(rows) = self {
+            Rc::make_mut(rows).push(next);
+        } else if *self != next {
+            let mut rows = vec![self.clone(); len];
+            rows.push(next);
+            *self = Self::Items(Rc::new(rows));
+        }
+    }
+    // Literal separators are neutral. A newly constructed string needs
+    // actual source input, and a single external part breaks the chain.
+    pub fn combine(parts: impl IntoIterator<Item = Self>) -> Self {
+        let mut source = false;
+        for part in parts {
+            match part {
+                Self::Source => source = true,
+                Self::Literal | Self::LiteralExpression => (),
+                _ => return Self::Plain,
+            }
+        }
+        if source {
+            Self::Source
+        } else {
+            Self::LiteralExpression
+        }
+    }
+    pub fn trusted(&self) -> bool {
+        !strict() && matches!(self, Self::Source | Self::Literal)
     }
     pub fn value(&self, v: &serde_json::Value) -> Result<()> {
-        super::check_value(v, Origin::Released, Some(self))
+        super::check_value(v, Origin::Released, self)
     }
     pub fn text(&self, s: &str) -> Result<()> {
         super::check(
             s,
-            if self.contains(s) {
+            if self.trusted() {
                 Origin::Source
             } else {
                 Origin::Released
@@ -88,18 +175,39 @@ impl Sources {
         use serde_json::Value;
         let mut changed = false;
         match value {
-            Value::String(s) if self.contains(s) => {
+            Value::String(s) if self.trusted() => {
                 *s = "[source]".into();
                 changed = true;
             }
             Value::Array(xs) => {
-                for x in xs {
-                    changed |= self.hide_checked(x)
+                for (i, x) in xs.iter_mut().enumerate() {
+                    changed |= self.index(i).hide_checked(x)
                 }
             }
             Value::Object(obj) => {
-                for v in obj.values_mut() {
-                    changed |= self.hide_checked(v)
+                for (k, v) in obj.iter_mut() {
+                    changed |= self.field(k).hide_checked(v)
+                }
+                if let Self::Map(entries) = self {
+                    // Keep every value for the serialized check, including
+                    // when a user key already has a placeholder's spelling.
+                    let mut id = 0;
+                    for (key, (source, _)) in entries.iter() {
+                        if !source {
+                            continue;
+                        }
+                        if let Some(v) = obj.remove(key) {
+                            let name = loop {
+                                id += 1;
+                                let name = format!("[source {id}]");
+                                if !obj.contains_key(&name) {
+                                    break name;
+                                }
+                            };
+                            obj.insert(name, v);
+                            changed = true;
+                        }
+                    }
                 }
             }
             _ => {}

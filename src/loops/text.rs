@@ -63,6 +63,7 @@ impl<'a> Bindings<'a> {
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Action {
     Length(usize, usize),
+    Trim(usize, usize),
     Index(usize, usize, usize, usize),
     Split {
         dst: usize,
@@ -99,11 +100,15 @@ pub(super) enum Output {
 impl Output {
     pub fn finish(self, data: &Data) -> Data {
         match self {
-            Self::Lines(indices) => Data::Selected(Rc::new(match data {
-                Data::Selected(xs) => xs.subset(indices),
-                Data::Val(xs) => SelectedLines::new(xs.clone(), indices),
-                _ => unreachable!("line source"),
-            })),
+            Self::Lines(indices) => {
+                let trace = data.trace().select(indices.iter().copied());
+                let selected = match data {
+                    Data::Selected(xs, _) => xs.subset(indices),
+                    Data::Val(xs) | Data::Tagged(xs, _) => SelectedLines::new(xs.clone(), indices),
+                    _ => unreachable!("line source"),
+                };
+                Data::Selected(Rc::new(selected), trace)
+            }
             Self::Int(xs) => Data::Packed(Rc::new(Column::Int(xs))),
             Self::Bool(xs) => Data::Packed(Rc::new(Column::Bool(xs))),
         }
@@ -133,6 +138,11 @@ fn field<'a>(input: &'a str, sep: &str, index: i64, line: usize) -> Result<&'a s
 }
 
 impl State<'_> {
+    pub(super) fn field_slot(&mut self) -> usize {
+        let dst = self.fields.len();
+        self.fields.push("");
+        dst
+    }
     #[inline]
     pub fn matches(&self, test: usize, i: usize) -> bool {
         self.tests[test](i, &self.fields)
@@ -141,6 +151,9 @@ impl State<'_> {
     #[inline]
     pub fn execute(&mut self, op: &Action, slots: &mut [i64], i: usize) -> Result<()> {
         match *op {
+            Action::Trim(dst, src) => {
+                self.fields[dst] = self.sources[src].read(i, &self.fields).trim();
+            }
             Action::Length(out, src) => {
                 slots[out] = self.sources[src].read(i, &self.fields).chars().count() as i64;
             }
@@ -212,8 +225,7 @@ impl<'a> Plan<'a> {
         if input.kind != Kind::Text || separator.kind != Kind::Text || index.kind != Kind::Int {
             return None;
         }
-        let dst = self.extra.fields.len();
-        self.extra.fields.push("");
+        let dst = self.extra.field_slot();
         code.push(Step::Extra(Action::Split {
             dst,
             input: input.index,

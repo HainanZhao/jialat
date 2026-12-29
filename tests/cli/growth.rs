@@ -336,6 +336,29 @@ fn explain_describes_checked_permissions_and_never_quotes_the_script() {
 }
 
 #[test]
+fn trimmed_source_line_tests_use_the_specialized_loop() {
+    let ws = Workspace::new();
+    ws.write(
+        "sample.py",
+        "  password = 'demo'  \n\u{2003}πdata\u{2003}\n\n",
+    );
+    let src = r#"let lines = repo.read("sample.py").text.lines()
+let selected: string[] = []
+for line in lines {
+    if line.trim().contains("demo") or line.trim().endsWith("data") { selected.push(line) }
+}
+return selected.join("|")"#;
+    assert_eq!(
+        invoke(&["inspect", "-"], src, true)["loops"][0]["mode"],
+        "specialized"
+    );
+    assert_eq!(
+        invoke(&["run", "-", "--root", ws.path()], src, true),
+        "  password = 'demo'  |\u{2003}πdata\u{2003}"
+    );
+}
+
+#[test]
 fn text_filters_can_push_matching_lines() {
     let src = r#"let xs = ["error a", "ok b", "error c"]
 let copy = xs

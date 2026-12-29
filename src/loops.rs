@@ -52,8 +52,8 @@ impl<'a> Input<'a> {
         match data {
             Data::Packed(xs) if xs.len() > 0 => Some(Self::Packed(xs)),
             Data::Table(t) if t.len() > 0 => Some(Self::Table(t)),
-            Data::Selected(xs) => Some(Self::Lines(Text::Selected(xs), xs.len())),
-            Data::Val(v) => {
+            Data::Selected(xs, _) => Some(Self::Lines(Text::Selected(xs), xs.len())),
+            Data::Val(v) | Data::Tagged(v, _) => {
                 let xs = v.as_array()?;
                 if xs.first()?.is_string() {
                     return Some(Self::Lines(Text::Lines(xs), xs.len()));
@@ -264,6 +264,15 @@ impl<'a> Plan<'a> {
                 Some(out)
             }
             Method(handle, op, args) if handle == "text" => {
+                if let ("trim", [value]) = (op.as_str(), args.as_slice()) {
+                    let src = self.expr(value, code, line)?;
+                    if src.kind != Kind::Text {
+                        return None;
+                    }
+                    let dst = self.extra.field_slot();
+                    code.push(Step::Extra(Action::Trim(dst, src.index)));
+                    return Some(self.text(Text::Field(dst)));
+                }
                 if let ("length", [value]) = (op.as_str(), args.as_slice()) {
                     let src = self.expr(value, code, line)?;
                     if src.kind != Kind::Text {
@@ -559,7 +568,7 @@ pub fn try_run(
     engine: &mut Option<crate::jit::Engine>,
 ) -> Option<Result<()>> {
     // Keep the column-copy kernel for pure selections of packed data.
-    if !matches!(data, Data::Val(_) | Data::Selected(_)) {
+    if !matches!(data, Data::Val(_) | Data::Tagged(..) | Data::Selected(..)) {
         if let Some(plan) = push::plan(item, body, data) {
             return plan.run(data, env, remaining);
         }
@@ -574,6 +583,11 @@ pub fn try_run(
         drop(plan);
         return push::plan(item, body, data)?.run(data, env, remaining);
     };
+    // The fast integer map stores only counts. Use the checked evaluator
+    // when it also needs to preserve the origin of dynamic source keys.
+    if !plan.extra.maps.is_empty() && data.trace() != crate::privacy::Trace::Plain {
+        return None;
+    }
     if !plan.valid() {
         return None;
     }

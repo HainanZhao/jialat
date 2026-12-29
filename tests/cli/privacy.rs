@@ -111,6 +111,149 @@ fn source_passwords_survive_reads_excerpts_search_and_reports() {
 }
 
 #[test]
+fn source_composition_keeps_each_inputs_origin() {
+    let ws = Workspace::new();
+    ws.write("a.py", "password = 'demo'\nuser\n");
+    ws.write("part.ini", "demo");
+    ws.write("a.log", "password = 'demo'");
+    let go = |s: &str, ok| invoke(&["run", "-", "--root", ws.path()], s, ok);
+    let prefix = r#"let lines = repo.read("a.py").text.lines()
+let l = lines[0]
+"#;
+    for (expr, expected) in [
+        (r#"lines.join("|")"#, "password = 'demo'|user"),
+        (r#""a.py: {l}""#, "a.py: password = 'demo'"),
+        (r#""a.py: " + l.trim()"#, "a.py: password = 'demo'"),
+        (r#"("a.py" + ": ") + l"#, "a.py: password = 'demo'"),
+        (
+            r#"lines.map(s => s.trim()).join(" / ")"#,
+            "password = 'demo' / user",
+        ),
+        (
+            r#"repo.search("demo",inFiles:"*.py").map(h => "{h.path}:{h.line}: {h.text}")[0]"#,
+            "a.py:1: password = 'demo'",
+        ),
+    ] {
+        assert_eq!(go(&format!("{prefix}return {expr}"), true), expected);
+    }
+    for expr in [
+        r#"l + repo.read("part.ini").text"#,
+        r#"lines.join(repo.read("part.ini").text)"#,
+        r#"[l,repo.read("part.ini").text].join("")"#,
+        r#"repo.read("a.log").text"#,
+        r#""password = '" + repo.read("part.ini").text + "'""#,
+        r#"l + "-----BEGIN " + "PRIVATE KEY-----""#,
+    ] {
+        assert_eq!(
+            go(&format!("{prefix}return {expr}"), false)["phase"],
+            "privacy"
+        );
+    }
+}
+
+#[test]
+fn source_origin_survives_collection_updates_and_helpers() {
+    let ws = Workspace::new();
+    let out = Workspace::new();
+    ws.write("a.py", "  password = 'demo'  \nother\n");
+    ws.write("part.ini", "demo");
+    let program = r#"function display(s: string): string { return "a.py: {s}" }
+        let lines = repo.read("a.py").text.lines().take(1)
+        let line = lines[0].trim().split(";")[0]
+        let m: Map<string,string> = {}
+        m[line] = display(line)
+        let copy = m
+        copy[line] = repo.read("part.ini").text
+        let byLine: Map<string,int> = {}
+        for x in lines { byLine[x.trim()] = (byLine.get(x.trim()) ?? 0) + 1 }
+        let report = {m, keys:m.keys(), values:m.values(), byLine, copied:copy.get(line)}
+        return report"#;
+    let args = ["run", "-", "--root", ws.path(), "--write-root", out.path()];
+    let result = invoke(&args, program, true);
+    let line = "password = 'demo'";
+    assert_eq!(result["m"][line], "a.py: password = 'demo'");
+    assert_eq!(result["keys"], json!([line]));
+    assert_eq!(result["values"][0], result["m"][line]);
+    assert_eq!(result["byLine"][line], 1);
+    assert_eq!(result["copied"], "demo");
+    let save = program.replace(
+        "return report",
+        r#"return out.writeJson("result.json",report)"#,
+    );
+    invoke(&args, &save, true);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(out.0.join("result.json")).unwrap()).unwrap(),
+        result
+    );
+    let mixed = program.replace("return report", r#"return line + (copy.get(line) ?? "")"#);
+    assert_eq!(invoke(&args, &mixed, false)["phase"], "privacy");
+}
+
+#[test]
+fn identical_source_text_never_authorizes_other_inputs() {
+    let ws = Workspace::new();
+    let text = "password = 'example'";
+    ws.write("a.py", text);
+    for name in [".env", "a.ini", "a.log"] {
+        ws.write(name, text);
+        let script =
+            format!("let first = repo.read(\"a.py\").text\nreturn repo.read({name:?}).text");
+        assert_eq!(
+            invoke(&["run", "-", "--root", ws.path()], &script, false)["phase"],
+            "privacy"
+        );
+    }
+    let Some(python) = python() else { return };
+    let args = json!([
+        "-I",
+        "-B",
+        "-c",
+        "import sys;sys.stdout.buffer.write(open(sys.argv[1],'rb').read())",
+        ws.0.join("a.py")
+    ])
+    .to_string();
+    let script = "let first = repo.read(\"a.py\").text\nreturn tool.run().stdout";
+    assert_eq!(
+        invoke(
+            &[
+                "run",
+                "-",
+                "--root",
+                ws.path(),
+                "--tool",
+                python.to_str().unwrap(),
+                "--tool-args",
+                &args
+            ],
+            script,
+            false
+        )["phase"],
+        "privacy"
+    );
+}
+
+#[test]
+fn line_origin_has_no_unique_string_limit() {
+    use std::fmt::Write;
+    let ws = Workspace::new();
+    let mut source = String::new();
+    for i in 0..131_073 {
+        writeln!(source, "item_{i}").unwrap();
+    }
+    source.push_str("password = 'last'");
+    ws.write("large.py", source);
+    assert_eq!(
+        run(&[
+            "eval",
+            r#"repo.read("large.py").text.lines()[131073]"#,
+            "--root",
+            ws.path()
+        ]),
+        "password = 'last'"
+    );
+}
+
+#[test]
 fn exemptions_follow_screened_source_only() {
     let ws = Workspace::new();
     assert_eq!(run(&["eval", r#""password=example""#]), "password=example");

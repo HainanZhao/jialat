@@ -1,4 +1,5 @@
 use crate::privacy;
+use crate::privacy::Trace;
 use crate::rows::{Column, Rows, SelectedLines};
 use crate::syntax::Reduction;
 use crate::{
@@ -43,16 +44,17 @@ pub enum Data {
     Int(i64),
     Bool(bool),
     // Text borrowed from the array or the column that holds it.
-    Line(Rc<Value>, usize),
+    Line(Rc<Value>, usize, Trace),
     Cell(Rc<Rows>, u32, usize),
     Array(Rc<Vec<f64>>),
     Val(Rc<Value>),
+    Tagged(Rc<Value>, Trace),
     Hits(Rc<toolkit::Search>),
     // Keep search metadata live until a result is rendered. A projected
     // search must still reject incomplete counts and iteration.
     Fields(Rc<BTreeMap<String, Data>>),
     Packed(Rc<Column>),
-    Selected(Rc<SelectedLines>),
+    Selected(Rc<SelectedLines>, Trace),
     Table(Rc<Rows>),
     Row(Rc<Rows>, usize),
 }
@@ -69,10 +71,33 @@ impl From<Value> for Data {
     }
 }
 impl Data {
+    fn tagged(v: Value, trace: Trace) -> Self {
+        if trace == Trace::Plain || v.is_boolean() || v.is_null() {
+            v.into()
+        } else {
+            Self::Tagged(Rc::new(v), trace)
+        }
+    }
+    pub(crate) fn trace(&self) -> Trace {
+        match self {
+            Self::Tagged(_, t) | Self::Line(_, _, t) | Self::Selected(_, t) => t.clone(),
+            _ => Trace::Plain,
+        }
+    }
+    fn list(values: impl IntoIterator<Item = Result<Data>>) -> Result<Self> {
+        let mut rows = Vec::new();
+        let mut trace = Trace::Plain;
+        for value in values {
+            let value = value?;
+            trace.push(rows.len(), value.trace());
+            rows.push(value.value());
+        }
+        Ok(Self::tagged(Value::Array(rows), trace))
+    }
     fn val(&self) -> &Value {
         match self {
-            Self::Val(v) => v,
-            Self::Selected(lines) => lines.as_value(),
+            Self::Val(v) | Self::Tagged(v, _) => v,
+            Self::Selected(lines, _) => lines.as_value(),
             _ => unreachable!(),
         }
     }
@@ -81,8 +106,8 @@ impl Data {
     }
     pub(crate) fn str(&self) -> Option<&str> {
         match self {
-            Self::Val(v) => v.as_str(),
-            Self::Line(items, i) => items[*i].as_str(),
+            Self::Val(v) | Self::Tagged(v, _) => v.as_str(),
+            Self::Line(items, i, _) => items[*i].as_str(),
             Self::Cell(rows, col, i) => match rows.data(*col as usize) {
                 Column::Text(xs) => Some(&xs[*i]),
                 _ => None,
@@ -95,8 +120,11 @@ impl Data {
         *b
     }
     fn int(&self) -> i64 {
-        let Self::Int(n) = self else { unreachable!() };
-        *n
+        match self {
+            Self::Int(n) => *n,
+            Self::Tagged(v, _) => v.as_i64().unwrap(),
+            _ => unreachable!(),
+        }
     }
     pub(crate) fn float(&self) -> f64 {
         match self {
@@ -118,11 +146,11 @@ impl Data {
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Packed(xs) => xs.len(),
-            Self::Selected(lines) => lines.len(),
+            Self::Selected(lines, _) => lines.len(),
             Self::Table(rows) => rows.len(),
             Self::Array(a) => a.len(),
-            Self::Val(v) if v.is_object() => v.as_object().unwrap().len(),
-            Self::Val(v) => v.as_array().unwrap().len(),
+            Self::Val(v) | Self::Tagged(v, _) if v.is_object() => v.as_object().unwrap().len(),
+            Self::Val(v) | Self::Tagged(v, _) => v.as_array().unwrap().len(),
             _ => unreachable!(),
         }
     }
@@ -130,17 +158,19 @@ impl Data {
         ensure!(i < self.len(), "index {i} out of bounds");
         Ok(match self {
             Self::Packed(xs) => xs.get(i).into(),
-            Self::Selected(lines) => lines.get(i).clone().into(),
+            Self::Selected(lines, t) => Self::tagged(lines.get(i).clone(), t.index(i).clone()),
             Self::Table(rows) => Self::Row(rows.clone(), i),
             Self::Array(a) => Self::Float(a[i]),
-            Self::Val(v) if v[i].is_string() => Self::Line(v.clone(), i),
+            Self::Val(v) if v[i].is_string() => Self::Line(v.clone(), i, Trace::Plain),
+            Self::Tagged(v, t) if v[i].is_string() => Self::Line(v.clone(), i, t.index(i).clone()),
+            Self::Tagged(v, t) => Self::tagged(v[i].clone(), t.index(i).clone()),
             _ => self.val()[i].clone().into(),
         })
     }
     fn value(self) -> Value {
         match self {
-            Self::Val(v) => Rc::unwrap_or_clone(v),
-            Self::Selected(lines) => lines.prefix(lines.len()),
+            Self::Val(v) | Self::Tagged(v, _) => Rc::unwrap_or_clone(v),
+            Self::Selected(lines, _) => lines.prefix(lines.len()),
             Self::Array(a) => json!(*a),
             Self::Float(f) => json!(f),
             Self::Int(n) => n.into(),
@@ -162,6 +192,9 @@ impl Data {
         }
         if let Self::Hits(s) = self {
             let mut rows = s.rows.clone();
+            for row in &rows {
+                hit_trace(row).value(row)?;
+            }
             let report = |hits: Value, count: usize| {
                 let mut result = json!({"total":s.total,"truncated":s.total>count as u64,"hits":hits,"binarySkipped":s.binary});
                 if s.redactions > 0 {
@@ -184,17 +217,16 @@ impl Data {
             let len = rows.len();
             return Ok(report(Value::Array(rows), len));
         }
-        Ok(self.value())
+        let trace = self.trace();
+        let v = self.value();
+        trace.value(&v)?;
+        Ok(v)
     }
-    fn output(
-        self,
-        compact: bool,
-        ty: &Ty,
-        records: &crate::syntax::Records,
-        sources: &privacy::Sources,
-    ) -> Result<Value> {
+    fn output(self, compact: bool, ty: &Ty, records: &crate::syntax::Records) -> Result<Value> {
         let mut value = self.preview(compact)?;
-        sources.value(&value)?;
+        // Each leaf was checked with its own origin before layout. Check
+        // the assembled structure for sensitive field names and pairs too.
+        Trace::Source.value(&value)?;
         if (matches!(
             ty,
             Ty::Record(_) | Ty::Output(_) | Ty::Optional(_) | Ty::List(_) | Ty::Map(..)
@@ -544,8 +576,11 @@ fn binary(op: &str, a: Data, b: Data) -> Result<Data> {
         "==" => Data::Bool(equal(a, b)),
         "!=" => Data::Bool(!equal(a, b)),
         "and" | "or" => b,
-        "+" if a.str().is_some() => join([a.text(), b.text()], "")?.into(),
-        _ if matches!(a, Data::Int(_)) => {
+        "+" if a.str().is_some() => Data::tagged(
+            join([a.text(), b.text()], "")?,
+            Trace::combine([a.trace(), b.trace()]),
+        ),
+        _ if matches!(a, Data::Int(_)) || matches!(&a, Data::Tagged(v,_) if v.is_i64()) => {
             let (x, y) = (a.int(), b.int());
             let z = match op {
                 "+" => x.checked_add(y),
@@ -625,12 +660,21 @@ fn complete(h: &toolkit::Search) -> Result<()> {
     bail!("incomplete search (sensitiveSkipped={}, binarySkipped={}, invalidUtf8Skipped={}, redactions={}).{files} Narrow inFiles, or return the search result directly for partial matches",
         h.protected, h.binary, h.invalid_utf8, h.redactions)
 }
+fn hit_trace(row: &Value) -> Trace {
+    Trace::path(row["path"].as_str().unwrap())
+}
 fn visited(data: Data) -> Result<Data> {
     let Data::Hits(h) = &data else {
         return Ok(data);
     };
     complete(h)?;
-    Ok(Data::Val(h.matches()?))
+    let rows = h.matches()?;
+    let trace = Trace::items(rows.as_array().unwrap().iter().map(hit_trace).collect());
+    Ok(if trace == Trace::Plain {
+        Data::Val(rows)
+    } else {
+        Data::Tagged(rows, trace)
+    })
 }
 // Every call owns its values. The name index is shared with the checked
 // program and needed only for setup and planning, not local reads or writes.
@@ -667,7 +711,6 @@ impl<'a> Frame<'a> {
 }
 
 struct Host<'a> {
-    sources: privacy::Sources,
     program: &'a Program,
     contract: &'a check::Contract,
     entry: &'a Item,
@@ -824,18 +867,20 @@ impl<'a> Host<'a> {
                 "replace" => join(value().split(param()), args[2].text())?,
                 _ => unreachable!(),
             };
-            if matches!(op, "lines" | "matchLines" | "split" | "trim" | "words")
-                && self.sources.contains(value())
-            {
-                if let Some(rows) = result.as_array() {
-                    for row in rows {
-                        self.sources.remember(row.as_str().unwrap());
-                    }
-                } else if let Some(text) = result.as_str() {
-                    self.sources.remember(text);
+            let trace = match op {
+                "join" => {
+                    let xs = args[0].trace();
+                    let n = args[0].len();
+                    Trace::combine(
+                        (0..n)
+                            .map(|i| xs.index(i).clone())
+                            .chain((n > 1).then(|| args[1].trace())),
+                    )
                 }
-            }
-            return Ok(result.into());
+                "replace" => Trace::combine(args.iter().map(Data::trace)),
+                _ => args[0].trace(),
+            };
+            return Ok(Data::tagged(result, trace));
         }
         if name == "json" {
             let mut args = args.into_iter();
@@ -861,6 +906,7 @@ impl<'a> Host<'a> {
         }
         let g = &self.grants;
         let root = || g.root.as_ref().unwrap();
+        let mut trace = Trace::Plain;
         let result = match (self.entry.needs[name].as_str(), op) {
             ("ReadDir", "waitFile" | "waitText") => {
                 let condition = if op == "waitFile" {
@@ -882,11 +928,7 @@ impl<'a> Host<'a> {
                     args[2].int(),
                     args[3].truth(),
                 )?;
-                if privacy::is_source(args[0].text()) {
-                    for line in page["lines"].as_array().unwrap() {
-                        self.sources.remember(line["text"].as_str().unwrap());
-                    }
-                }
+                trace = Trace::fields([("lines".into(), Trace::path(args[0].text()))].into());
                 page
             }
             ("ReadDir", "stat") => toolkit::stat(root(), args[0].text())?,
@@ -925,49 +967,49 @@ impl<'a> Host<'a> {
                 if g.answer_only && hits.incomplete() {
                     return Err(privacy::Blocked::new("incompleteSearch").into());
                 }
-                hits.remember_sources(&mut self.sources);
                 return Ok(Data::Hits(Rc::new(hits)));
             }
             ("WriteDir", "create" | "copy") => {
-                let (path, text) = if op == "copy" {
-                    (args[1].text(), args[0].val()["text"].as_str().unwrap())
+                let (path, text, origin) = if op == "copy" {
+                    (
+                        args[1].text(),
+                        args[0].val()["text"].as_str().unwrap(),
+                        args[0].trace().field("text").clone(),
+                    )
                 } else {
-                    (args[0].text(), args[1].text())
+                    (args[0].text(), args[1].text(), args[1].trace())
                 };
-                toolkit::create(
-                    g.output.as_ref().unwrap(),
-                    path,
-                    text.as_bytes(),
-                    &self.sources,
-                )?;
+                toolkit::create(g.output.as_ref().unwrap(), path, text.as_bytes(), &origin)?;
                 json!(path)
             }
             ("Git", "plan" | "propose") => {
+                let source_replacement = args[2].trace().trusted();
+                let extra = args.get(3).map(Data::trace).unwrap_or_default();
                 let mut args = args.into_iter().map(Data::value);
                 let mut edits = vec![crate::git::Edit {
+                    source_replacement,
                     path: owned(args.next()),
                     old: owned(args.next()),
                     replacement: owned(args.next()),
                 }];
                 if let Some(Value::Array(also)) = args.next() {
-                    for mut row in also {
+                    for (i, mut row) in also.into_iter().enumerate() {
                         let mut field = |name: &str| owned(Some(row[name].take()));
                         edits.push(crate::git::Edit {
+                            source_replacement: extra.index(i).field("replacement").trusted(),
                             path: field("path"),
                             old: field("old"),
                             replacement: field("replacement"),
                         });
                     }
                 }
-                g.git.edit(edits, op == "propose", &mut self.sources)?
+                g.git.edit(edits, op == "propose", &mut trace)?
             }
             ("Git", "withdraw") => g.git.withdraw()?,
             ("Git", "branch") => g.git.branch()?,
             ("Git", "status") => g.git.status()?,
             ("Git", "changed") => g.git.changed(args[0].text(), args[1].truth())?,
-            ("Git", "diff") => g
-                .git
-                .diff(args[0].text(), args[1].truth(), &mut self.sources)?,
+            ("Git", "diff") => g.git.diff(args[0].text(), args[1].truth(), &mut trace)?,
             ("Git", "log") => g.git.log(args[0].int())?,
             ("Tool", "run") => g.tool.run()?,
             ("Project", "verify") => g.project.as_ref().context("missing project")?.verify(
@@ -983,11 +1025,12 @@ impl<'a> Host<'a> {
                 .test(args[0].val(), args[1].int())?,
             ("WriteDir", "writeJson") => {
                 let path = args[0].text().to_owned();
+                let origin = args[1].trace();
                 toolkit::write_json(
                     g.output.as_ref().unwrap(),
                     &path,
                     &args.into_iter().nth(1).unwrap().value(),
-                    &self.sources,
+                    &origin,
                 )?;
                 json!(path)
             }
@@ -1020,12 +1063,10 @@ impl<'a> Host<'a> {
                 if matches!(op, "read" | "lines" | "tail")
                     && result["path"].as_str().is_some_and(privacy::is_source) =>
             {
-                if let Some(text) = result["text"].as_str() {
-                    self.sources.remember(text);
-                }
+                trace = Trace::Source;
             }
             "ReadDir" | "WriteDir" => (), // screened by path
-            "Git" => self.sources.value(&result)?,
+            "Git" => trace.value(&result)?,
             "Tool" => (), // both streams screened together before constructing Run
             _ => privacy::value(&result)?,
         }
@@ -1035,7 +1076,7 @@ impl<'a> Host<'a> {
             let ty = &crate::catalog::find("Git", "status").unwrap().result;
             return typed(self.program, ty, result, "Git status");
         }
-        Ok(result.into())
+        Ok(Data::tagged(result, trace))
     }
     // Every match of a search, or the values of any other array.
     fn items(&mut self, x: &Expr) -> Result<Data> {
@@ -1069,6 +1110,7 @@ impl<'a> Host<'a> {
         guard: Option<&Expr>,
     ) -> Result<Data> {
         let mut rows = vec![];
+        let mut trace = Trace::Plain;
         let slot = self.env.names[name];
         let fast =
             guard.and_then(|test| crate::filter::predicate(test, name, &values, Some(&self.env)));
@@ -1084,10 +1126,12 @@ impl<'a> Host<'a> {
                     continue;
                 }
             }
-            rows.push(self.eval(body)?.value());
+            let item = self.eval(body)?;
+            trace.push(rows.len(), item.trace());
+            rows.push(item.value());
         }
         self.env.remove(name);
-        Ok(Value::Array(rows).into())
+        Ok(Data::tagged(Value::Array(rows), trace))
     }
     fn eval(&mut self, e: &Expr) -> Result<Data> {
         use Expr::*;
@@ -1096,17 +1140,18 @@ impl<'a> Host<'a> {
             Num(f) => Data::Float(*f),
             Int(i) => Data::Int(*i),
             Bool(b) => Data::Bool(*b),
-            Str(s) => {
-                // Literal text comes from the screened JIALAT program. Do
-                // not transfer its exemption to interpolation or joins.
-                self.sources.remember(s);
-                json!(s).into()
-            }
+            Str(s) => Data::tagged(json!(s), Trace::Literal),
             Null => Value::Null.into(),
             Interpolate(parts) => {
                 let mut text = String::new();
+                let mut traces = Vec::with_capacity(parts.len());
                 for x in parts {
                     let part = self.eval(x)?;
+                    traces.push(if matches!(x, Int(_) | Num(_) | Bool(_)) {
+                        Trace::Literal
+                    } else {
+                        part.trace()
+                    });
                     match part.str() {
                         Some(s) => append(&mut text, s)?,
                         None => {
@@ -1116,10 +1161,12 @@ impl<'a> Host<'a> {
                         }
                     }
                 }
-                Value::String(text).into()
+                Data::tagged(Value::String(text), Trace::combine(traces))
             }
             Match(subject, arms) => {
-                let mut obj = self.eval(subject)?.value();
+                let subject = self.eval(subject)?;
+                let trace = subject.trace();
+                let mut obj = subject.value();
                 if let Some(tag) = obj.as_str() {
                     let arm = arms
                         .iter()
@@ -1138,7 +1185,10 @@ impl<'a> Host<'a> {
                     .constructor(tag)
                     .context("unknown variant")?;
                 for (name, (key, _)) in arm.names.iter().zip(fields) {
-                    self.env.insert(name, obj[key].take().into());
+                    self.env.insert(
+                        name,
+                        Data::tagged(obj[key].take(), trace.field(key).clone()),
+                    );
                 }
                 let value = self.eval(&arm.value);
                 for name in &arm.names {
@@ -1163,6 +1213,12 @@ impl<'a> Host<'a> {
             },
             Neg(x) => match self.eval(x)? {
                 Data::Int(n) => Data::Int(n.checked_neg().context("integer overflow")?),
+                Data::Tagged(ref v, _) if v.is_i64() => Data::Int(
+                    v.as_i64()
+                        .unwrap()
+                        .checked_neg()
+                        .context("integer overflow")?,
+                ),
                 v => Data::Float(-v.float()),
             },
             Not(x) => Data::Bool(!self.eval(x)?.truth()),
@@ -1188,17 +1244,20 @@ impl<'a> Host<'a> {
                     .and_then(|m| m.methods.get(op))
                     .context("missing module method")?;
                 let mut inputs = json!({});
+                let mut origins = BTreeMap::new();
                 for ((_, arg), i) in args
                     .iter()
                     .zip(crate::syntax::positions(args, &spec.params)?)
                 {
                     let (name, ty) = &spec.params[i];
-                    let mut v = self.eval(arg)?.value();
+                    let data = self.eval(arg)?;
+                    origins.insert(name.clone(), data.trace());
+                    let mut v = data.value();
                     check::validate(&self.program.records, ty, &mut v, "module input")?;
                     inputs[name] = v;
                 }
                 self.charge_call()?;
-                self.sources.value(&inputs)?;
+                Trace::fields(origins).value(&inputs)?;
                 let mut result = self
                     .grants
                     .mcp
@@ -1379,8 +1438,10 @@ impl<'a> Host<'a> {
                         Column::Text(_) => Data::Cell(rows, u32::try_from(col)?, i),
                     });
                 }
-                let Data::Val(mut obj) = object else {
-                    unreachable!()
+                let (mut obj, trace) = match object {
+                    Data::Val(obj) => (obj, Trace::Plain),
+                    Data::Tagged(obj, t) => (obj, t.field(k).clone()),
+                    _ => unreachable!(),
                 };
                 if obj.is_null() {
                     return Ok(Value::Null.into());
@@ -1389,24 +1450,57 @@ impl<'a> Host<'a> {
                     bail!("incomplete capture: {k} unavailable, check complete before reading streams");
                 }
                 if let Some(v) = Rc::get_mut(&mut obj) {
-                    v[k].take().into()
+                    Data::tagged(v[k].take(), trace)
                 } else {
-                    obj[k].clone().into()
+                    Data::tagged(obj[k].clone(), trace)
                 }
             }
             Map(items) => {
                 let mut map = serde_json::Map::new();
+                let mut origins = BTreeMap::new();
                 for (key, value) in items {
                     let key = self.eval(key)?.map_key();
-                    map.insert(key, self.eval(value)?.value());
+                    let data = self.eval(value)?;
+                    if data.trace() != Trace::Plain {
+                        origins.insert(key.clone(), (false, data.trace()));
+                    }
+                    map.insert(key, data.value());
                 }
-                Value::Object(map).into()
+                let trace = if origins.is_empty() {
+                    Trace::Plain
+                } else {
+                    Trace::Map(Rc::new(origins))
+                };
+                Data::tagged(Value::Object(map), trace)
             }
             Keys(map, domain) | Values(map, domain) => {
                 let input = self.eval(map)?;
                 let entries = input.val().as_object().context("expected map")?;
                 let keys = matches!(e, Keys(..));
-                let values = if *domain.get().context("missing map key type")? {
+                let trace = input.trace();
+                let integer = *domain.get().context("missing map key type")?;
+                if trace != Trace::Plain && !(keys && integer) {
+                    let mut names: Vec<_> = entries.keys().collect();
+                    if integer {
+                        names
+                            .sort_unstable_by_key(|k| k.parse::<i64>().expect("validated map key"));
+                    } else {
+                        names.sort_unstable();
+                    }
+                    return Data::list(names.into_iter().map(|k| {
+                        Ok(if keys {
+                            let t = if trace.source_key(k) {
+                                Trace::Source
+                            } else {
+                                Trace::Plain
+                            };
+                            Data::tagged(Value::String(k.clone()), t)
+                        } else {
+                            Data::tagged(entries[k].clone(), trace.field(k).clone())
+                        })
+                    }));
+                }
+                let values = if integer {
                     let mut rows = entries
                         .iter()
                         .map(|(k, v)| Ok((k.parse::<i64>()?, v)))
@@ -1446,7 +1540,13 @@ impl<'a> Host<'a> {
                         Data::Table(rows) => {
                             Value::Array((0..len).map(|i| rows.object(i)).collect()).into()
                         }
-                        Data::Selected(lines) => lines.prefix(len).into(),
+                        Data::Selected(lines, t) => {
+                            Data::tagged(lines.prefix(len), t.select(0..len))
+                        }
+                        Data::Tagged(v, t) => Data::tagged(
+                            Value::Array(v.as_array().unwrap()[..len].to_vec()),
+                            t.select(0..len),
+                        ),
                         Data::Val(v) => Value::Array(v.as_array().unwrap()[..len].to_vec()).into(),
                         _ => unreachable!("checked array"),
                     }
@@ -1454,6 +1554,15 @@ impl<'a> Host<'a> {
             }
             Get(x, i) => {
                 let input = self.items(x)?;
+                if let Data::Tagged(obj, trace) = &input {
+                    if obj.is_object() {
+                        let key = self.eval(i)?.map_key();
+                        return Ok(Data::tagged(
+                            obj.get(&key).cloned().unwrap_or(Value::Null),
+                            trace.field(&key).clone(),
+                        ));
+                    }
+                }
                 if let Data::Val(ref obj) = input {
                     if obj.is_object() {
                         let key = self.eval(i)?;
@@ -1472,13 +1581,7 @@ impl<'a> Host<'a> {
             Index(x, i) => self
                 .items(x)?
                 .at(usize::try_from(self.eval(i)?.int()).context("negative index")?)?,
-            List(values) => Value::Array(
-                values
-                    .iter()
-                    .map(|v| self.eval(v).map(Data::value))
-                    .collect::<Result<_>>()?,
-            )
-            .into(),
+            List(values) => Data::list(values.iter().map(|v| self.eval(v)))?,
             Collect(body, name, source, guard) => {
                 let values = self.items(source)?;
                 self.collect(values, body, name, guard.as_deref())?
@@ -1504,13 +1607,7 @@ impl<'a> Host<'a> {
                         cmp
                     }
                 });
-                Value::Array(
-                    order
-                        .into_iter()
-                        .map(|(_, i)| values.at(i).map(Data::value))
-                        .collect::<Result<Vec<_>>>()?,
-                )
-                .into()
+                Data::list(order.into_iter().map(|(_, i)| values.at(i)))?
             }
             Output(fields) => {
                 let mut obj = BTreeMap::new();
@@ -1523,15 +1620,24 @@ impl<'a> Host<'a> {
                 if search {
                     Data::Fields(Rc::new(obj))
                 } else {
-                    Value::Object(obj.into_iter().map(|(k, v)| (k, v.value())).collect()).into()
+                    let trace =
+                        Trace::fields(obj.iter().map(|(k, v)| (k.clone(), v.trace())).collect());
+                    Data::tagged(
+                        Value::Object(obj.into_iter().map(|(k, v)| (k, v.value())).collect()),
+                        trace,
+                    )
                 }
             }
             Record(n, fields) => {
                 let mut obj = json!({});
+                let mut origins = BTreeMap::new();
                 for (k, x) in fields {
-                    obj[k] = self.eval(x)?.value();
+                    let item = self.eval(x)?;
+                    origins.insert(k.clone(), item.trace());
+                    obj[k] = item.value();
                 }
-                typed(self.program, &Ty::Record(n.clone()), obj, n)?
+                check::validate(&self.program.records, &Ty::Record(n.clone()), &mut obj, n)?;
+                Data::tagged(obj, Trace::fields(origins))
             }
         })
     }
@@ -1559,8 +1665,28 @@ impl<'a> Host<'a> {
             }
             Put(name, key, value) => {
                 let k = self.eval(key)?;
-                let v = self.eval(value)?.value();
-                let Some(Data::Val(map)) = self.env.values[name.slot()].as_mut() else {
+                let value = self.eval(value)?;
+                let slot = self.env.values[name.slot()]
+                    .as_mut()
+                    .context("missing map")?;
+                let source_key = k.trace() == Trace::Source;
+                if source_key || value.trace() != Trace::Plain || slot.trace() != Trace::Plain {
+                    let key = k.map_key();
+                    let (mut map, mut fields) = match slot {
+                        Data::Val(v) => (std::mem::take(v), Rc::default()),
+                        Data::Tagged(v, Trace::Map(t)) => (std::mem::take(v), std::mem::take(t)),
+                        _ => bail!("expected map"),
+                    };
+                    Rc::make_mut(&mut fields).insert(key.clone(), (source_key, value.trace()));
+                    Rc::make_mut(&mut map)
+                        .as_object_mut()
+                        .context("expected map")?
+                        .insert(key, value.value());
+                    *slot = Data::Tagged(map, Trace::Map(fields));
+                    return Ok(Flow::Next);
+                }
+                let v = value.value();
+                let Data::Val(map) = slot else {
                     bail!("missing map")
                 };
                 let entries = Rc::make_mut(map).as_object_mut().context("expected map")?;
@@ -1577,6 +1703,24 @@ impl<'a> Host<'a> {
                 let array = self.env.values[name.slot()]
                     .as_mut()
                     .context("missing array")?;
+                if value.trace() != Trace::Plain || array.trace() != Trace::Plain {
+                    let len = array.len();
+                    let mut trace = match array {
+                        Data::Tagged(_, t) | Data::Selected(_, t) => std::mem::take(t),
+                        _ => Trace::Plain,
+                    };
+                    trace.push(len, value.trace());
+                    let mut a = match array {
+                        Data::Val(v) | Data::Tagged(v, _) => std::mem::take(v),
+                        _ => Rc::new(array.clone().value()),
+                    };
+                    Rc::make_mut(&mut a)
+                        .as_array_mut()
+                        .context("expected array")?
+                        .push(value.value());
+                    *array = Data::Tagged(a, trace);
+                    return Ok(Flow::Next);
+                }
                 // Preserve compact storage when the value fits. A nullable
                 // array may have to switch to general storage on its first null.
                 match (&mut *array, &value) {
@@ -1705,7 +1849,6 @@ pub(crate) fn prepare<'a>(
     let mut jit = None;
     move |inputs, grants| {
         let mut host = Host {
-            sources: privacy::Sources::default(),
             contract,
             program,
             entry,
@@ -1723,8 +1866,8 @@ pub(crate) fn prepare<'a>(
             host.interpret(entry, inputs)
         };
         jit = host.jit;
-        let answer = value?.output(compact, &result, &program.records, &host.sources)?;
-        host.sources.value(&answer)?;
+        let answer = value?.output(compact, &result, &program.records)?;
+        Trace::Source.value(&answer)?;
         Ok(answer)
     }
 }
