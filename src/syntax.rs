@@ -1048,8 +1048,18 @@ impl<'a> Parser<'a> {
                     };
                     Decode(ty, Box::new(text))
                 } else {
-                    let args = self.args(&name, &method)?;
-                    Method(name, method, args)
+                    let mut args = self.args(&name, &method)?;
+                    // The argument count separates `text.trim(s)` from a
+                    // method on a local that is itself named `text`.
+                    if !self.handles.contains_key(&name)
+                        && name != "json"
+                        && crate::catalog::text_method(&method) == Some(args.len())
+                    {
+                        args.insert(0, Var(name));
+                        Method("text".into(), method, args)
+                    } else {
+                        Method(name, method, args)
+                    }
                 }
             } else {
                 Var(name)
@@ -1115,6 +1125,25 @@ impl<'a> Parser<'a> {
                     };
                     self.reductions += 1;
                     Reduce(kind, self.reductions, Box::new(e))
+                } else if self.peek() == "(" {
+                    let Some(count) = crate::catalog::text_method(&field) else {
+                        anyhow::bail!("unknown method '{field}'")
+                    };
+                    let mut args = vec![e];
+                    self.want("(")?;
+                    while !self.eat(")") {
+                        args.push(self.expr(0)?);
+                        if !self.eat(",") {
+                            self.want(")")?;
+                            break;
+                        }
+                    }
+                    ensure!(
+                        args.len() == count + 1,
+                        "{field} expects {count} argument(s), got {}",
+                        args.len() - 1
+                    );
+                    Method("text".into(), field, args)
                 } else {
                     Field(Box::new(e), field)
                 }

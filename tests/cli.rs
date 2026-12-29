@@ -1873,6 +1873,11 @@ fn project_requires_positive_evidence_and_timeout_overrides_counts() {
         ),
     ] {
         let program = fixture(&ws, script);
+        // macOS can spend seconds checking a new executable on its first
+        // launch. Pay that cost before the run that has a time limit.
+        if status != "timeout" {
+            Command::new(&program).output().unwrap();
+        }
         let result = run(&[
             "eval",
             "project.test(timeoutMs: 5000)",
@@ -3124,3 +3129,6 @@ mod maps;
 
 #[path = "cli/arrays.rs"]
 mod arrays;
+
+#[path = "cli/strings.rs"]
+mod strings;

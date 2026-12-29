@@ -1,0 +1,75 @@
+use super::{invoke, run, Workspace};
+use serde_json::json;
+
+#[test]
+fn text_functions_work_as_methods() {
+    for (method, function) in [
+        (r#""a,b".split(",")"#, r#"text.split("a,b", ",")"#),
+        (r#""abc".contains("b")"#, r#"text.contains("abc", "b")"#),
+        (r#""abc".startsWith("b")"#, r#"text.startsWith("abc", "b")"#),
+        (r#""abc".endsWith("c")"#, r#"text.endsWith("abc", "c")"#),
+        (r#"" a ".trim()"#, r#"text.trim(" a ")"#),
+        (
+            r#""aba".replace("a", "x")"#,
+            r#"text.replace("aba", "a", "x")"#,
+        ),
+        (r#""aé".length()"#, r#"text.length("aé")"#),
+        (r#""a\nb".lines()"#, r#"text.lines("a\nb")"#),
+        (r#"["a", "b"].join("-")"#, r#"text.join(["a", "b"], "-")"#),
+    ] {
+        assert_eq!(run(&["eval", method]), run(&["eval", function]), "{method}");
+    }
+    for (src, expected) in [
+        ("let s = \" b,a \"\nreturn s.trim().split(\",\").sortBy(x => x).join(\"+\")", json!("a+b")),
+        ("let xs = [\"ab\", \"c\"]\nreturn xs.filter(x => x.contains(\"b\")).map(x => x.length())", json!([2])),
+        ("let xs = [\"a,b\"]\nreturn xs[0].split(\",\").count()", json!(2)),
+        // `text` is an ordinary local name, and the function form still works.
+        ("let text = \"a,b\"\nreturn { m: text.split(\",\"), f: text.split(text, \",\") }", json!({"m":["a","b"],"f":["a","b"]})),
+        ("let s: string? = \" a\"\nif s != null { return s.trim() }\nreturn \"\"", json!("a")),
+    ] {
+        assert_eq!(invoke(&["run", "-"], src, true), expected, "{src}");
+    }
+    let ws = Workspace::new();
+    ws.write("a.txt", "x\ny\n");
+    let read = r#"repo.read("a.txt").text.lines().count()"#;
+    assert_eq!(run(&["eval", read, "--root", ws.path()]), 2);
+    // A granted tool keeps its own method of the same name.
+    let lines = r#"repo.lines("a.txt", 2, 2).text.trim()"#;
+    assert_eq!(run(&["eval", lines, "--root", ws.path()]), "y");
+}
+
+#[test]
+fn method_mistakes_name_the_type_and_method() {
+    for (src, message) in [
+        ("let n = 1\nreturn n.trim()", "expected string, got int"),
+        ("return [1].join(\",\")", "expected string, got int"),
+        (
+            "let s = \"a\"\nreturn s.split(1)",
+            "expected string, got int",
+        ),
+        (
+            "let s = \"a\"\nreturn s.split()",
+            "split expects 1 argument(s), got 0",
+        ),
+        (
+            "return \"a\".trim(\"b\")",
+            "trim expects 0 argument(s), got 1",
+        ),
+        (
+            "let s = \"a\"\nreturn s.includes(\"a\")",
+            "string has no method 'includes'",
+        ),
+        ("return \"a\".includes(\"a\")", "unknown method 'includes'"),
+        (
+            "let s: string? = null\nreturn s.trim()",
+            "expected string, got string?",
+        ),
+        ("return rep.lines(\"a\")", "missing handle 'rep'"),
+    ] {
+        let err = invoke(&["inspect", "-"], src, false);
+        assert!(
+            err["error"].as_str().unwrap().contains(message),
+            "{src}: {err}"
+        );
+    }
+}
