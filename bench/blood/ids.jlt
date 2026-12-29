@@ -1,0 +1,5 @@
+permissions { repo.read, out.create }
+type Event = { id: int, level: string, status: int, ms: int, user: string, path: string, shard: int, ok: bool, message: string }
+let events = repo.json<Event[]>("array15m.json")
+let ids = ["{event.id}\n" for event in events if event.status >= 500]
+return out.create("ids.txt", ids.join(""))

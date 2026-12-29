@@ -226,6 +226,8 @@ Use `jialat tools` for all runtime signatures. Pass names as in `--allow`, such 
 
 Each `text` function is also a method on its first argument, so `line.split(",")` equals `text.split(line, ",")` and `names.join(", ")` equals `text.join(names, ", ")`. Methods chain, as in `line.trim().split(",")`. Method arguments are positional. The receiver must have the exact type, so call them on a nullable value only after a null check. `contains`, `split` and `replace` match literal text, never patterns.
 
+`log.matchLines("ERROR [45][0-9][0-9]")` returns a `string[]` with each matching line once, in input order, without line endings. It compiles one Rust regex per call. As with regex search, the pattern must consume at least one character. Double literal braces in strings, as in `"[0-9]{{3}}"`. The result is limited to one million lines. File screening runs before filtering. Use `.count()` or `.take(n)` to select evidence for the agent. The [CLI workload comparison](bench/blood/README.md) also shows how to export complete results under a separate write grant.
+
 ### Discover and read
 
 ```sh

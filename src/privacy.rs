@@ -201,10 +201,33 @@ fn payment_card(digits: &[u8]) -> bool {
     matches!(digits.first(), Some(b'2'..=b'6')) && sum.is_multiple_of(10)
 }
 
+// On long inputs, a single negative scan can rule out all five pattern
+// families. Use the exact classifiers' expressions. Any potential match
+// takes the full path, in the original priority order, on the entire text.
+static PATTERNS: LazyLock<regex::bytes::RegexSet> = LazyLock::new(|| {
+    regex::bytes::RegexSet::new([
+        CREDENTIAL.as_str(),
+        BASIC.as_str(),
+        EMAIL_PATTERN.as_str(),
+        PERSONAL.as_str(),
+        LABEL.as_str(),
+    ])
+    .expect("screening expressions")
+});
+
 fn category(text: &str, origin: Origin) -> Option<&'static str> {
     if text.len() < 4 {
         return None;
     }
+    if text.len() < 256 * 1024 || PATTERNS.is_match(text.as_bytes()) {
+        if let Some(reason) = pattern_category(text, origin) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+fn pattern_category(text: &str, origin: Origin) -> Option<&'static str> {
     if let Some(hit) = CREDENTIAL.find(text.as_bytes()) {
         return Some(
             if hit.as_bytes().starts_with(b"-----") || hit.as_bytes().starts_with(b"PuTTY") {
@@ -421,4 +444,40 @@ fn check_value(data: &Value, origin: Origin) -> Result<()> {
         _ => (),
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn combined_scan_agrees_with_full_classification() {
+    let pad = "log π 200\n".repeat(27_000);
+    for (piece, blocked) in [
+        ("status=200", false),
+        ("-----BEGIN PRIVATE KEY-----", true),
+        ("Basic dGVzdDph", true),
+        ("contact@example.com", true),
+        ("123-45-6789", true),
+        ("password = \"test-only\"", true),
+        ("let password: String = get_value()", false),
+    ] {
+        for long in [
+            format!("{piece}\n{pad}"),
+            format!("{pad}{piece}"),
+            format!("{pad}{piece}\n{pad}"),
+        ] {
+            for origin in [
+                Origin::External,
+                Origin::Released,
+                source::origin("test.rs"),
+            ] {
+                let expected = pattern_category(&long, origin);
+                if blocked {
+                    assert!(expected.is_some())
+                }
+                assert_eq!(category(&long, origin), expected);
+            }
+        }
+    }
+    for piece in [r"contact\u0040example.com", "pass\x1b[31mword=demo"] {
+        assert!(external(&format!("{pad}{piece}")).is_err());
+    }
 }

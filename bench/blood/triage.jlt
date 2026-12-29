@@ -1,0 +1,5 @@
+permissions { repo.read }
+type Event = { id: int, level: string, status: int, ms: int, user: string, path: string, shard: int, ok: bool, message: string }
+let events = repo.json<Event[]>("array15m.json")
+let failed = [event.id for event in events if event.status >= 500]
+return { requests: events.count(), failures: failed.count(), sample: failed.take(3) }

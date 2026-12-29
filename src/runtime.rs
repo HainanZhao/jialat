@@ -702,6 +702,10 @@ impl<'a> Host<'a> {
             let param = || args[1].text();
             return Ok(match op {
                 "lines" => parts(value().lines())?,
+                "matchLines" => {
+                    let regex = toolkit::line_regex(param())?;
+                    parts(value().lines().filter(|line| regex.is_match(line)))?
+                }
                 "split" => parts(value().split(param()))?,
                 "join" => join(
                     args[0]
