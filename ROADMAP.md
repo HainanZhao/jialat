@@ -71,15 +71,25 @@ Build a complete path from typed data through local computation to an explicitly
 - [x] Generate machine-readable input and result schemas including nested records, defaults and tagged cases.
 - [ ] Add acyclic imports, exports and user-defined error categories. Reject ambiguous imports.
 
+### Type checking after the baseline
+
+- [ ] Start with closed string literal types for finite toolkit values such as `Tests.status`. Reject impossible comparisons during inspection and require exhaustive matches.
+- [ ] Narrow a checked local until a reachable reassignment invalidates the check. Cover branch joins and loop iterations.
+- [ ] Add `Map<K, V>` with nullable lookup for missing keys.
+- [ ] Infer callback parameter types from the collection and check every callback body for `map`, `filter` and `sortBy`. Use generic signatures internally. Defer user-defined generics until the evaluation demonstrates a need.
+
+Keep named parameters explicitly typed and require decoding before typed use of `Json`. Fix inference, diagnostics or documentation when an agent struggles. Preserve strict type checks.
+
 ### Stable 0.3 release criteria
 
 - [ ] Compare JIALAT with Python using equivalent helpers, permissions and output limits. Freeze the prompts and pass rules before testing. Use 15 development tasks to improve the language, diagnostics and guide.
+- [ ] [Classify failed first attempts](bench/agents/README.md) in both languages. Distinguish rejection before execution, runtime failure and incorrect results with exit code zero. Track type errors separately from syntax and permission errors.
 - [ ] Reserve five tasks for release evaluation. Run three paired trials per task with fresh sessions of the same model. Check answers and effects independently of exit status. Replace any held-out tasks used to guide revisions.
 - [ ] Across all 15 held-out trials per language, **match or exceed Python’s first-try success rate and use strictly fewer total tokens**. Count all visible messages with `o200k_base`, including instructions, tool help, source, commands, output, errors and retries. Include failed trials. A token tie or an incomplete comparison blocks stable 0.3.
 
 ## 0.4 · Data and numeric coverage
 
-Nested arrays, bounds checks and nullable lookup are implemented. Extend type checking to bytes, maps, generics, callbacks and fixed-width numbers. Lower checked integers and indexing to Cranelift with defined traps. Add function calls, loop cancellation and explicit fallback diagnostics. Compare results against a reference evaluator on boundary values, NaNs, overflows, empty arrays and mixed workloads. Benchmark cold and repeated execution before adding persistent caching or AOT builds.
+Nested arrays, bounds checks and nullable lookup are implemented. Extend type checking to bytes and fixed-width numbers. Lower checked integers and indexing to Cranelift with defined traps. Add function calls, loop cancellation and explicit fallback diagnostics. Compare results against a reference evaluator on boundary values, NaNs, overflows, empty arrays and mixed workloads. Benchmark cold and repeated execution before adding persistent caching or AOT builds.
 
 ## 0.5 · Portable toolkit
 
