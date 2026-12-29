@@ -8,7 +8,7 @@ pub fn parse(bytes: &[u8]) -> serde_json::Result<Value> {
     serde_json::from_slice::<Unique>(bytes).map(|item| item.0)
 }
 
-struct Unique(Value);
+pub(crate) struct Unique(pub(crate) Value);
 struct JsonVisitor;
 
 impl<'de> Deserialize<'de> for Unique {

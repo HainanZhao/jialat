@@ -110,12 +110,23 @@ impl Rows {
         }
         Some(rows)
     }
+    pub fn argument_seed(
+        fields: &Fields,
+    ) -> Option<impl for<'de> DeserializeSeed<'de, Value = Self> + '_> {
+        let rows = Self::new(fields, 0)?;
+        // Every key must match this fixed schema. Check keys once and
+        // check each decoded value before any numeric conversion.
+        let shape = Value::Object(rows.keys.iter().map(|k| (k.clone(), Value::Null)).collect());
+        crate::privacy::value(&shape).ok()?;
+        Some(Table(fields, rows, true))
+    }
+
     pub fn decode(fields: &Fields, text: &str) -> Option<serde_json::Result<Self>> {
         let rows = Self::new(fields, 0)?;
         let mut decoder = serde_json::Deserializer::from_str(text);
         Some(
             (&mut decoder)
-                .deserialize_seq(Table(fields, rows))
+                .deserialize_seq(Table(fields, rows, false))
                 .and_then(|rows| {
                     decoder.end()?;
                     Ok(rows)
@@ -123,7 +134,13 @@ impl Rows {
         )
     }
 }
-struct Table<'a>(&'a Fields, Rows);
+struct Table<'a>(&'a Fields, Rows, bool);
+impl<'de> DeserializeSeed<'de> for Table<'_> {
+    type Value = Rows;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Rows, D::Error> {
+        d.deserialize_seq(self)
+    }
+}
 impl<'de> Visitor<'de> for Table<'_> {
     type Value = Rows;
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -147,6 +164,9 @@ impl<'de> Visitor<'de> for Table<'_> {
                 let value = slot.take().or_else(|| default.clone()).ok_or_else(|| {
                     A::Error::custom(format_args!("$[{index}].{key}: missing field"))
                 })?;
+                if self.2 {
+                    crate::privacy::value(&value).map_err(A::Error::custom)?;
+                }
                 col.push(value).ok_or_else(|| {
                     A::Error::custom(format_args!("$[{index}].{key}: expected {}", ty.name()))
                 })?;

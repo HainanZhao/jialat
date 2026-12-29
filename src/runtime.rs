@@ -328,7 +328,12 @@ fn typed(program: &Program, ty: &Ty, mut v: Value, path: &str) -> Result<Data> {
     Ok(v.into())
 }
 
+mod arguments;
+
 pub fn arguments(program: &Program, item: &Item, args: &str) -> Result<Vec<Data>> {
+    if let Some(values) = arguments::columns(program, item, args) {
+        return Ok(values);
+    }
     let input = crate::json::parse(args.as_bytes())?;
     privacy::value(&input)?;
     let Value::Object(mut fields) = input else {
