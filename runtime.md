@@ -181,7 +181,7 @@ Try `jialat examples/rank.jlt --root examples`. The [ranking example](examples/r
 
 A script can start with record declarations and use top-level statements. End with `return`. A return value such as `return { hits, over }` infers the field names and types. `inspect` shows the result type and which conventional handles the script uses. Each requires an explicit CLI grant. Use a named task for typed inputs or custom handle names.
 
-The [CI example](https://github.com/HainanZhao/jialat/blob/main/bench/tasks/workflows/triage.jlt) reads a typed array, filters out quarantined or exhausted tests and creates a JSON file. Flat records share their field names in memory. Simple comparisons can filter rows before constructing projected values. Unsupported predicates use the normal evaluator.
+The [CI example](https://github.com/HainanZhao/jialat/blob/main/bench/tasks/workflows/triage.jlt) reads a typed array, filters out quarantined or exhausted tests and creates a JSON file. Typed input arrays of integers, booleans and floats use contiguous buffers. Decoded flat records store each field in its own column. Only the fields a loop reads need to enter its slots. Nested and nullable record layouts keep the general representation. Simple comparisons can filter rows before constructing projected values. Unsupported predicates use the normal evaluator.
 
 ## Agent toolkit
 

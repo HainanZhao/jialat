@@ -1,5 +1,5 @@
 use crate::privacy;
-use crate::rows::Rows;
+use crate::rows::{Column, Rows};
 use crate::syntax::Reduction;
 use crate::{
     adapters, check,
@@ -42,6 +42,7 @@ pub enum Data {
     Array(Rc<Vec<f64>>),
     Val(Rc<Value>),
     Hits(Rc<toolkit::Search>),
+    Packed(Rc<Column>),
     Table(Rc<Rows>),
     Row(Rc<Rows>, usize),
 }
@@ -80,6 +81,7 @@ impl Data {
     }
     fn len(&self) -> usize {
         match self {
+            Self::Packed(xs) => xs.len(),
             Self::Table(rows) => rows.len(),
             Self::Array(a) => a.len(),
             Self::Val(v) if v.is_object() => v.as_object().unwrap().len(),
@@ -90,6 +92,7 @@ impl Data {
     fn at(&self, i: usize) -> Result<Self> {
         ensure!(i < self.len(), "index {i} out of bounds");
         Ok(match self {
+            Self::Packed(xs) => xs.get(i).into(),
             Self::Table(rows) => Self::Row(rows.clone(), i),
             Self::Array(a) => Self::Float(a[i]),
             _ => self.val()[i].clone().into(),
@@ -100,6 +103,7 @@ impl Data {
             Self::Val(v) => Rc::unwrap_or_clone(v),
             Self::Array(a) => json!(*a),
             Self::Float(f) => json!(f),
+            Self::Packed(xs) => Value::Array((0..xs.len()).map(|i| xs.get(i)).collect()),
             Self::Table(rows) => Value::Array((0..rows.len()).map(|i| rows.object(i)).collect()),
             Self::Row(rows, i) => rows.object(i),
             Self::Hits(_) => unreachable!(),
@@ -232,23 +236,27 @@ fn compare_keys(a: &Value, b: &Value) -> std::cmp::Ordering {
 
 fn numeric_reduce(value: Data, kind: Reduction, integer: bool) -> Result<Data> {
     if integer {
-        let mut values = value
-            .val()
-            .as_array()
-            .context("expected integer array")?
-            .iter()
-            .map(|v| v.as_i64().unwrap());
-        let n = match kind {
-            Reduction::Sum => Some(
-                values
-                    .try_fold(0i64, i64::checked_add)
-                    .context("integer overflow in sum")?,
-            ),
-            Reduction::Min => values.min(),
-            Reduction::Max => values.max(),
-            Reduction::Count => unreachable!(),
-        };
-        return Ok(json!(n).into());
+        fn reduce(mut values: impl Iterator<Item = i64>, kind: Reduction) -> Result<Data> {
+            let n = match kind {
+                Reduction::Sum => Some(
+                    values
+                        .try_fold(0i64, i64::checked_add)
+                        .context("integer overflow in sum")?,
+                ),
+                Reduction::Min => values.min(),
+                Reduction::Max => values.max(),
+                Reduction::Count => unreachable!(),
+            };
+            Ok(json!(n).into())
+        }
+        if let Data::Packed(xs) = &value {
+            let Column::Int(nums) = xs.as_ref() else {
+                bail!("expected integer array")
+            };
+            return reduce(nums.iter().copied(), kind);
+        }
+        let values = value.val().as_array().context("expected integer array")?;
+        return reduce(values.iter().map(|v| v.as_i64().unwrap()), kind);
     }
     fn reduce(mut iter: impl Iterator<Item = f64>, kind: Reduction) -> Result<Data> {
         let n = match kind {
@@ -289,7 +297,34 @@ fn typed(program: &Program, ty: &Ty, mut v: Value, path: &str) -> Result<Data> {
             serde_json::from_value(v).with_context(|| format!("{path}: expected float64[]"))?,
         )));
     }
+    if let Ty::List(inner) = ty {
+        if matches!(inner.as_ref(), Ty::Int | Ty::Bool) {
+            let Value::Array(xs) = v else {
+                bail!("{path}: expected {}", ty.name())
+            };
+            let mut column = Column::new(inner, xs.len()).context("invalid primitive array")?;
+            for (i, v) in xs.into_iter().enumerate() {
+                column
+                    .push(v)
+                    .with_context(|| format!("{path}[{i}]: expected {}", inner.name()))?;
+            }
+            return Ok(Data::Packed(Rc::new(column)));
+        }
+    }
     check::validate(&program.records, ty, &mut v, path)?;
+    if let Ty::List(inner) = ty {
+        // Incomplete Run values have an alternate layout with no streams.
+        if let Ty::Record(name) = inner.as_ref() {
+            if name != "Run" {
+                if let (Some(fields), Some(values)) = (program.records.get(name), v.as_array_mut())
+                {
+                    if let Some(rows) = Rows::from_validated(fields, values) {
+                        return Ok(Data::Table(Rc::new(rows)));
+                    }
+                }
+            }
+        }
+    }
     Ok(v.into())
 }
 
@@ -1005,7 +1040,7 @@ impl<'a> Host<'a> {
             Field(x, k) | OptionalField(x, k) => {
                 let object = self.eval(x)?;
                 if let Data::Row(rows, i) = object {
-                    return Ok(rows.cell(i, rows.column(k)).clone().into());
+                    return Ok(rows.data(rows.column(k)).get(i).into());
                 }
                 let Data::Val(mut obj) = object else {
                     unreachable!()
@@ -1055,6 +1090,9 @@ impl<'a> Host<'a> {
                 } else {
                     match input {
                         Data::Array(a) => Data::Array(Rc::new(a[..len].to_vec())),
+                        Data::Packed(xs) => {
+                            Value::Array((0..len).map(|i| xs.get(i)).collect()).into()
+                        }
                         Data::Table(rows) => {
                             Value::Array((0..len).map(|i| rows.object(i)).collect()).into()
                         }

@@ -1,49 +1,112 @@
-// Flat record arrays share one schema. Decode keys directly into column
-// positions and keep cells contiguous until a full JSON value is requested.
+// A flat record owns a separate homogeneous buffer for every field. The
+// storage type is selected by the checked schema, including for empty input.
 use crate::syntax::{Fields, Ty};
 use serde::de::{DeserializeSeed, Deserializer, Error, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use std::fmt;
 
+pub enum Column {
+    Int(Vec<i64>),
+    Bool(Vec<u8>),
+    Float(Vec<f64>),
+    Text(Vec<String>),
+}
+
+impl Column {
+    pub fn new(ty: &Ty, capacity: usize) -> Option<Self> {
+        Some(match ty {
+            Ty::Int => Self::Int(Vec::with_capacity(capacity)),
+            Ty::Bool => Self::Bool(Vec::with_capacity(capacity)),
+            Ty::Float => Self::Float(Vec::with_capacity(capacity)),
+            Ty::String => Self::Text(Vec::with_capacity(capacity)),
+            _ => return None,
+        })
+    }
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Int(xs) => xs.len(),
+            Self::Bool(xs) => xs.len(),
+            Self::Float(xs) => xs.len(),
+            Self::Text(xs) => xs.len(),
+        }
+    }
+    pub fn get(&self, i: usize) -> Value {
+        match self {
+            Self::Int(xs) => xs[i].into(),
+            Self::Bool(xs) => (xs[i] != 0).into(),
+            Self::Float(xs) => xs[i].into(),
+            Self::Text(xs) => xs[i].clone().into(),
+        }
+    }
+    pub fn push(&mut self, value: Value) -> Option<()> {
+        match self {
+            Self::Int(xs) => xs.push(value.as_i64()?),
+            Self::Bool(xs) => xs.push(value.as_bool()? as u8),
+            Self::Float(xs) => xs.push(value.as_f64()?),
+            Self::Text(xs) => {
+                let Value::String(s) = value else { return None };
+                xs.push(s);
+            }
+        }
+        Some(())
+    }
+}
+
 pub struct Rows {
     keys: Vec<String>,
-    cells: Vec<Value>,
+    columns: Vec<Column>,
 }
 impl Rows {
+    fn new(fields: &Fields, capacity: usize) -> Option<Self> {
+        if fields.is_empty() {
+            return None;
+        }
+        let columns = fields
+            .values()
+            .map(|(ty, _)| Column::new(ty, capacity))
+            .collect::<Option<_>>()?;
+        Some(Self {
+            keys: fields.keys().cloned().collect(),
+            columns,
+        })
+    }
     pub fn len(&self) -> usize {
-        self.cells.len() / self.keys.len()
+        self.columns[0].len()
     }
     pub fn column(&self, key: &str) -> usize {
         self.keys
             .binary_search_by(|s| s.as_str().cmp(key))
             .expect("checked column")
     }
-    pub fn cell(&self, row: usize, column: usize) -> &Value {
-        &self.cells[row * self.keys.len() + column]
+    pub fn data(&self, index: usize) -> &Column {
+        &self.columns[index]
     }
     pub fn object(&self, row: usize) -> Value {
-        let width = self.keys.len();
-        let slice = &self.cells[row * width..(row + 1) * width];
         Value::Object(
             self.keys
                 .iter()
                 .cloned()
-                .zip(slice.iter().cloned())
+                .zip(self.columns.iter().map(|c| c.get(row)))
                 .collect(),
         )
     }
-    pub fn decode(fields: &Fields, text: &str) -> Option<serde_json::Result<Self>> {
-        if fields.is_empty()
-            || !fields
-                .values()
-                .all(|(t, _)| matches!(t, Ty::Int | Ty::Float | Ty::String | Ty::Bool))
-        {
-            return None;
+    pub fn from_validated(fields: &Fields, values: &mut [Value]) -> Option<Self> {
+        let mut rows = Self::new(fields, values.len())?;
+        for value in values {
+            let obj = value.as_object_mut().expect("validated record");
+            for (key, col) in rows.keys.iter().zip(&mut rows.columns) {
+                col.push(obj.get_mut(key).expect("validated field").take())
+                    .expect("validated scalar");
+            }
         }
+        Some(rows)
+    }
+    pub fn decode(fields: &Fields, text: &str) -> Option<serde_json::Result<Self>> {
+        let rows = Self::new(fields, 0)?;
         let mut decoder = serde_json::Deserializer::from_str(text);
         Some(
             (&mut decoder)
-                .deserialize_seq(Table(fields))
+                .deserialize_seq(Table(fields, rows))
                 .and_then(|rows| {
                     decoder.end()?;
                     Ok(rows)
@@ -51,17 +114,14 @@ impl Rows {
         )
     }
 }
-struct Table<'a>(&'a Fields);
+struct Table<'a>(&'a Fields, Rows);
 impl<'de> Visitor<'de> for Table<'_> {
     type Value = Rows;
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("record array")
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Rows, A::Error> {
-        let mut rows = Rows {
-            keys: self.0.keys().cloned().collect(),
-            cells: vec![],
-        };
+        let mut rows = self.1;
         let mut slots = vec![None; rows.keys.len()];
         while seq
             .next_element_seed(Row {
@@ -71,32 +131,16 @@ impl<'de> Visitor<'de> for Table<'_> {
             })?
             .is_some()
         {
-            for (slot, (key, (ty, default))) in slots.iter_mut().zip(self.0) {
-                let mut value = slot.take().or_else(|| default.clone()).ok_or_else(|| {
-                    A::Error::custom(format_args!("$[{}].{key}: missing field", rows.len()))
+            let index = rows.len();
+            for ((slot, col), (key, (ty, default))) in
+                slots.iter_mut().zip(&mut rows.columns).zip(self.0)
+            {
+                let value = slot.take().or_else(|| default.clone()).ok_or_else(|| {
+                    A::Error::custom(format_args!("$[{index}].{key}: missing field"))
                 })?;
-                let valid = match ty {
-                    Ty::String => value.is_string(),
-                    Ty::Bool => value.is_boolean(),
-                    Ty::Int => value.is_i64(),
-                    Ty::Float => {
-                        if let Some(n) = value.as_f64() {
-                            value = Value::from(n);
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    _ => unreachable!(),
-                };
-                if !valid {
-                    return Err(A::Error::custom(format_args!(
-                        "$[{}].{key}: expected {}",
-                        rows.len(),
-                        ty.name()
-                    )));
-                }
-                rows.cells.push(value);
+                col.push(value).ok_or_else(|| {
+                    A::Error::custom(format_args!("$[{index}].{key}: expected {}", ty.name()))
+                })?;
             }
         }
         Ok(rows)
@@ -119,7 +163,7 @@ impl<'de> Visitor<'de> for Row<'_> {
         write!(f, "record at $[{}]", self.index)
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        while let Some(col) = map.next_key_seed(Column(self.keys, self.index))? {
+        while let Some(col) = map.next_key_seed(FieldIndex(self.keys, self.index))? {
             if self.slots[col].is_some() {
                 return Err(A::Error::custom(format_args!(
                     "$[{}]: duplicate JSON key",
@@ -131,14 +175,14 @@ impl<'de> Visitor<'de> for Row<'_> {
         Ok(())
     }
 }
-struct Column<'a>(&'a [String], usize);
-impl<'de> DeserializeSeed<'de> for Column<'_> {
+struct FieldIndex<'a>(&'a [String], usize);
+impl<'de> DeserializeSeed<'de> for FieldIndex<'_> {
     type Value = usize;
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<usize, D::Error> {
         d.deserialize_str(self)
     }
 }
-impl Visitor<'_> for Column<'_> {
+impl Visitor<'_> for FieldIndex<'_> {
     type Value = usize;
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("record field")

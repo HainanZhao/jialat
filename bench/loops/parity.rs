@@ -110,3 +110,48 @@ fn ordered_errors_match_reference() {
         }
     }
 }
+
+#[test]
+fn flat_columns_preserve_decoding_filtering_and_materialization() {
+    let src = r#"type Sample = {name:string, keep:bool, value:int, cost:float64 = 2.5}
+        task demo(xs:Sample[]) {
+          let total = 0
+          for x in xs { if x.keep { total += x.value } }
+          return {total, first:xs.get(0), prefix:xs.take(1), names:[x.name for x in xs if x.name == "lunch" and x.keep], costs:[x.cost for x in xs if x.cost > 1.0], all:xs}
+        }"#;
+    for table in [false, true] {
+        let data = json!([{"keep":false,"value":4,"name":"breakfast","cost":1},{"value":-5,"name":"lunch","keep":true}]);
+        let expected = json!([{"name":"breakfast","keep":false,"value":4,"cost":1.0},{"name":"lunch","keep":true,"value":-5,"cost":2.5}]);
+        let got = task(src, &data, 30, table).unwrap();
+        assert_eq!(
+            got,
+            json!({"total":-5,"first":expected[0],"prefix":[expected[0]],"names":["lunch"],"costs":[2.5],"all":expected})
+        );
+        let empty = task(src, &json!([]), 0, table).unwrap();
+        assert_eq!(
+            empty,
+            json!({"total":0,"first":null,"prefix":[],"names":[],"costs":[],"all":[]})
+        );
+    }
+}
+
+#[test]
+fn primitive_buffers_survive_projections_and_aliases() {
+    let src = "task test(xs:int[]) {
+        let copy = xs
+        return {all:xs, item:xs.get(1), total:copy.sum(), first:xs.take(2).sum(), min:copy.min(),max:xs.max()}
+    }";
+    assert_eq!(
+        task(src, &json!([2, -3, 5]), 0, false).unwrap(),
+        json!({"all":[2,-3,5],"item":-3,"total":4,"first":-1,"min":-3,"max":5})
+    );
+    let flags = "task test(xs:bool[]) {
+        let count = 0
+        for x in xs { if not x { count += 1 } }
+        return {all:xs,first:xs.take(1),item:xs.get(0),count}
+    }";
+    assert_eq!(
+        task(flags, &json!([false, true]), 2, false).unwrap(),
+        json!({"all":[false,true],"first":[false],"item":false,"count":1})
+    );
+}

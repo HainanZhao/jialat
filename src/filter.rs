@@ -1,6 +1,6 @@
 // Resolve simple, pure predicates once before entering an interpreted
 // comprehension. All other expressions use normal short-circuit evaluation.
-use crate::{runtime::Data, syntax::Expr};
+use crate::{rows::Column, runtime::Data, syntax::Expr};
 use std::collections::HashMap;
 
 type Predicate<'a> = Box<dyn Fn(usize) -> bool + 'a>;
@@ -42,16 +42,13 @@ pub fn predicate<'a>(
                 if !matches!(obj.as_ref(),Var(n) if n==name) {
                     return None;
                 }
-                let column = rows.column(key);
-                match r.as_ref() {
-                    Str(text) => compare(
-                        op,
-                        move |i| rows.cell(i, column).as_str().unwrap(),
-                        text.as_str(),
-                    ),
-                    Int(n) => compare(op, move |i| rows.cell(i, column).as_i64().unwrap(), *n),
-                    Num(n) => compare(op, move |i| rows.cell(i, column).as_f64().unwrap(), *n),
-                    Bool(b) => compare(op, move |i| rows.cell(i, column).as_bool().unwrap(), *b),
+                match (rows.data(rows.column(key)), r.as_ref()) {
+                    (Column::Text(v), Str(text)) => {
+                        compare(op, move |i| v[i].as_str(), text.as_str())
+                    }
+                    (Column::Int(v), Int(n)) => compare(op, move |i| v[i], *n),
+                    (Column::Float(v), Num(n)) => compare(op, move |i| v[i], *n),
+                    (Column::Bool(v), Bool(b)) => compare(op, move |i| v[i] != 0, *b),
                     _ => None,
                 }
             }
@@ -61,8 +58,10 @@ pub fn predicate<'a>(
             let Data::Table(rows) = values else {
                 return None;
             };
-            let column = rows.column(key);
-            Some(Box::new(move |i| rows.cell(i, column).as_bool().unwrap()))
+            let Column::Bool(values) = rows.data(rows.column(key)) else {
+                return None;
+            };
+            Some(Box::new(move |i| values[i] != 0))
         }
         _ => None,
     }
