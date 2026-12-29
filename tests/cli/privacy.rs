@@ -665,6 +665,62 @@ fn a_secret_stored_as_a_name_and_value_pair_is_withheld() {
             format!("| name | setting |\n|---|---|\n| DB_PASSWORD | {pw} |\n"),
         ),
         (
+            "a.json",
+            format!(r#"{{"name":"DB_PASSWORD","meta":{{"a":1}},"value":"{pw}"}}"#),
+        ),
+        (
+            "a.json",
+            format!(
+                r#"{{"name":"DB_PASSWORD","note":"{}","value":"{pw}"}}"#,
+                "x ".repeat(400)
+            ),
+        ),
+        (
+            "a.yaml",
+            format!("- name: DB_PASSWORD\n  tags:\n    - a\n  value: {pw}\n"),
+        ),
+        (
+            "a.json",
+            format!(r#"{{"name":"DB_PASSWORD_PROD","value":"{pw}"}}"#),
+        ),
+        (
+            "a.yaml",
+            format!("- name: MYSQL_ROOT_PASS\n  value: {pw}\n"),
+        ),
+        ("a.conf", format!("MYSQL_ROOT_PASS={pw}\n")),
+        ("a.conf", format!("DB_PASSWORD_PROD={pw}\n")),
+        ("a.json", format!(r#"{{"SecretString":"{pw}"}}"#)),
+        ("a.json", format!(r#"[["DB_PASSWORD","{pw}"]]"#)),
+        ("a.txt", format!("FROM x\nENV DB_PASSWORD {pw}\n")),
+        (
+            "a.csv",
+            format!("user,password\n{}b,{pw}\n", "a,\n".repeat(30)),
+        ),
+        ("a.py", format!("os.environ[\"DB_PASSWORD\"] = \"{pw}\"\n")),
+        ("a.py", format!("env = [(\"DB_PASSWORD\", \"{pw}\")]\n")),
+        ("a.js", format!("cfg.set(\"db.password\", \"{pw}\")\n")),
+        ("a.go", format!("m[\"password\"] = \"{pw}\"\n")),
+        (
+            "a.toml",
+            format!("a = \"Ann <ann@example.org>\"\nb = \"bob@example.org:{pw}\"\n"),
+        ),
+        (
+            "a.toml",
+            format!("a = \"Ann <ann@example.org>\"\npassword = \"{pw}\"\n"),
+        ),
+        (
+            "a.json",
+            format!(r#"{{"label":"DB password","text":"{pw}"}}"#),
+        ),
+        (
+            "a.json",
+            format!(r#"{{"id":"db_password","value":"{pw}"}}"#),
+        ),
+        (
+            "a.json",
+            format!(r#"[1,{{"name":"password","content":"{pw}"}}]"#),
+        ),
+        (
             "a.ts",
             format!("const env = [{{ name: \"DB_PASSWORD\", value: \"{pw}\" }}];"),
         ),
@@ -696,4 +752,13 @@ fn a_secret_stored_as_a_name_and_value_pair_is_withheld() {
     let src = "type R = { name: string, value: string }\ntask t(rows: R[]) { return rows.map(r => r.value) }";
     let err = invoke(&["run", "-", "--args", &rows], src, false);
     assert!(!err.to_string().contains(&pw), "{err}");
+}
+
+#[test]
+fn an_author_address_does_not_hide_the_whole_document() {
+    let ws = Workspace::new();
+    let text = "[package]\nname = \"demo\"\nauthors = [\"Ann <ann@example.org>\"]\n";
+    ws.write("Demo.toml", text);
+    let page = run(&["eval", "repo.read(\"Demo.toml\").text", "--root", ws.path()]);
+    assert_eq!(page, text.replace("ann@example.org", "[redacted]"));
 }

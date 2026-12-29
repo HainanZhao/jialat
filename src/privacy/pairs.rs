@@ -9,13 +9,16 @@ use std::sync::LazyLock;
 const NAMES: &str = concat!(
     r"(?:password|passwd|passphrase|pwd|secret|token|api[_ .-]?key|",
     r"access[_ .-]?key(?:[_ .-]?id)?|private[_ .-]?key|secret[_ .-]?key|authorization|cookie|",
-    r"session[_ .-]?id|connection[_ .-]?string|database[_ .-]?url)"
+    r"session[_ .-]?id|connection[_ .-]?string|database[_ .-]?url|",
+    r"(?:db|sql|root|user|admin|login|smtp|mail|ftp|redis|mongo|pg|postgres)[_.-]?pass)",
+    r"(?:[_.-](?:prod|production|live|stage|staging|dev|test|old|new|primary|[0-9]+))?"
 );
 const NAME_KEY: &str = r"(?:name|key|field|param|parameter|variable|property|setting)";
 const QUOTE: &str = r#"[\\"']*"#;
 // How far apart the two halves of one entry can be.
-const SPAN: usize = 512;
+const SPAN: usize = 4096;
 
+static ANY: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i-u){NAMES}")).unwrap());
 static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(r"(?i-u){NAMES}$")).unwrap());
 static NAMED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
@@ -25,7 +28,20 @@ static NAMED: LazyLock<Regex> = LazyLock::new(|| {
 });
 static VALUE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"(?i-u)value{QUOTE}[ \t]*[:=][ \t]*")).unwrap());
-static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[{}]|(?:^|\n)[ \t]*-[ \t]").unwrap());
+// A quoted name next to a quoted value: m["password"] = "...", set("token", "...").
+static BESIDE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?i){NAMES}\\*["'`]\s*(\]\s*=|=>|,)\s*\\*["'`]([^"'`\\\r\n]+)"#
+    ))
+    .unwrap()
+});
+// ENV DB_PASSWORD ..., setx DB_PASSWORD ..., or a two-column listing.
+static SPACED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?im)^[ \t]*(?:[a-z]+[ \t]+)?[\w.-]*{NAMES}[ \t]+(\S+)[ \t]*\r?$"
+    ))
+    .unwrap()
+});
 static ELEMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
         r"(?i)<[\w:.-]*{NAMES}(?:[ \t\r\n][^<>]*)?>\s*(?:<!\[CDATA\[\s*)?([^<>]*[^<>\s])[^<>]*(?:\]\]>\s*)?</"
@@ -95,22 +111,51 @@ fn assigned(rest: &str, code: bool) -> bool {
     literal(&bare[..end])
 }
 
+// Whether text between two fields leaves the entry they would share. Braces
+// must balance, and a list dash must not sit left of the entry's own fields.
+fn separate(between: &str, column: usize) -> bool {
+    let mut depth = 0i32;
+    for b in between.bytes() {
+        depth += i32::from(b == b'{') - i32::from(b == b'}');
+        if depth < 0 {
+            return true;
+        }
+    }
+    depth != 0
+        || between.split('\n').skip(1).any(|line| {
+            let body = line.trim_start_matches([' ', '\t']);
+            line.len() - body.len() < column && (body.starts_with("- ") || body == "-")
+        })
+}
+
 fn entry(text: &str, code: bool) -> bool {
     NAMED.find_iter(text).any(|hit| {
         // The match can include one byte of the next token.
-        let end = hit.end() - usize::from(!text[hit.start()..hit.end()].ends_with(['"', '\'']));
+        let end = hit.end() - usize::from(!hit.as_str().ends_with(['"', '\'']));
         let end = text.floor_char_boundary(end);
+        let line = text[..hit.start()].rfind('\n').map_or(0, |i| i + 1);
+        let column = hit.start() - line;
         let after = &text[end..text.floor_char_boundary((end + SPAN).min(text.len()))];
-        if let Some(v) = VALUE.find(after) {
-            if !ITEM.is_match(&after[..v.start()]) && assigned(&text[end + v.end()..], code) {
-                return true;
-            }
+        if VALUE.find_iter(after).any(|v| {
+            !separate(&after[..v.start()], column) && assigned(&text[end + v.end()..], code)
+        }) {
+            return true;
         }
         let from = text.ceil_char_boundary(hit.start().saturating_sub(SPAN));
         let before = &text[from..hit.start()];
-        VALUE.find_iter(before).last().is_some_and(|v| {
-            !ITEM.is_match(&before[v.end()..]) && assigned(&before[v.end()..], code)
-        })
+        VALUE
+            .find_iter(before)
+            .any(|v| !separate(&before[v.end()..], column) && assigned(&before[v.end()..], code))
+    })
+}
+
+fn beside(text: &str) -> bool {
+    BESIDE.captures_iter(text).any(|m| {
+        if m[1].starts_with(']') {
+            literal(&m[2])
+        } else {
+            mixed(&m[2])
+        }
     })
 }
 
@@ -179,7 +224,6 @@ fn table(text: &str) -> bool {
                 !l.bytes()
                     .all(|b| matches!(b, b'-' | b'+' | b'|' | b':' | b' ' | b'\r'))
             })
-            .take(20)
             .map(|l| cells(l, by))
             .take_while(|row| row.len() == head.len())
             .any(|row| {
@@ -225,42 +269,84 @@ fn pairs(text: &str) -> bool {
     })
 }
 
-pub(super) fn found(text: &str, code: bool) -> bool {
-    entry(text, code)
-        || text.contains("</")
-            && (ELEMENT.captures_iter(text).any(|m| literal(&m[1]))
-                || ELEMENTS.captures_iter(text).any(|m| literal(&m[1])))
-        || !code && table(text)
+// Fields such as label and text are too common to match in raw text. Look at
+// them only inside a document that parses.
+fn document(text: &str) -> bool {
+    fn walk(v: &Value) -> bool {
+        match v {
+            Value::Object(map) => object(map) || map.values().any(walk),
+            Value::Array(items) => list(items) || items.iter().any(walk),
+            _ => false,
+        }
+    }
+    text.trim_start().starts_with(['{', '['])
+        && serde_json::from_str(text).is_ok_and(|v: Value| walk(&v))
 }
 
-pub(super) fn object(map: &Map<String, Value>) -> bool {
-    let ends = |key: &str, names: &[&str]| {
-        let key = key.to_ascii_lowercase();
-        names.iter().any(|n| key.ends_with(n))
+pub(super) fn found(text: &str, code: bool) -> bool {
+    // Most text names no credential, so one scan settles it.
+    let Some(first) = ANY.find(text) else {
+        return false;
     };
-    let named = map.iter().any(|(k, v)| {
-        ends(
-            k,
-            &[
-                "name",
-                "key",
-                "field",
-                "param",
-                "parameter",
-                "variable",
-                "property",
-                "setting",
-            ],
-        ) && v.as_str().is_some_and(|s| NAME.is_match(s.trim()))
-    });
-    named
-        && map.iter().any(|(k, v)| {
-            ends(k, &["value"])
-                && match v {
-                    Value::String(s) => literal(s),
-                    // A small number is a count, such as a token limit.
-                    Value::Number(n) => n.to_string().len() >= 6,
-                    _ => false,
-                }
+    // No entry reaches back further than SPAN or the start of its line.
+    let line = text[..first.start()].rfind('\n').map_or(0, |i| i + 1);
+    let from = text
+        .ceil_char_boundary(first.start().saturating_sub(SPAN))
+        .min(line);
+    let near = &text[from..];
+    entry(near, code)
+        || beside(near)
+        || near.contains("</")
+            && (ELEMENT.captures_iter(near).any(|m| literal(&m[1]))
+                || ELEMENTS.captures_iter(near).any(|m| literal(&m[1])))
+        || !code
+            && (table(text) || SPACED.captures_iter(near).any(|m| mixed(&m[1])) || document(text))
+}
+
+const NAME_KEYS: [&str; 8] = [
+    "name",
+    "key",
+    "field",
+    "param",
+    "parameter",
+    "variable",
+    "property",
+    "setting",
+];
+
+pub(super) fn object(map: &Map<String, Value>) -> bool {
+    let named = |names: &[&str]| {
+        map.iter().any(|(k, v)| {
+            let k = k.to_ascii_lowercase();
+            names.iter().any(|n| k.ends_with(n))
+                && v.as_str().is_some_and(|s| NAME.is_match(s.trim()))
+        })
+    };
+    let strong = named(&NAME_KEYS);
+    if !strong && !named(&["label", "id", "title", "env"]) {
+        return false;
+    }
+    map.iter().any(|(k, v)| {
+        let k = k.to_ascii_lowercase();
+        let value = k.ends_with("value");
+        match v {
+            Value::String(s) if value && strong => literal(s),
+            Value::String(s) => {
+                (value || matches!(k.as_str(), "content" | "text" | "data" | "val" | "default"))
+                    && mixed(s)
+            }
+            // A small number is a count, such as a token limit.
+            Value::Number(n) => value && strong && n.to_string().len() >= 6,
+            _ => false,
+        }
+    })
+}
+
+pub(super) fn list(items: &[Value]) -> bool {
+    items
+        .windows(2)
+        .any(|w| match (w[0].as_str(), w[1].as_str()) {
+            (Some(name), Some(value)) => NAME.is_match(name.trim()) && mixed(value),
+            _ => false,
         })
 }

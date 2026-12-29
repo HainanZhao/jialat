@@ -144,11 +144,13 @@ pub fn path(name: &str) -> Result<()> {
 // Keep classification independent of output format. Match key names even
 // when the value is short or has no recognizable token prefix.
 const KEYS: &str = concat!(
-    r"(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_ -]?key(?:[_ -]?id)?|",
+    r"(?:password|passwd|passphrase|pwd|secret(?:[_ -]?string)?|token|api[_ -]?key|access[_ -]?key(?:[_ -]?id)?|",
     r"private[_ -]?key|authorization|cookie|session[_ -]?id|connection[_ -]?string|",
     r"database[_ -]?url|ssn|social[_ -]?security(?:[_ -]?number)?|passport(?:[_ -]?number)?|",
     r"credit[_ -]?card(?:[_ -]?number)?|card[_ -]?number|cvv|phone(?:[_ -]?number)?|",
-    r"email(?:[_ -]?address)?|date[_ -]?of[_ -]?birth|dob|home[_ -]?address|full[_ -]?name)"
+    r"email(?:[_ -]?address)?|date[_ -]?of[_ -]?birth|dob|home[_ -]?address|full[_ -]?name|",
+    r"(?:db|sql|root|user|admin|login|smtp|mail|ftp|redis|mongo|pg|postgres)[_-]?pass)",
+    r"(?:_(?:prod|production|live|stage|staging|dev|test|old|new|primary|[0-9]+))?"
 );
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i-u){KEYS}$")).unwrap());
 static LABEL: LazyLock<Regex> = LazyLock::new(|| {
@@ -402,6 +404,9 @@ fn check_value(data: &Value, origin: Origin) -> Result<()> {
             }
         }
         Value::Array(items) => {
+            if pairs::list(items) {
+                return Err(Blocked::new("sensitiveField").into());
+            }
             for item in items {
                 check_value(item, origin)?;
             }

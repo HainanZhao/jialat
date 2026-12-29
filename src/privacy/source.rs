@@ -178,7 +178,6 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
         Err(e) => e,
     };
     if strict()
-        || !matches!(origin(path), Origin::Source(_))
         || raw.contains('\x1b')
         || raw.contains("\\u00")
         || !error
@@ -194,11 +193,19 @@ pub fn screen(path: &str, raw: String) -> Result<View> {
     } else {
         vec![]
     };
+    // In documents and configuration, hide only an address written as
+    // "Name <address>". Text beside any other address could be its password.
+    let source = matches!(origin(path), Origin::Source(_));
+    let bracketed =
+        |e: &Range<usize>| raw[..e.start].ends_with('<') && raw[e.end..].starts_with('>');
+    if !source && !emails.iter().all(bracketed) {
+        return Err(error);
+    }
     let mut spans: Vec<Range<usize>> = Vec::new();
     let mut literals = Vec::new();
     let mut start = 0;
     let mut context = Context::new(&raw, origin(path));
-    for hit in LABEL.find_iter(&raw) {
+    for hit in LABEL.find_iter(&raw).filter(|_| source) {
         if hit.start() < start || context.declaration(hit) {
             continue;
         }
