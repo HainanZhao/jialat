@@ -8,7 +8,6 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Optional, TypedDict
 
 from .helpers import Helpers, Recoverable
 from ..harness.client import Error
@@ -17,9 +16,13 @@ from ..harness.oracle import Result, parse
 
 SAMPLE_SECONDS = 0.02
 OBSERVATION_GRACE = 1.0
+# Leave room for write_json. The CLI receives the value as one argument, and
+# macOS limits all arguments of a process to 1 MiB.
+FRAME_BYTES = 512 * 1024
 WORKER = Path(__file__).with_name("worker.py").resolve()
 EXCEPTIONS = {"TypeError", "KeyError", "IndexError", "NameError", "AttributeError",
-              "ValueError", "OverflowError", "PermissionError", "ImportError", "ZeroDivisionError"}
+              "ValueError", "OverflowError", "PermissionError", "ImportError", "ZeroDivisionError",
+              "ModuleNotFoundError", "AssertionError", "RecursionError", "StopIteration"}
 
 
 class Unavailable(RuntimeError):
@@ -32,20 +35,6 @@ class InvalidFrame(Exception):
 
 def failure(message, code=1, phase="execute"):
     return Result(code, b"", encode(dict(phase=phase, error=message)))
-
-
-def python_type(value, depth=0):
-    if depth > 12:
-        raise InvalidFrame
-    if isinstance(value, str) and value in ("str", "bool", "int"):
-        return {"str": str, "bool": bool, "int": int}[value]
-    if isinstance(value, list) and len(value) == 2 and value[0] == "optional":
-        return Optional[python_type(value[1], depth+1)]
-    if isinstance(value, list) and len(value) == 1:
-        return list[python_type(value[0], depth+1)]
-    if isinstance(value, dict) and all(k.isidentifier() and not k.startswith("_") for k in value):
-        return TypedDict("Row", {k: python_type(v, depth+1) for k, v in value.items()})
-    raise InvalidFrame
 
 
 def bounded_line(frame):
@@ -86,7 +75,7 @@ class Channel:
                     return
                 raise InvalidFrame
             self.buf.extend(chunk)
-            if len(self.buf) > 16384:
+            if len(self.buf) > FRAME_BYTES:
                 raise InvalidFrame
         if final:
             raise InvalidFrame
@@ -153,14 +142,15 @@ def exchange(channel, host, source, inputs, inspect, limit):
                 if op == "repo.json":
                     if set(args) != {"path", "schema"}:
                         raise InvalidFrame
-                    result = bridge.json(args["path"], python_type(args["schema"]))
+                    result = bridge.json(args["path"], args["schema"])
                 else:
                     result = bridge.request(op, args)
             except Recoverable as error:
-                # The worker can catch the category or propagate a ticket.
-                # Only the parent may supply the actual diagnostic.
+                # A script can read the code and message, as in JIALAT's catch.
+                # A ticket stands for an uncaught failure, so that only the
+                # parent supplies the reported diagnostic.
                 failures[calls] = error.diagnostic
-                channel.send(["error", error.code, calls])
+                channel.send(["error", error.code, calls, error.diagnostic["error"]])
             else:
                 channel.send(["value", result])
             continue

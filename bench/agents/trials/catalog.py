@@ -3,15 +3,15 @@ import inspect
 from pathlib import Path
 import subprocess
 
-from ..harness.bridge import METHODS
-from ..harness.client import Client
 from ..harness.fixtures import encode
 from ..harness.host import ENV, MODULE
 from ..harness.oracle import parse
 from ..harness.replay import ROOT
+from .helpers import METHODS
+from .surface import Surface
 
 PYTHON = {
-    "repo.read": ("read", "json"), "repo.search": ("search", "count"),
+    "repo.read": ("read", "json"), "repo.search": ("matches", "search", "count"),
     "repo.log": ("log",), "repo.files": ("files",), "out.writeJson": ("write_json",),
     "tool.run": ("run",), "git.changed": ("changed",), "project.test": ("test",),
     "git.plan": ("plan",), "git.propose": ("propose",), "issues.search": ("search_issues",),
@@ -88,11 +88,14 @@ def prompt(binary, case, language):
         data = tools(op, *flags)
         if op not in ("repo.read", "repo.search") or language == "jialat":
             fields.update(data["types"] if "types" in data else legacy_fields(binary, op, flags))
+        elif op == "repo.search":
+            fields["Hit"] = data.get("types", {}).get("Hit", "{ path: string, line: int, column: int, text: string }")
         if language == "python":
             for method in PYTHON[op]:
-                sig = str(inspect.signature(getattr(Client, method)))
+                sig = str(inspect.signature(getattr(Surface, method)))
                 sig = sig.replace("self, ", "").replace("(self)", "()")
-                catalog.append("client." + method + sig.replace("bench.agents.harness.client.", ""))
+                catalog.append("client." + method + sig.replace("bench.agents.harness.client.", "")
+                               .replace("bench.agents.trials.surface.", "").replace("typing.", ""))
         else:
             catalog.append(op + (data["methods"][op] if flags else data[handle][name]))
     if language == "jialat":
@@ -102,9 +105,9 @@ def prompt(binary, case, language):
         for handle in ("text", "json"):
             catalog.extend(f"{handle}.{k}{v}" for k, v in builtins[handle].items())
     if language == "python":
-        catalog.append("Recoverable failures raise HelperError with a code. Prints are discarded.")
+        catalog.append("Recoverable failures raise HelperError with .code and .message. Prints are discarded.")
         if "repo.read" in case.grants:
-            catalog.append("Use typing.Optional[T] for nullable values. All declared keys are required.")
+            catalog.append("Use typing.Optional[T] for nullable values. Declare optional keys in a TypedDict with total=False.")
         if fields:
             catalog.append("Records are dictionaries. T[] means a list and T? permits None.")
     for name, shape in sorted(fields.items()):

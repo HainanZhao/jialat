@@ -387,6 +387,77 @@ def solve(c,args): return c.json("report.json",Row)
         from bench.agents.harness.replay import digest
         self.assertEqual(REVIEWED_SEARCH, "sha256:" + digest(template("issues.search").encode()))
 
+    def test_large_reports_can_be_written(self):
+        case = fixture("D13", False)
+        rows = ["name \"%d\"" % i for i in range(9000)]
+        case.output = {"big.json": json.dumps(rows, separators=(",", ":")).encode()}
+        with Host(BINARY, case) as host:
+            (host.out / "big.json").unlink()
+            source = """def solve(c,args):
+    return c.write_json("big.json", ['name "%d"' % i for i in range(9000)])"""
+            result = sandbox.execute(host, source)
+            self.assertEqual((result.code, result.out), (0, b'"big.json"\n'), result.err)
+            self.assertEqual(json.loads((host.out / "big.json").read_bytes()), rows)
+
+    def test_caught_errors_carry_the_message(self):
+        source = '''def solve(c,args):
+    out = []
+    for path, kind in [("missing.txt", int), ("report.json", int)]:
+        try: c.json(path, kind)
+        except HelperError as e: out.append([e.code, e.message, str(e) == e.message])
+    return out'''
+        missing, wrong = self.answer(fixture("D12", False), source)
+        self.assertEqual((missing[0], missing[2]), ("IOError", True))
+        self.assertIn("missing.txt", missing[1])
+        self.assertEqual(wrong, ["DecodeError", "$: expected int", True])
+
+    def test_schemas_cover_the_types_a_script_can_declare(self):
+        case = fixture("D12", False)
+        data = {"ratio": 1, "tags": {"x-y": 2}, "kind": "new", "raw": [1, "a"], "my-key": "k"}
+        case.files["report.json"] = json.dumps(data).encode()
+        source = '''from __future__ import annotations
+from typing import Any, Dict, Literal, TypedDict
+class Base(TypedDict):
+    ratio: float
+    tags: Dict[str, int]
+    kind: Literal["new", "old"]
+    raw: Any
+class Row(Base, total=False):
+    note: str
+Full = TypedDict("Full", {"my-key": str, **Row.__annotations__}, total=False)
+def solve(c,args): return c.json("report.json", Full)
+'''
+        self.assertEqual(self.answer(case, source), dict(data, ratio=1.0))
+        strict = source.replace('"my-key": str, ', "")
+        self.assertIn(b"unknown field my-key", self.execute(case, strict).err)
+        for key, value in [("ratio", True), ("ratio", "1"), ("kind", "newer"), ("tags", {"a": 1.5})]:
+            case.files["report.json"] = json.dumps(dict(data, **{key: value})).encode()
+            self.assertNotEqual(self.execute(case, source).code, 0, key)
+
+    def test_missing_required_field_is_named(self):
+        case = fixture("D12", False)
+        case.files["report.json"] = b'{"a":1}'
+        source = "from typing import TypedDict\nclass R(TypedDict):\n    a: int\n    b: int\n" \
+                 "def solve(c,args): return c.json('report.json', R)"
+        self.assertIn(b"$.b", self.execute(case, source).err)
+
+    def test_common_modules_load_after_isolation(self):
+        source = '''def solve(c,args):
+    import csv, textwrap, hashlib, base64, datetime, io, uuid, enum, urllib.parse
+    row = next(csv.reader(io.StringIO("a,b")))
+    day = datetime.datetime.strptime("2026-01-02", "%Y-%m-%d").day
+    return [row, day, hashlib.sha256(b"").hexdigest()[:6]]'''
+        self.assertEqual(self.answer(fixture("D01", False), source), [["a", "b"], 2, "e3b0c4"])
+
+    def test_matches_returns_every_hit_like_a_script_loop(self):
+        case = fixture("D01", False)
+        case.files = {"src/a.ts": b"TODO 1\n" * 70 + b"todo\n"}
+        source = '''def solve(c,args):
+    hits = c.matches("TODO", "src/**/*.ts")
+    return [len(hits), hits[69], len(c.matches("[tT]odo|TODO", regex=True))]'''
+        self.assertEqual(self.answer(case, source), [
+            70, {"path": "src/a.ts", "line": 70, "column": 1, "text": "TODO 1"}, 71])
+
     def test_bulk_export_cannot_grant_writes_or_bypass_screening(self):
         case = fixture("D12", False)
         source = '''def solve(c,args):
