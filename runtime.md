@@ -166,13 +166,22 @@ jialat examples/build.jlt --root ./build --deadline-ms 35000 --max-calls 3 --max
   deadline. An expired run exits 1 with an error and no answer. `ask` and
   `wait` retain their fixed error responses. Per-operation timeouts still
   apply. A blocked final stdout write is outside this deadline.
+- `--max-memory-mib N` requests a peak resident memory check on macOS and
+  Linux. For example, `jialat examples/health.jlt --os --max-memory-mib 128`
+  sets a threshold of 128 MiB for the CLI process, including the compiler.
+  It excludes child processes. The watchdog checks the OS high-water mark
+  about every 5 ms, before granted methods and before returning an answer.
+  A run can overshoot the threshold or exhaust memory between checks.
+  Exceeding the threshold or requesting an unavailable monitor fails the run
+  with no answer. The threshold must be a positive whole number. Omitting
+  the flag disables this check.
 - `--max-calls` caps attempts to use granted methods across the task and its
   helpers. It defaults to 10,000. Pure text and JSON operations cost no calls.
 - `--max-processes` caps external launch attempts across all adapters, including
   Git validation and multi-command operations. The default is 128. Zero denies
   external launches. Child programs can still create their own processes.
 - Budget failures bypass script error handlers. Earlier writes or external
-  effects can persist. Deadline cancellation can interrupt a write or remote
+  effects can persist. Watchdog cancellation can interrupt a write or remote
   change. Inspect the destination before retrying. The watchdog is a backstop
   for trusted scripts. It cannot guarantee hard real-time termination during
   OS process creation, uninterruptible kernel work or blocked error output.
@@ -366,7 +375,7 @@ python3 tools/acceptance.py target/release/jialat
 
 On Windows the native Cargo build produces `target\release\jialat.exe`. The optional [acceptance driver](tools/acceptance.py) uses Python's standard library to run the child with an empty PATH and check its answers. The [Rust integration tests](tests/cli.rs) also clear PATH, including checks for malformed data, rejected access, links on Unix, previews, ignore rules, input over stdin and a generated function called twice with different arguments.
 
-The prototype has no global execution deadline or memory budget. Use trusted scripts and inputs.
+Use trusted scripts and inputs. [Run limits](#bound-a-run) are optional and do not isolate a script or its child processes from the host.
 
 ### Test the installed CLI locally
 

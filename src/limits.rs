@@ -26,7 +26,28 @@ pub fn charge_launch() -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn peak_bytes() -> Option<u64> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: the pointer is writable for one rusage. Only read the output
+    // on success, when getrusage has initialized the resource statistics.
+    let peak = unsafe {
+        if libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) != 0 {
+            return None;
+        }
+        (*usage.as_ptr()).ru_maxrss
+    };
+    let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
+    u64::try_from(peak).ok()?.checked_mul(unit)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn peak_bytes() -> Option<u64> {
+    None
+}
+
 struct Run {
+    memory: Option<u64>,
     deadline: Option<Instant>,
     operation: &'static str,
     #[cfg(unix)]
@@ -35,6 +56,7 @@ struct Run {
 
 static RUN: Mutex<Run> = Mutex::new(Run {
     deadline: None,
+    memory: None,
     operation: "limit",
     #[cfg(unix)]
     active: None,
@@ -43,53 +65,103 @@ static RUN: Mutex<Run> = Mutex::new(Run {
 impl Run {
     fn check(&self) {
         if self.deadline.is_some_and(|until| Instant::now() >= until) {
-            // On Windows the job's kill-on-close policy covers runner exit.
-            #[cfg(unix)]
-            if let Some(group) = self.active {
-                use rustix::process::{kill_process_group, Signal};
-                let _ = kill_process_group(group, Signal::KILL);
-            }
-            let error = if self.operation == "limit" {
-                "run deadline exceeded"
-            } else {
-                "no answer"
-            };
-            eprintln!(
-                "{}",
-                serde_json::json!({"phase":self.operation,"error":error})
-            );
-            std::process::exit(1);
+            self.stop("run deadline exceeded");
         }
+        if let Some(max) = self.memory {
+            match peak_bytes() {
+                Some(n) if n <= max => (),
+                Some(_) => self.stop("run memory limit exceeded"),
+                None => self.stop("peak memory unavailable"),
+            }
+        }
+    }
+
+    fn stop(&self, reason: &str) -> ! {
+        // On Windows the job's kill-on-close policy covers runner exit.
+        #[cfg(unix)]
+        if let Some(group) = self.active {
+            use rustix::process::{kill_process_group, Signal};
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+        let error = if self.operation == "limit" {
+            reason
+        } else {
+            "no answer"
+        };
+        eprintln!(
+            "{}",
+            serde_json::json!({"phase":self.operation,"error":error})
+        );
+        std::process::exit(1);
     }
 }
 
-pub fn configure(cmd: &str, deadline: Option<&str>, launches: Option<&str>) -> Result<()> {
+pub fn configure(
+    cmd: &str,
+    deadline: Option<&str>,
+    memory: Option<&str>,
+    launches: Option<&str>,
+) -> Result<()> {
     if let Some(value) = launches {
         LAUNCHES.store(value.parse()?, Ordering::Relaxed);
     }
-    if let Some(value) = deadline {
-        let ms: u64 = value.parse()?;
-        ensure!((1..=86_400_000).contains(&ms), "invalid --deadline-ms");
-        let until = Instant::now() + Duration::from_millis(ms);
-        {
-            let mut run = RUN.lock().unwrap();
-            run.deadline = Some(until);
-            run.operation = match cmd {
-                "ask" => "ask",
-                "wait" => "wait",
-                _ => "limit",
-            };
-        }
-        // A polling check inside the interpreter could not interrupt blocked
-        // input or native compilation. The watchdog also covers those paths.
-        std::thread::Builder::new()
-            .name("deadline".into())
-            .spawn(move || {
-                std::thread::sleep(until.saturating_duration_since(Instant::now()));
-                RUN.lock().unwrap().check();
-            })?;
+    let memory = memory
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n > 0)
+                .and_then(|n| n.checked_mul(1024 * 1024))
+                .ok_or_else(|| anyhow::anyhow!("invalid --max-memory-mib"))
+        })
+        .transpose()?;
+    let deadline = deadline
+        .map(|value| -> Result<_> {
+            let ms: u64 = value.parse()?;
+            ensure!((1..=86_400_000).contains(&ms), "invalid --deadline-ms");
+            Ok(Instant::now() + Duration::from_millis(ms))
+        })
+        .transpose()?;
+    if memory.is_none() && deadline.is_none() {
+        return Ok(());
     }
+    {
+        let mut run = RUN.lock().unwrap();
+        run.deadline = deadline;
+        run.memory = memory;
+        run.operation = match cmd {
+            "ask" => "ask",
+            "wait" => "wait",
+            _ => "limit",
+        };
+        run.check();
+    }
+    // A polling check inside the interpreter could not interrupt blocked
+    // input or native compilation. Peak RSS retains short-lived spikes.
+    std::thread::Builder::new()
+        .name("limits".into())
+        .spawn(move || loop {
+            let remaining = deadline.map_or(Duration::MAX, |until| {
+                until.saturating_duration_since(Instant::now())
+            });
+            let delay = if memory.is_some() {
+                remaining.min(Duration::from_millis(5))
+            } else {
+                remaining
+            };
+            std::thread::sleep(delay);
+            let run = RUN.lock().unwrap();
+            if run.memory.is_none() && run.deadline.is_none() {
+                break;
+            }
+            run.check();
+        })?;
     Ok(())
+}
+
+// Check completed allocations before the next granted operation.
+pub fn checkpoint() {
+    RUN.lock().unwrap().check();
 }
 
 // Serialize success with expiry before committing the answer to stdout.
@@ -97,6 +169,7 @@ pub fn finish() {
     let mut run = RUN.lock().unwrap();
     run.check();
     run.deadline = None;
+    run.memory = None;
 }
 
 // Serialize process-group registration and reaping with the watchdog.

@@ -18,10 +18,11 @@ SSH as experimental until their integration tests pass on disposable hosts.
 - [x] Publish complete files without overwriting concurrent writers. Exercise failed writes and competing processes.
 - [x] Separate metadata and text waits. Test timeout, late creation, protected files and denied grants.
 - [x] Test extracted unsigned candidates and audit locked dependencies in [CI](.github/workflows/check.yml).
+- [x] Apply a host deadline and optional peak resident memory checks on macOS and Linux. Exercise nested allocations and prevent later writes after a budget failure.
 
 ### Before tagging a stable CLI
 
-1. **Bound each run.** Add a peak memory limit and verify cancellation during large nested allocations. Test uninterruptible filesystem calls on isolated hosts.
+1. **Bound each run.** Cover Windows memory monitoring. Measure watchdog overshoot under load and test host-enforced limits for children and uninterruptible filesystem calls on isolated hosts.
 2. **Verify correctness and privacy.** Compare native and interpreted outcomes across generated inputs. Exercise malformed source, deep records, file rotation, aliases and sensitive data in every adapter. Require controlled errors and no partial answers.
 3. **Test adapters independently.** Exercise cron conflicts and rollback on disposable hosts. Repeat the loopback SSH checks against an independent host. Document supported filesystems, missing sensors and platform-specific limitations.
 4. **Qualify a release.** Require a green Linux, Windows and macOS matrix for the exact commit. Verify the license and bundled dependency notices, sign packages, and check installation, upgrade and rollback on clean hosts. Keep a tested previous binary available.

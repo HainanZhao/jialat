@@ -49,6 +49,7 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --test-program PATH --project-root DIR [--test-args JSON_ARRAY] [--test-env NAMES] [--test-files GLOB] grants tests.
 --wait-ms N limits workspace waits across the run (default 30000, maximum 600000).
 --deadline-ms N bounds elapsed run time, including source and argument reads.
+--max-memory-mib N stops runs over a peak resident memory threshold (macOS and Linux).
 --max-calls N caps granted methods (default 10000).
 --max-processes N caps external launches (default 128).
 --max-steps N limits loop iterations and helper calls (default 1000000).
@@ -134,7 +135,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
             !matches!(cmd, "inspect" | "schema")
                 || matches!(
                     key.as_str(),
-                    "--require-permissions" | "--allow" | "--deadline-ms"
+                    "--require-permissions" | "--allow" | "--deadline-ms" | "--max-memory-mib"
                 ),
             "invalid {cmd} option {key}"
         );
@@ -143,6 +144,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 || matches!(
                     key.as_str(),
                     "--deadline-ms"
+                        | "--max-memory-mib"
                         | "--max-calls"
                         | "--wait-ms"
                         | "--max-steps"
@@ -158,6 +160,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 || matches!(
                     key.as_str(),
                     "--deadline-ms"
+                        | "--max-memory-mib"
                         | "--root"
                         | "--min-bytes"
                         | "--contains"
@@ -172,16 +175,16 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
                 .filter(|v| !v.starts_with("--"))
                 .context("missing wait value")?,
             "--require-permissions" | "--os" | "--compact" | "--allow-create" => String::new(),
-            "--deadline-ms" | "--max-calls" | "--max-processes" | "--wait-ms" | "--max-steps"
-            | "--tool-env" | "--test-env" | "--test-program" | "--test-args" | "--project-root"
-            | "--test-files" | "--reviewed" | "--git-client" | "--git-root" | "--tool"
-            | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron" | "--args"
-            | "--allow" | "--root" | "--write-root" | "--os-root" | "--temperature-file"
-            | "--cron-program" | "--crontab" | "--ssh-config" | "--ssh-client" | "--ssh-host" => {
-                args.next()
-                    .filter(|v| !v.starts_with("--"))
-                    .with_context(|| format!("missing value for {key}"))?
-            }
+            "--deadline-ms" | "--max-memory-mib" | "--max-calls" | "--max-processes"
+            | "--wait-ms" | "--max-steps" | "--tool-env" | "--test-env" | "--test-program"
+            | "--test-args" | "--project-root" | "--test-files" | "--reviewed" | "--git-client"
+            | "--git-root" | "--tool" | "--tool-args" | "--tool-cwd" | "--timeout-ms"
+            | "--install-cron" | "--args" | "--allow" | "--root" | "--write-root" | "--os-root"
+            | "--temperature-file" | "--cron-program" | "--crontab" | "--ssh-config"
+            | "--ssh-client" | "--ssh-host" => args
+                .next()
+                .filter(|v| !v.starts_with("--"))
+                .with_context(|| format!("missing value for {key}"))?,
             _ => bail!("unknown option {key}"),
         };
         ensure!(
@@ -192,6 +195,7 @@ fn execute(phase: &mut &'static str) -> Result<Option<Value>> {
     limits::configure(
         cmd,
         opts.get("--deadline-ms").map(String::as_str),
+        opts.get("--max-memory-mib").map(String::as_str),
         opts.get("--max-processes").map(String::as_str),
     )?;
     if cmd == "wait" {

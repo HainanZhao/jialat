@@ -29,6 +29,8 @@ def check(binary, node, root):
     def script(name, *flags, args=None, ask=False):
         cmd = [binary] + (["ask"] if ask else [])
         cmd += [EXAMPLES / f"{name}.jlt", "--deadline-ms", "20000", *flags]
+        if sys.platform in ("darwin", "linux"):
+            cmd += ["--max-memory-mib", "256"]
         if not ask:
             cmd.append("--require-permissions")
         if args is not None:

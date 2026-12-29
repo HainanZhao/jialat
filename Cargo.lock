@@ -542,6 +542,7 @@ dependencies = [
  "getrandom",
  "globset",
  "ignore",
+ "libc",
  "process-wrap",
  "regex",
  "regex-syntax",

@@ -2795,3 +2795,71 @@ fn deadline_preempts_retries_and_prevents_later_writes() {
     }
     assert_eq!(run(&["eval", "1", "--deadline-ms", "5000"]), 1);
 }
+
+#[test]
+fn memory_budget_rejects_invalid_thresholds() {
+    for invalid in ["0", "-1", "1.5", "18446744073709551615"] {
+        assert_eq!(
+            invoke(&["eval", "1", "--max-memory-mib", invalid], "", false)["error"],
+            "invalid --max-memory-mib"
+        );
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn memory_budget_stops_nested_allocations_before_later_effects() {
+    let out = Workspace::new();
+    let src = format!(
+        r#"let block = "{}"
+let items = [{}]
+let row = [block for i in items]
+let page = [row for i in items]
+let pages = [page for i in items]
+out.create("later.txt", "ok")
+return pages.count()"#,
+        "a".repeat(2048),
+        ["1"; 32].join(",")
+    );
+    let args = |limit| {
+        [
+            "run",
+            "-",
+            "--write-root",
+            out.path(),
+            "--allow-create",
+            "--max-memory-mib",
+            limit,
+            "--deadline-ms",
+            "10000",
+        ]
+    };
+    assert_eq!(
+        invoke(&args("32"), &src, false),
+        json!({"phase":"limit","error":"run memory limit exceeded"})
+    );
+    assert!(!out.0.join("later.txt").exists());
+    assert_eq!(invoke(&args("256"), &src, true), 32);
+    assert_eq!(fs::read(out.0.join("later.txt")).unwrap(), b"ok");
+}
+
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn memory_budget_preserves_restricted_errors() {
+    for cmd in ["ask", "wait"] {
+        assert_eq!(
+            invoke(&[cmd, "absent", "--max-memory-mib", "1"], "", false),
+            json!({"phase":cmd,"error":"no answer"})
+        );
+    }
+    assert_eq!(run(&["eval", "6 * 7", "--max-memory-mib", "256"]), 42);
+}
+
+#[test]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn unsupported_memory_monitoring_fails_closed() {
+    assert_eq!(
+        invoke(&["eval", "1", "--max-memory-mib", "64"], "", false),
+        json!({"phase":"limit","error":"peak memory unavailable"})
+    );
+}

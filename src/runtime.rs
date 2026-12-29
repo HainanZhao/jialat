@@ -653,6 +653,7 @@ impl<'a> Host<'a> {
             Method(n, m, args) => {
                 let inputs = args.iter().map(|x| self.eval(x)).collect::<Result<_>>()?;
                 if !matches!(n.as_str(), "text" | "json") {
+                    crate::limits::checkpoint();
                     self.grants.calls_left = self
                         .grants
                         .calls_left
