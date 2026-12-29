@@ -408,6 +408,13 @@ fn append(text: &mut String, piece: &str) -> Result<()> {
     text.push_str(piece);
     Ok(())
 }
+fn owned(value: Option<Value>) -> String {
+    let Some(Value::String(text)) = value else {
+        unreachable!("checked text argument")
+    };
+    text
+}
+
 fn join<'a>(values: impl IntoIterator<Item = &'a str>, separator: &str) -> Result<Value> {
     let mut text = String::new();
     for (index, piece) in values.into_iter().enumerate() {
@@ -828,12 +835,25 @@ impl<'a> Host<'a> {
                 toolkit::create(g.output.as_ref().unwrap(), path, text.as_bytes())?;
                 json!(path)
             }
-            ("Git", "plan" | "propose") => g.git.edit(
-                args[0].text(),
-                args[1].text(),
-                args[2].text(),
-                op == "propose",
-            )?,
+            ("Git", "plan" | "propose") => {
+                let mut args = args.into_iter().map(Data::value);
+                let mut edits = vec![crate::git::Edit {
+                    path: owned(args.next()),
+                    old: owned(args.next()),
+                    replacement: owned(args.next()),
+                }];
+                if let Some(Value::Array(also)) = args.next() {
+                    for mut row in also {
+                        let mut field = |name: &str| owned(Some(row[name].take()));
+                        edits.push(crate::git::Edit {
+                            path: field("path"),
+                            old: field("old"),
+                            replacement: field("replacement"),
+                        });
+                    }
+                }
+                g.git.edit(edits, op == "propose")?
+            }
             ("Git", "withdraw") => g.git.withdraw()?,
             ("Git", "branch") => g.git.branch()?,
             ("Git", "status") => g.git.status()?,

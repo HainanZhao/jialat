@@ -37,7 +37,9 @@ Every gate must pass on the same commit. Record the command and the result for e
 
 Items 1, 3, 4, 5, 6 and 7 can proceed in parallel. Run the held-back tasks once, on the release candidate. If they lead to a change, replace them before the next attempt.
 
-Not required for 0.3: edits across several files, retained output, imports, authenticated MCP servers, new scheduling backends and OS code-signing certificates.
+One proposal can now cover several files. The open task D09 needs it, so gate 1 could not pass without it.
+
+Not required for 0.3: retained output, imports, authenticated MCP servers, new scheduling backends and OS code-signing certificates.
 
 ### Agent workflow progress
 

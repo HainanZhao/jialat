@@ -5,7 +5,7 @@ use crate::{privacy, toolkit};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::ops::Range;
+use std::{collections::BTreeMap, ops::Range};
 
 fn hex(s: &str) -> bool {
     s.bytes()
@@ -20,40 +20,79 @@ pub(super) fn oid(raw: &str) -> Result<&str> {
     Ok(raw)
 }
 
-struct Tree {
-    // Git's NUL format preserves quoting, whitespace and executable modes.
-    entries: String,
-    slot: Range<usize>,
+const MAX_EDITS: usize = 20;
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub struct Edit {
+    pub path: String,
+    pub old: String,
+    pub replacement: String,
 }
 
-impl Tree {
-    fn locate(entries: String, name: &str, leaf: bool) -> Result<Self> {
-        let mut start = 0;
-        let mut slot = None;
-        ensure!(entries.ends_with('\0'), "missing Git tree entries");
-        for row in entries.split_terminator('\0') {
-            let (header, path) = row.split_once('\t').context("invalid Git tree entry")?;
-            if path == name {
-                ensure!(slot.is_none(), "ambiguous Git tree entry");
-                let (kind, id) = header.rsplit_once(' ').context("invalid Git object")?;
-                ensure!(
-                    if leaf {
-                        matches!(kind, "100644 blob" | "100755 blob")
-                    } else {
-                        kind == "040000 tree"
-                    },
-                    "expected ordinary tracked file without links"
-                );
-                let end = start + header.len();
-                slot = Some(end - oid(id)?.len()..end);
-            }
-            start += row.len() + 1;
+// Find an entry's object id. Git's NUL format preserves quoting, whitespace
+// and executable modes, so only this range changes when the tree is rewritten.
+fn locate(entries: &str, name: &str, leaf: bool) -> Result<Range<usize>> {
+    let mut start = 0;
+    let mut slot = None;
+    ensure!(entries.ends_with('\0'), "missing Git tree entries");
+    for row in entries.split_terminator('\0') {
+        let (header, path) = row.split_once('\t').context("invalid Git tree entry")?;
+        if path == name {
+            ensure!(slot.is_none(), "ambiguous Git tree entry");
+            let (kind, id) = header.rsplit_once(' ').context("invalid Git object")?;
+            ensure!(
+                if leaf {
+                    matches!(kind, "100644 blob" | "100755 blob")
+                } else {
+                    kind == "040000 tree"
+                },
+                "expected ordinary tracked file without links"
+            );
+            let end = start + header.len();
+            slot = Some(end - oid(id)?.len()..end);
         }
-        Ok(Self {
-            entries,
-            slot: slot.context("path missing from HEAD")?,
-        })
+        start += row.len() + 1;
     }
+    slot.context("path missing from HEAD")
+}
+
+fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+fn depth(dir: &str) -> usize {
+    if dir.is_empty() {
+        0
+    } else {
+        dir.split('/').count()
+    }
+}
+
+// Match every edit against the same original text. Overlapping edits have no
+// single meaning, so they are refused.
+fn apply(source: &str, edits: &[Edit]) -> Result<(Vec<usize>, String)> {
+    let mut found = vec![];
+    for edit in edits {
+        let at = position(source, &edit.old, &edit.replacement)
+            .with_context(|| format!("cannot edit {}", edit.path))?;
+        found.push(at);
+    }
+    let mut order: Vec<_> = found.iter().copied().zip(edits).collect();
+    order.sort_by_key(|(at, _)| *at);
+    let mut text = String::new();
+    let mut end = 0;
+    for (at, edit) in order {
+        ensure!(at >= end, "edits overlap in {}", edit.path);
+        text.push_str(&source[end..at]);
+        text.push_str(&edit.replacement);
+        end = at + edit.old.len();
+    }
+    text.push_str(&source[end..]);
+    Ok((found, text))
 }
 
 fn position(source: &str, old: &str, replacement: &str) -> Result<usize> {
@@ -86,22 +125,44 @@ impl Git {
         Ok(oid(output.trim_end())?.to_owned())
     }
 
-    pub fn edit(&self, path: &str, old: &str, replacement: &str, publish: bool) -> Result<Value> {
-        ensure!(
-            path.len() <= 512 && !path.contains(char::is_control),
-            "edit path exceeds limits or contains controls"
-        );
-        let parts = toolkit::checked_parts(path)?;
-        ensure!(parts.len() <= 24, "edit path exceeds 24 components");
-        ensure!(
-            old.len() + replacement.len() <= 2048,
-            "edit text exceeds 2048 bytes"
-        );
+    /// Plan or publish one change to any number of places in one commit.
+    /// Every edit is matched against HEAD, so their order has no effect.
+    pub fn edit(&self, mut edits: Vec<Edit>, publish: bool) -> Result<Value> {
+        ensure!(edits.len() <= MAX_EDITS, "more than {MAX_EDITS} edits");
+        let mut size = 0;
+        for edit in &edits {
+            ensure!(
+                edit.path.len() <= 512 && !edit.path.contains(char::is_control),
+                "edit path exceeds limits or contains controls"
+            );
+            let parts = toolkit::checked_parts(&edit.path)?;
+            ensure!(parts.len() <= 24, "edit path exceeds 24 components");
+            let length = edit.old.len() + edit.replacement.len();
+            ensure!(length <= 2048, "edit text exceeds 2048 bytes");
+            size += length;
+        }
+        ensure!(size <= 8192, "combined edit text exceeds 8192 bytes");
+        edits.sort();
         let base = self.object(&["rev-parse", "--verify", "HEAD^{commit}"], None)?;
         let root = std::fs::canonicalize(&self.root)?;
         let scope = root.to_str().context("expected a UTF-8 Git root")?;
-        let binding =
-            serde_json::to_vec(&("jialat-edit-v1", scope, &base, path, old, replacement))?;
+        let binding = match edits.as_slice() {
+            [e] => serde_json::to_vec(&(
+                "jialat-edit-v1",
+                scope,
+                &base,
+                &e.path,
+                &e.old,
+                &e.replacement,
+            ))?,
+            _ => {
+                let all: Vec<_> = edits
+                    .iter()
+                    .map(|e| (&e.path, &e.old, &e.replacement))
+                    .collect();
+                serde_json::to_vec(&("jialat-edits-v1", scope, &base, all))?
+            }
+        };
         let id = format!("{:x}", Sha256::digest(binding));
         if publish {
             ensure!(
@@ -109,47 +170,82 @@ impl Git {
                 "edit differs from approval or HEAD changed"
             );
         }
-        let mut trees = vec![];
-        let mut object = base.clone();
+        // Tree listings by directory. The root is the empty path.
+        let mut trees = BTreeMap::<String, String>::new();
         let mut total = 0;
-        for (index, part) in parts.iter().enumerate() {
-            let entries = self.invoke(&["ls-tree", "-z", &object], None, true)?;
-            total += entries.len();
-            ensure!(total <= 4 * 1024 * 1024, "edit tree exceeds 4 MiB");
-            let tree = Tree::locate(entries, part, index + 1 == parts.len())?;
-            object = tree.entries[tree.slot.clone()].to_owned();
-            trees.push(tree);
+        let mut written = BTreeMap::<String, Vec<u8>>::new();
+        let mut places = vec![];
+        for group in edits.chunk_by(|a, b| a.path == b.path) {
+            let path = &group[0].path;
+            let mut object = base.clone();
+            let mut dir = String::new();
+            let mut names = path.split('/').peekable();
+            while let Some(name) = names.next() {
+                if !trees.contains_key(&dir) {
+                    let entries = self.invoke(&["ls-tree", "-z", &object], None, true)?;
+                    total += entries.len();
+                    ensure!(total <= 4 * 1024 * 1024, "edit tree exceeds 4 MiB");
+                    trees.insert(dir.clone(), entries);
+                }
+                let slot = locate(&trees[&dir], name, names.peek().is_none())
+                    .with_context(|| format!("cannot edit {path}"))?;
+                object = trees[&dir][slot].to_owned();
+                dir = join(&dir, name);
+            }
+            let text = self.invoke(&["cat-file", "blob", &object], None, true)?;
+            privacy::file(path, &text)?;
+            let (found, changed) = apply(&text, group)?;
+            ensure!(
+                changed.len() <= 4 * 1024 * 1024,
+                "edited file exceeds 4 MiB"
+            );
+            privacy::file(path, &changed)?;
+            for (edit, at) in group.iter().zip(found) {
+                let prefix = &text[..at];
+                let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
+                let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
+                places.push(json!({"path":path,"line":line,"column":column,
+                                   "old":edit.old,"replacement":edit.replacement}));
+            }
+            written.insert(path.clone(), changed.into_bytes());
         }
-        let mut text = self.invoke(&["cat-file", "blob", &object], None, true)?;
-        privacy::file(path, &text)?;
-        let at = position(&text, old, replacement)?;
-        let prefix = &text[..at];
-        let line = prefix.bytes().filter(|&b| b == b'\n').count() + 1;
-        let column = prefix.rsplit('\n').next().unwrap().chars().count() + 1;
-        let plan = json!({"id":id,"base":base,"path":path,"line":line,"column":column,
-                          "old":old,"replacement":replacement});
+        let limit = if places.len() == 1 { 4096 } else { 16384 };
+        // The first edit keeps its own fields. A reviewer sees the rest in `also`.
+        let mut plan = places.remove(0);
+        plan["id"] = json!(id);
+        plan["base"] = json!(base);
+        plan["also"] = json!(places);
         privacy::value(&plan)?;
-        crate::json::bounded(&plan, 4096)?;
-        text.replace_range(at..at + old.len(), replacement);
-        ensure!(text.len() <= 4 * 1024 * 1024, "edited file exceeds 4 MiB");
-        privacy::file(path, &text)?;
+        crate::json::bounded(&plan, limit)?;
         if !publish {
             return Ok(plan);
         }
         // Objects written before the transaction are unreachable if a later
         // step fails. They can be collected by ordinary Git maintenance.
-        object = self.object(
-            &["hash-object", "-w", "--stdin", "--no-filters"],
-            Some(text.into_bytes()),
-        )?;
-        for mut tree in trees.into_iter().rev() {
-            tree.entries.replace_range(tree.slot, &object);
-            object = self.object(&["mktree", "-z"], Some(tree.entries.into_bytes()))?;
+        let mut objects = BTreeMap::new();
+        for (path, bytes) in written {
+            let args = ["hash-object", "-w", "--stdin", "--no-filters"];
+            objects.insert(path, (self.object(&args, Some(bytes))?, true));
         }
+        // Write the deepest directories first, so that a parent sees new ids.
+        let mut dirs: Vec<_> = trees.into_iter().collect();
+        dirs.sort_by_key(|(dir, _)| std::cmp::Reverse(depth(dir)));
+        for (dir, mut entries) in dirs {
+            for (path, (object, leaf)) in &objects {
+                let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+                if parent == dir && !path.is_empty() {
+                    let slot = locate(&entries, name, *leaf)?;
+                    entries.replace_range(slot, object);
+                }
+            }
+            let tree = self.object(&["mktree", "-z"], Some(entries.into_bytes()))?;
+            objects.insert(dir, (tree, false));
+        }
+        let tree = &objects[""].0;
         // Recreating a withdrawn draft within the same second must not
         // make its old receipt valid again.
         let message = format!("JIALAT proposed edit\n\nDraft: {:032x}", toolkit::nonce()?);
-        let commit = self.object(&["commit-tree", &object, "-p", &base, "-m", &message], None)?;
+        let commit = self.object(&["commit-tree", tree, "-p", &base, "-m", &message], None)?;
         let proposal = json!({"commit":commit,"receipt":format!("{id}:{commit}")});
         privacy::value(&proposal)?;
         // Check HEAD and acquire the draft name in one ref transaction.
@@ -196,4 +292,17 @@ fn never_remove_the_label_that_protects_a_hidden_literal() {
             .unwrap_err()
             .is::<privacy::Blocked>());
     }
+}
+
+#[test]
+fn edits_to_one_file_use_original_positions_and_cannot_overlap() {
+    let edit = |old: &str, replacement: &str| Edit {
+        path: "a".into(),
+        old: old.into(),
+        replacement: replacement.into(),
+    };
+    let (found, text) = apply("one two three", &[edit("three", "one"), edit("one", "1")]).unwrap();
+    assert_eq!((found, text.as_str()), (vec![8, 0], "1 two one"));
+    assert!(apply("abc", &[edit("ab", "x"), edit("bc", "y")]).is_err());
+    assert!(apply("abc", &[edit("ab", "x"), edit("ab", "y")]).is_err());
 }

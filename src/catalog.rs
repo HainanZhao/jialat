@@ -139,7 +139,12 @@ pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
         add(
             "Git",
             method,
-            vec![path(), string("old"), string("replacement")],
+            vec![
+                path(),
+                string("old"),
+                string("replacement"),
+                ("also", rec("FileEdit").list(), Some(Expr::List(vec![]))),
+            ],
             rec(result),
         );
     }
@@ -339,6 +344,7 @@ pub fn discover(filter: Option<&str>) -> Result<Value> {
             .map(|(key, ty, default)| {
                 let suffix = match default {
                     Some(Expr::Null) => " = null".into(),
+                    Some(Expr::List(_)) => " = []".into(),
                     Some(Expr::Str(s)) => format!(" = {s:?}"),
                     Some(Expr::Int(n)) => format!(" = {n}"),
                     Some(Expr::Bool(b)) => format!(" = {b}"),

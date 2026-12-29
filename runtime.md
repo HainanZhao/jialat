@@ -400,6 +400,18 @@ repository path, HEAD, file path or replacement invalidates approval.
   --allow git.propose --approve-edit "$id"
 ```
 
+Pass further edits in `also` to put them in the same commit. Both
+`git.plan` and `git.propose` accept it. The plan lists the remaining edits
+under `also`, and one approval covers exactly this set in any order.
+
+```
+let other = FileEdit { path: "src/b.ts", old: "LIMIT = 12", replacement: "LIMIT = 24" }
+return git.plan("src/a.ts", "LIMIT = 12", "LIMIT = 24", also: [other])
+```
+
+If any edit is missing, ambiguous, protected or overlaps another one, nothing
+is proposed. Edits to one file all match its original text.
+
 [Propose](examples/propose.jlt) returns `commit` and `receipt`. It creates
 `refs/jialat/edits/<id>` locally and verifies HEAD in the same Git transaction.
 Another proposal at that name blocks publication. The new commit uses a
@@ -427,6 +439,7 @@ must be tracked, ordinary UTF-8 text without NUL bytes. Sensitive paths,
 sensitive content before or after editing, links and unchanged replacements
 are refused. The path can have up to 24 components and 512 bytes. The old and
 new strings together can occupy 2,048 bytes within the 4,096-byte preview.
+A proposal holds up to 20 edits, 8,192 bytes of edit text and a 16 KiB preview.
 Each file version and the combined tree listings are limited to 4 MiB.
 Git objects from failed attempts may remain until Git garbage collection.
 

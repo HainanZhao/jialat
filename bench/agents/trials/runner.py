@@ -1,4 +1,6 @@
 """One fresh development trial. Only result metadata for the hidden fixture leaves the host."""
+import hashlib
+import json
 import math
 import re
 from pathlib import Path
@@ -19,7 +21,20 @@ from .catalog import contract, prompt
 ONCE = {"D04", "D14", "D15"}
 
 
+def approval(host):
+    """The id that git.plan returns for the two edits in D09. The host approves nothing else."""
+    edits = [[path, "LIMIT = 12", "LIMIT = 24"] for path in sorted(host.case.files)]
+    binding = ["jialat-edits-v1", str(host.repo), host.head, edits]
+    return hashlib.sha256(json.dumps(binding, ensure_ascii=False, separators=(",", ":"))
+                          .encode()).hexdigest()
+
+
 class TimedHost(Host):
+    def __init__(self, binary, case):
+        super().__init__(binary, case)
+        if case.task == "D09":
+            self.flags += ["--approve-edit", approval(self)]
+
     def start(self):
         self.deadline = time.monotonic() + 30
         self.limit = 1 if self.case.task in ONCE else 256

@@ -14,6 +14,12 @@ class Hit(TypedDict):
     text: str
 
 
+class FileEdit(TypedDict):
+    path: str
+    old: str
+    replacement: str
+
+
 class Surface(Client):
     def search(self, query: str, pattern: str = "**/*", regex: bool = False) -> dict:
         return self._request("repo.search", dict(query=query, pattern=pattern, regex=regex))
@@ -29,3 +35,9 @@ class Surface(Client):
 
     def test(self, targets: Optional[List[str]] = None, timeout_ms: int = 120000) -> dict:
         return self._request("project.test", dict(targets=targets, timeout=timeout_ms))
+
+    def plan(self, path: str, old: str, replacement: str, also: Optional[List[FileEdit]] = None) -> dict:
+        return self._request("git.plan", dict(path=path, old=old, replacement=replacement, also=also or []))
+
+    def propose(self, path: str, old: str, replacement: str, also: Optional[List[FileEdit]] = None) -> dict:
+        return self._request("git.propose", dict(path=path, old=old, replacement=replacement, also=also or []))

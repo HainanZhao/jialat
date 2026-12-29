@@ -1548,6 +1548,10 @@ fn permissions_constrain_helpers_and_cannot_grant_host_access() {
         "undeclared permission 'repo.read'. Write permissions { repo.files, repo.read }"
     );
     assert_eq!(
+        invoke(&inspect, &hidden.replace("repo.files", "repo.json"), false)["error"],
+        "unknown permission 'repo.json'. Write permissions { repo.files, repo.read }"
+    );
+    assert_eq!(
         invoke(
             &inspect,
             &hidden.replace("repo.files", "repo.files,repo.read"),
@@ -3098,6 +3102,59 @@ fn proposal_checks_approval_and_withdrawal_without_touching_the_checkout() {
     withdraw(&proposal, false);
     assert_eq!(git(&["rev-parse", &reference]).trim(), second["commit"]);
     withdraw(&second, true);
+    // Several edits form one commit. Their order does not affect approval.
+    let change = |path: &str, old: &str, new: &str| {
+        format!("FileEdit {{ path: {path:?}, old: {old:?}, replacement: {new:?} }}")
+    };
+    let several = |op: &str, also: &[String]| {
+        format!(
+            r#"git.{op}("src/-π file","first","1st",also:[{}])"#,
+            also.join(",")
+        )
+    };
+    let also = [
+        change("other", "original", "changed"),
+        change(name, "old", "new"),
+    ];
+    let swapped = [also[1].clone(), also[0].clone()];
+    let plan = evaluate(&several("plan", &also), &["--allow", "git.plan"], true);
+    assert_eq!(plan["also"].as_array().unwrap().len(), 2);
+    let flags = [
+        "--allow",
+        "git.propose",
+        "--approve-edit",
+        plan["id"].as_str().unwrap(),
+    ];
+    evaluate(&several("propose", &also[..1]), &flags, false);
+    let both = evaluate(&several("propose", &swapped), &flags, true);
+    let commit = both["commit"].as_str().unwrap();
+    assert_eq!(
+        git(&["show", &format!("{commit}:{name}")]),
+        "1st\r\nπnew!\r\n"
+    );
+    assert_eq!(git(&["show", &format!("{commit}:other")]), "changed");
+    assert!(git(&["ls-tree", commit, "--", name]).starts_with("100755 blob"));
+    assert_eq!(
+        git(&["diff", "--name-only", "HEAD", commit])
+            .lines()
+            .count(),
+        2
+    );
+    assert_eq!(git(&["status", "--porcelain"]), before);
+    withdraw(&both, true);
+    // One unusable edit refuses the whole proposal.
+    for (bad, reason) in [
+        (change("ambiguous", "aa", "x"), "ambiguous"),
+        (change("missing", "a", "x"), "cannot edit missing"),
+        (change(name, "irst", "x"), "overlap"),
+        (change("private", "hello", "x"), "privacy"),
+        (change("label", "X", "word="), "privacy"),
+    ] {
+        let failure = evaluate(&several("plan", &[bad]), &["--allow", "git.plan"], false);
+        assert!(failure.to_string().contains(reason), "{failure}");
+        assert!(!failure.to_string().contains("synthetic"));
+    }
+    assert!(git(&["for-each-ref", "refs/jialat"]).is_empty());
     git(&["commit", "-qm", "advance"]);
     evaluate(edit, &flags, false);
     assert!(git(&["for-each-ref", "refs/jialat"]).is_empty());

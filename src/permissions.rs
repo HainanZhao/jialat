@@ -43,15 +43,16 @@ pub fn check_header(declared: Option<&Policy>, required: &Policy, strict: bool) 
         ensure!(!strict, "missing permissions header");
         return Ok(());
     };
+    // Name the whole correct line, so that one retry is enough.
+    let line = || {
+        let keys: Vec<&str> = required.iter().map(String::as_str).collect();
+        format!("Write permissions {{ {} }}", keys.join(", "))
+    };
     for key in declared {
-        validate(key)?;
+        validate(key).map_err(|e| anyhow::anyhow!("{e}. {}", line()))?;
     }
     if let Some(missing) = required.difference(declared).next() {
-        let line: Vec<&str> = required.iter().map(String::as_str).collect();
-        anyhow::bail!(
-            "undeclared permission '{missing}'. Write permissions {{ {} }}",
-            line.join(", ")
-        )
+        anyhow::bail!("undeclared permission '{missing}'. {}", line())
     }
     if strict {
         if let Some(extra) = declared.difference(required).next() {

@@ -67,8 +67,11 @@ def check_json(value, schema, path="$", depth=0):
 # its own templates, because the reference replay depends on them.
 SEARCH = "query:string,pattern:string,regex:bool"
 FIND = "repo.search(query,inFiles:pattern,regex:regex)"
+EDIT = "path:string,old:string,replacement:string,also:FileEdit[]"
 METHODS = {
     **PINNED,
+    "git.plan": ("Git", EDIT, "git.plan(path,old,replacement,also:also)"),
+    "git.propose": ("Git", EDIT, "git.propose(path,old,replacement,also:also)"),
     "repo.search": ("ReadDir", SEARCH, FIND),
     "repo.search.count": ("ReadDir", SEARCH, FIND + ".count()"),
     "repo.search.all": ("ReadDir", SEARCH, FIND + ".map(h => h)"),

@@ -1,4 +1,5 @@
 mod edit;
+pub use edit::Edit;
 mod snapshot;
 use crate::{process, toolkit};
 use anyhow::{ensure, Context, Result};

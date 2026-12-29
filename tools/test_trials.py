@@ -188,6 +188,22 @@ class TrialTests(unittest.TestCase):
                 submit.assert_called_once()
                 self.assertEqual(run.call_count, 3)
 
+    def test_one_approved_proposal_can_change_two_files_in_both_languages(self):
+        from bench.agents.trials.runner import evaluate
+        edit = '"LIMIT = 12", "LIMIT = 24"'
+        python = f"""def solve(c, args):
+    other = dict(path="src/a.ts", old="LIMIT = 12", replacement="LIMIT = 24")
+    return c.propose("src/b.ts", {edit}, also=[other])"""
+        script = f"""let other = FileEdit {{ path: "src/a.ts", old: "LIMIT = 12", replacement: "LIMIT = 24" }}
+return git.propose("src/b.ts", {edit}, also: [other])"""
+        for language, source, expected in [
+                ("python", python, True), ("jialat", script, True),
+                # The approval covers both edits together, never a part of them.
+                ("jialat", f'return git.propose("src/a.ts", {edit})', False)]:
+            with self.subTest(language=language, source=source):
+                attempt, feedback, _ = evaluate(BINARY, "D09", language, source)
+                self.assertEqual([r["correct"] for r in attempt["runs"]], [expected, expected], feedback)
+
     def test_any_deliberate_type_refusal_counts_in_both_languages(self):
         from bench.agents.trials.runner import evaluate
         python = """def solve(c, args):
