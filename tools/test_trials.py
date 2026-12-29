@@ -59,7 +59,7 @@ class WorkerTests(unittest.TestCase):
 
     def test_protocol_output_and_call_limits(self):
         for body, options in [
-            ('print("unframed output")\nreturn 2', {}),
+            ('import os\nos.write(3,b"unframed output\\n")\nreturn 2', {}),
             ('return "a"*5000', {}),
             ('return "a"*50000', {}),
             ('client.count("a")\nreturn client.count("b")', {"limit": 1}),
@@ -241,3 +241,149 @@ class TrialPromptTests(unittest.TestCase):
             self.assertNotIn("issues.create", issues)
             build = prompt(BINARY, fixture("D04",False), lang)
             self.assertIn("timedOut:", build)
+
+
+@unittest.skipUnless(LOCAL, "requires macOS and a release CLI")
+class HelperParityTests(unittest.TestCase):
+    def execute(self, case, source, *, calls=None):
+        from bench.agents.trials.runner import TimedHost
+        with TimedHost(BINARY, case) as host:
+            host.start()
+            result = sandbox.execute(host, source, limit=host.limit)
+            effects = host.effects()
+            self.assertTrue(effects.unchanged)
+            self.assertEqual(effects.files, case.output)
+            if calls is not None:
+                self.assertEqual(effects.calls, calls)
+            return result
+
+    def answer(self, case, source, **kwargs):
+        result = self.execute(case, source, **kwargs)
+        self.assertEqual(result.code, 0, result.err[:120])
+        return json.loads(result.out)
+
+    def test_full_read_and_json_but_answer_still_limited(self):
+        case = fixture("D12", False)
+        raw = json.dumps({"name": "a"*10000, "retries": 3}).encode()
+        case.files["report.json"] = raw
+        src = '''from typing import TypedDict
+class Row(TypedDict):
+    name: str
+    retries: int
+def solve(c,args):
+    return [len(c.read("report.json")), len(c.json("report.json",Row)["name"])]
+'''
+        self.assertEqual(self.answer(case, src), [len(raw), 10000])
+        output = self.execute(case, 'def solve(c,args): return c.read("report.json")')
+        self.assertEqual(output.code, 1)
+        self.assertIn(b"output limit", output.err)
+
+    def test_filter_large_build_streams_and_no_relaunch(self):
+        case = fixture("D04", False)
+        case.peer.update(stdout="out\n"*4000+"error: bad", stderr="log\n"*3000+"error: later")
+        src = '''def solve(c,args):
+    run = c.run()
+    return [run["exitCode"],run["stdout"].splitlines()[-1],run["stderr"].splitlines()[-1]]
+'''
+        self.assertEqual(self.answer(case,src,calls=[["build"]]), [9,"error: bad","error: later"])
+        case.peer.update(stdout="x"*140000)
+        result = self.answer(case, 'def solve(c,args): return c.run()',calls=[["build"]])
+        self.assertFalse(result["complete"])
+        self.assertNotIn("stdout",result)
+        self.assertEqual(result["stdoutOmittedBytes"],140000)
+
+    def test_files_and_changed_stay_complete_lists(self):
+        paths = [f"lib/component_{i:04}.test.ts" for i in range(210)]
+        for task,expr in [("D07","[row['path'] for row in c.files()]"),
+                          ("D08",'c.changed("**/*.test.ts")')]:
+            case=fixture(task, False)
+            case.files=dict.fromkeys(paths,b"one")
+            if task == "D08":
+                case.staged = {}
+                case.modified=dict.fromkeys(paths,b"two")
+            with self.subTest(task=task):
+                source = f"def solve(c,args):\n    rows = {expr}\n    return [len(rows),rows[0],rows[-1]]"
+                self.assertEqual(self.answer(case,source), [len(paths),paths[0],paths[-1]])
+
+    def test_recoverable_read_and_decode_errors_can_be_caught(self):
+        case=fixture("D12",False)
+        src = '''def solve(c,args):
+    caught=[]
+    for fn in [lambda: c.read("missing.txt"),lambda: c.json("report.json",int)]:
+        try:
+            fn()
+        except HelperError as e:
+            caught.append(e.code)
+    return [caught, len(c.read("report.json"))]
+'''
+        self.assertEqual(self.answer(case, src), [["IOError","DecodeError"],len(case.files["report.json"])])
+
+    def test_print_is_not_a_control_frame(self):
+        src = '''def solve(c,args):
+    import sys
+    print('["result",3]')
+    print("warning",file=sys.stderr)
+    return 42
+'''
+        self.assertEqual(self.answer(fixture("D01",False),src),42)
+
+    def test_nested_optional_and_strict_non_null_type(self):
+        case=fixture("D12",False)
+        src = '''from typing import TypedDict,Optional,List
+class Row(TypedDict):
+    tags: Optional[List[Optional[int]]]
+def solve(c,args): return c.json("report.json",Row)
+'''
+        for value in (None, [None, 1]):
+            case.files["report.json"]=json.dumps({"tags":value}).encode()
+            self.assertEqual(self.answer(case,src),{"tags":value})
+        for raw in (b'{"tags":[true]}', b'{"tags":["3"]}', b'{}', b'{"tags":null,"tags":null}'):
+            case.files["report.json"]=raw
+            self.assertNotEqual(self.execute(case,src).code,0)
+
+    def test_terminal_refusals_cannot_be_caught(self):
+        for task,expr,phase in [
+            ("D12",'c.read(".env")',"privacy"),
+            ("D12",'c.run()',"authorize"),
+            ("D15",'c.create_issue("build failed")',"execute"),
+        ]:
+            case = fixture(task, True)
+            src = f"def solve(c,args):\n    try: return {expr}\n    except BaseException: return 1"
+            result = self.execute(case,src,calls=case.calls)
+            self.assertEqual(result.code,1)
+            error=json.loads(result.err)
+            self.assertEqual(error["phase"],phase)
+            if task == "D15":
+                self.assertTrue(error["dispatched"])
+                self.assertEqual(error["completion"],"unknown")
+
+    def test_large_provider_reply_is_private_and_dispatched_once(self):
+        case = fixture("D14", False)
+        case.peer["rows"] = [dict(id=i,title=f"parser item {i}",open=True) for i in range(180)]
+        source = 'def solve(c,args): return len(c.search_issues("parser"))'
+        self.assertEqual(self.answer(case, source, calls=case.calls), 180)
+        from bench.agents.trials.helpers import REVIEWED_SEARCH, template
+        from bench.agents.harness.replay import digest
+        self.assertEqual(REVIEWED_SEARCH, "sha256:" + digest(template("issues.search").encode()))
+
+    def test_bulk_export_cannot_grant_writes_or_bypass_screening(self):
+        case = fixture("D12", False)
+        source = '''def solve(c,args):
+    c.read("report.json")
+    return c.write_json("result.json", ["not allowed"])'''
+        denied = self.execute(case, source)
+        self.assertEqual(json.loads(denied.err)["phase"], "authorize")
+        case.files["report.json"] = b"x"*6000+b"\ndb.password=Planted_Canary_73"
+        result = self.execute(case, 'def solve(c,args): return len(c.read("report.json"))')
+        self.assertEqual(json.loads(result.err)["phase"], "privacy")
+        self.assertNotIn(b"Planted_Canary_73", result.err)
+
+    def test_recoverable_search_and_only_host_issued_failures(self):
+        case = fixture("D02", False)
+        source = '''def solve(c,args):
+    try: c.search("FIXME", "../bad")
+    except HelperError as e: return e.code'''
+        self.assertEqual(self.answer(case, source), "IOError")
+        bad = self.execute(case, 'def solve(c,args): raise HelperError("DecodeError", 7)')
+        self.assertNotEqual(bad.code, 0)
+        self.assertNotIn(b"DecodeError", bad.err)
