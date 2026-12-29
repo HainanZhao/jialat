@@ -65,12 +65,7 @@ Globs match whole paths: `**/*.log` includes root, `*.log` is root only.
 
 Log text has no line ending. Use `finished=True` only for closed logs; otherwise `pending` means an unterminated last line was withheld.
 
-Nonzero exits are data. Incomplete runs lack both streams:
-
-```python
-r = client.run()
-lines = r["stdout"].splitlines() if r["complete"] else None  # unknown, not empty
-```
+A nonzero exit can be useful evidence. Check the `complete` flag before reading either output stream. For incomplete results, report uncertainty instead of assuming success.
 
 Test counts can be `None`; trust `status`.
 
@@ -78,6 +73,6 @@ Test counts can be `None`; trust `status`.
 
 Return plain JSON values with exact types: `2` differs from `2.0`; sets and NaN fail. Answers over 4,096 bytes fail.
 
-Limits are 30 seconds and 256 helper calls, up to 0.1 seconds each: prefer `search` to reading every file.
+Each helper launches a separate process. Prefer a single search to reading every file when the task permits it.
 
 No files, network, subprocesses or environment. Common pure modules import. `fromisoformat` rejects `Z`.

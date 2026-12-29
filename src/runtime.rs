@@ -549,12 +549,7 @@ fn visited(data: Data) -> Result<Data> {
         return Ok(data);
     };
     complete(h)?;
-    ensure!(
-        !h.overflow(),
-        "search has {} matches, too many to visit. Narrow inFiles, or use count()",
-        h.total
-    );
-    Ok(Data::Val(h.all.clone()))
+    Ok(Data::Val(h.matches()?))
 }
 // Every call owns its values. The name index is shared with the checked
 // program and needed only for setup and planning, not local reads or writes.

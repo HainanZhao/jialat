@@ -80,6 +80,35 @@ fn a_script_visits_every_match_with_its_whole_line() {
 }
 
 #[test]
+fn visiting_rejects_hidden_text_and_excess_bytes_even_for_one_requested_hit() {
+    let ws = Workspace::new();
+    let src = r#"return repo.search("after").take(1).map(h => h.text)"#;
+    let go = || invoke(&["run", "-", "--root", ws.path()], src, false);
+    ws.write("data.ts", "const token = \"Short7\"; after\n");
+    let err = go();
+    assert!(err["error"].as_str().unwrap().contains("redactions=1"));
+    assert!(!err.to_string().contains("Short7"));
+
+    // The whole line belongs to every hit. The byte budget can run out
+    // long before the match count does.
+    ws.write(
+        "data.ts",
+        format!("{}{}", "after ".repeat(17), "x".repeat(1 << 20)),
+    );
+    let err = go();
+    assert!(err["error"].as_str().unwrap().contains("16 MiB"), "{err}");
+    assert_eq!(
+        run(&[
+            "eval",
+            r#"repo.search("after").count()"#,
+            "--root",
+            ws.path()
+        ]),
+        17
+    );
+}
+
+#[test]
 fn too_many_matches_fail_instead_of_stopping_early() {
     let ws = Workspace::new();
     ws.write("a.txt", format!("{}\n", "a".repeat(100)).repeat(1001));

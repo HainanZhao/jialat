@@ -17,8 +17,7 @@ from ..harness.replay import LOCK, digest, verify
 from ..observe import phase
 from . import sandbox
 from .catalog import contract, prompt
-
-ONCE = {"D04", "D14", "D15"}
+from .helpers import call_limit
 
 
 def approval(host):
@@ -37,7 +36,7 @@ class TimedHost(Host):
 
     def start(self):
         self.deadline = time.monotonic() + 30
-        self.limit = 1 if self.case.task in ONCE else 256
+        self.limit = call_limit(self.case.task)
 
     def invoke(self, source, inputs=None, inspect=False):
         remaining = int((self.deadline - time.monotonic()) * 1000)

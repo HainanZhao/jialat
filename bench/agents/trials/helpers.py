@@ -8,6 +8,12 @@ from ..harness.bridge import METHODS as PINNED
 from ..harness.client import Error, decode
 from ..harness.oracle import parse
 
+DEFAULT_CALLS = 10_000
+
+
+def call_limit(task):
+    return 1 if task in {"D04", "D14", "D15"} else DEFAULT_CALLS
+
 
 class Recoverable(Error):
     def __init__(self, code, message):
@@ -45,12 +51,16 @@ def check_json(value, schema, path="$", depth=0):
         if type(value) is not dict:
             raise mismatch(path, "object")
         return {k: check_json(v, rest[0], f"{path}.{k}", depth+1) for k, v in value.items()}
-    if kind == "enum" and len(rest) == 1 and all(type(v) is str for v in rest[0]):
+    if (kind == "enum" and len(rest) == 1 and isinstance(rest[0], list)
+            and rest[0] and all(type(v) is str for v in rest[0])):
         if type(value) is str and value in rest[0]:
             return value
         raise mismatch(path, " | ".join(rest[0]))
     if kind == "row" and len(rest) == 2 and isinstance(rest[0], dict):
         fields, required = rest
+        if not isinstance(required, list) or not all(
+                isinstance(k, str) and k in fields for k in required):
+            raise ValueError("invalid required keys")
         if type(value) is not dict:
             raise mismatch(path, "object")
         for key in required:

@@ -7,7 +7,7 @@ from ..harness.fixtures import encode
 from ..harness.host import ENV, MODULE
 from ..harness.oracle import parse
 from ..harness.replay import ROOT
-from .helpers import METHODS
+from .helpers import METHODS, call_limit
 from .surface import Surface
 
 PYTHON = {
@@ -118,4 +118,5 @@ def prompt(binary, case, language):
         catalog.append(line)
     return "\n".join([guide.strip(), public, "Available methods and result types.",
                       *catalog, "Submit raw source only. Three attempts, 30 seconds per execution, "
-                      "4096 output bytes. The second fixture is private."])
+                      f"tool call limit {call_limit(case.task)}, 4096 output bytes. "
+                      "The second fixture is private."])

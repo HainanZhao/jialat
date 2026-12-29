@@ -18,6 +18,22 @@ LOCAL = sys.platform == "darwin" and BINARY.is_file()
 
 
 class PlatformTests(unittest.TestCase):
+    def test_malformed_schema_frames_fail_as_protocol_errors(self):
+        from bench.agents.trials.helpers import check_json
+        for spec in [["enum", 1], ["row", {}, None], ["row", {}, [[]]]]:
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                check_json({}, spec)
+
+    def test_trial_call_budget_matches_cli_and_preserves_one_shot_tasks(self):
+        import inspect
+        from bench.agents.trials.runner import TimedHost
+        self.assertEqual(inspect.signature(sandbox.execute).parameters["limit"].default, 10_000)
+        for task, maximum in [("D01", 10_000), ("D04", 1), ("D14", 1), ("D15", 1)]:
+            host = TimedHost.__new__(TimedHost)
+            host.case = fixture(task, False)
+            host.start()
+            self.assertEqual(host.limit, maximum)
+
     def test_no_unisolated_fallback(self):
         with patch.object(sys, "platform", "unsupported"):
             with self.assertRaises(sandbox.Unavailable):
@@ -306,6 +322,31 @@ class TrialPromptTests(unittest.TestCase):
 
 @unittest.skipUnless(LOCAL, "requires macOS and a release CLI")
 class HelperParityTests(unittest.TestCase):
+    def test_options_reach_git_and_project_without_relaunch(self):
+        case = fixture("D08", False)
+        case.modified["src/new.test.ts"] = b"new"
+        source = '''def solve(c,args):
+    extra = set(c.changed(untracked=True)) - set(c.changed())
+    return [sorted(extra), c.test(sorted(extra), timeout_ms=10000)["status"]]'''
+        self.assertEqual(self.answer(case, source, calls=[["test", "src/new.test.ts"]]),
+                         [["src/new.test.ts"], "passed"])
+        denied = self.execute(case, 'def solve(c,args): return c.test()', calls=[])
+        self.assertIn(b"restricted test grant requires targets", denied.err)
+
+    def test_partial_search_never_becomes_a_list(self):
+        source = '''def solve(c,args):
+    return c.matches("FIXME")'''
+        result = self.execute(fixture("D02", False), source)
+        self.assertEqual(result.code, 1)
+        self.assertIn(b"incomplete search", result.err)
+        self.assertFalse(result.out)
+
+    def test_oversized_request_never_writes(self):
+        case = fixture("D13", False)
+        result = self.execute(case, 'def solve(c,args): return c.write_json("big.json", "x"*524288)')
+        self.assertEqual(result.code, 1)
+        self.assertIn(b"invalid worker response", result.err)
+
     def execute(self, case, source, *, calls=None):
         from bench.agents.trials.runner import TimedHost
         with TimedHost(BINARY, case) as host:

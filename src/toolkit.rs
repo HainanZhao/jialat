@@ -80,13 +80,26 @@ pub struct Search {
     // Every match with its whole line, present only when the script visits them.
     items: Vec<Value>,
     item_bytes: usize,
-    pub all: std::rc::Rc<Value>,
+    all: std::rc::Rc<Value>,
     // A few files that were left out because of their contents.
     pub skipped: Vec<String>,
 }
 impl Search {
-    pub fn overflow(&self) -> bool {
-        self.item_bytes > MAX_HIT_BYTES || self.total > MAX_HITS as u64
+    pub fn matches(&self) -> Result<std::rc::Rc<Value>> {
+        ensure!(
+            self.total <= MAX_HITS as u64,
+            "search has {} matches, too many to visit. Narrow inFiles, or use count()",
+            self.total
+        );
+        ensure!(
+            self.item_bytes <= MAX_HIT_BYTES,
+            "search results exceed 16 MiB. Narrow inFiles, or use count()"
+        );
+        ensure!(
+            self.all.as_array().map(Vec::len) == Some(self.total as usize),
+            "search results unavailable"
+        );
+        Ok(self.all.clone())
     }
 }
 // Keep regex limits identical for searches and in-memory line filters.
@@ -272,13 +285,23 @@ impl Scan<'_> {
         let mut record = |offset: usize| {
             self.out.total += 1;
             let shown = self.preview && self.out.rows.len() < MAX_ROWS;
-            let kept = self.complete && !self.out.overflow();
+            let kept = self.complete
+                && self.out.total <= MAX_HITS as u64
+                && self.out.item_bytes <= MAX_HIT_BYTES;
+            if kept {
+                self.out.item_bytes += line.len() + path.len() + 64;
+            }
+            // A partial list is unusable. Release it and keep counting for
+            // previews and count(), without copying the over-budget line.
+            let kept = kept && self.out.item_bytes <= MAX_HIT_BYTES;
+            if !kept && !self.out.items.is_empty() {
+                self.out.items = Vec::new();
+            }
             if !shown && !kept {
                 return;
             }
             let col = line[..left + offset].chars().count() + 1;
             if kept {
-                self.out.item_bytes += line.len() + path.len() + 64;
                 self.out
                     .items
                     .push(json!({"path":path,"line":number,"column":col,"text":line}));

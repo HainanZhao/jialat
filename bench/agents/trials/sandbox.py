@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from .helpers import Helpers, Recoverable
+from .helpers import DEFAULT_CALLS, Helpers, Recoverable
 from ..harness.client import Error
 from ..harness.fixtures import encode
 from ..harness.oracle import Result, parse
@@ -176,7 +176,7 @@ def exchange(channel, host, source, inputs, inspect, limit):
         return result
 
 
-def execute(host, source, inputs=None, *, inspect=False, seconds=30, memory_mib=256, limit=256):
+def execute(host, source, inputs=None, *, inspect=False, seconds=30, memory_mib=256, limit=DEFAULT_CALLS):
     if sys.platform != "darwin":
         raise Unavailable("isolated Python trials require macOS")
     if len(source.encode()) > 65536:
