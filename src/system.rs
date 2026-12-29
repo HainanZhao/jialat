@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
-use std::{fs, path::Path};
+use std::{fs, io::Read, path::Path};
 
 pub fn info() -> Result<Value> {
     Ok(
@@ -17,7 +17,9 @@ pub fn disk(root: &Path) -> Result<Value> {
 }
 
 fn sensor(path: &Path) -> Result<f64> {
-    let raw = fs::read_to_string(path)?;
+    let mut raw = String::new();
+    fs::File::open(path)?.take(129).read_to_string(&mut raw)?;
+    anyhow::ensure!(raw.len() <= 128, "sensor input exceeds 128 bytes");
     let n = raw
         .trim()
         .parse::<i32>()
@@ -57,13 +59,44 @@ fn cpu_sensors(root: &Path) -> Vec<f64> {
     paths.iter().filter_map(|path| sensor(path).ok()).collect()
 }
 
+#[cfg(target_os = "macos")]
+fn native_cpu_sensors() -> Vec<f64> {
+    let Ok(components) = sysinfo::Components::new_with_refreshed_list() else {
+        return Vec::new();
+    };
+    let mut readings = components
+        .iter()
+        .filter_map(|component| {
+            let label = component.label().to_ascii_lowercase();
+            let cpu =
+                label.contains("cpu") || label.starts_with("pacc") || label.starts_with("eacc");
+            let value = component.temperature()?;
+            (cpu && value > 0.0 && value < 150.0).then_some((label, f64::from(value)))
+        })
+        .collect::<Vec<_>>();
+    readings.sort_by(|a, b| a.0.cmp(&b.0));
+    readings.into_iter().map(|(_, value)| value).collect()
+}
+
 pub fn temperature(file: Option<&Path>) -> Result<Value> {
     let (values, source) = if let Some(path) = file {
+        crate::privacy::path(path.to_str().context("invalid sensor path")?)?;
+        anyhow::ensure!(
+            path.symlink_metadata()?.is_file(),
+            "expected a regular sensor file"
+        );
         (vec![sensor(path)?], "file")
     } else if cfg!(target_os = "linux") {
         (cpu_sensors(Path::new("/sys/class/hwmon")), "hwmon")
     } else {
-        (vec![], "unavailable")
+        #[cfg(target_os = "macos")]
+        {
+            (native_cpu_sensors(), "macos")
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            (vec![], "unavailable")
+        }
     };
     Ok(json!({"available":!values.is_empty(),"celsius":values,
         "source":if values.is_empty(){"unavailable"}else{source}}))

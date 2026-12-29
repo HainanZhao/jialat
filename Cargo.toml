@@ -31,3 +31,6 @@ rustix = { version = "1", features = ["process"] }
 
 [target."cfg(windows)".dependencies]
 process-wrap = { version = "11.1", default-features = false, features = ["std", "job-object", "kill-on-drop"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+sysinfo = { version = "0.40.5", default-features = false, features = ["component"] }

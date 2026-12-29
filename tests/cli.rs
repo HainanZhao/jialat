@@ -503,9 +503,31 @@ fn local_os_and_sensor_provider() {
     );
     ws.write("temp", "broken");
     assert_eq!(invoke(&args, "", false)["phase"], "execute");
-    if !cfg!(target_os = "linux") {
+    ws.write("temp", " ".repeat(129) + "42000");
+    assert_eq!(invoke(&args, "", false)["phase"], "execute");
+    ws.write(".env", "42000");
+    let denied = ws.0.join(".env");
+    let mut bad = args;
+    bad[4] = denied.to_str().unwrap();
+    blocked(&bad, "");
+    let cpu = &run(&args[..3])["cpu"];
+    let values = cpu["celsius"].as_array().unwrap();
+    if cpu["available"] == true {
+        assert!(!values.is_empty());
+        assert!(values
+            .iter()
+            .all(|v| v.as_f64().is_some_and(f64::is_finite)));
         assert_eq!(
-            run(&args[..3])["cpu"],
+            cpu["source"],
+            if cfg!(target_os = "macos") {
+                "macos"
+            } else {
+                "hwmon"
+            }
+        );
+    } else {
+        assert_eq!(
+            *cpu,
             json!({"available":false,"celsius":[],"source":"unavailable"})
         );
     }
