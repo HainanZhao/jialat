@@ -268,8 +268,8 @@ jialat examples/log.jlt --root ./build --allow repo.log --args '{"path":"job.log
 
 Pass the returned `next` string as the next call's `after` argument. The
 [example](examples/log.jlt) uses `repo.log(path, after: "", limit: 20, finished: false)`.
-The response contains one-based line numbers and exact text including the line
-endings. `more` means another page is ready. `pending` means the writer left an
+The response contains one-based line numbers and the text of each line without
+its LF or CRLF ending. `more` means another page is ready. `pending` means the writer left an
 unterminated line. It will be returned once complete. Use `finished: true` only
 after the writer closes the file to include its final unterminated line.
 
@@ -287,7 +287,7 @@ detect a rewrite that restores the same bytes in the same file.
 `repo.failures(path, after: "", limit: 3, finished: false)` has the same
 pagination rules as `repo.log`. Its cursor and permission are specific to
 failure selection. It looks for common compiler errors, Python exceptions,
-Rust panics, failed tests and TAP failures. It preserves exact matching lines
+Rust panics, failed tests and TAP failures. It returns whole matching lines
 and skips unrelated output. The matcher is a heuristic and may include a
 warning about an earlier error or miss an unfamiliar format.
 

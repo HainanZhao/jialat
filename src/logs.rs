@@ -112,7 +112,11 @@ pub fn page(
         if lines.len() == limit as usize {
             break;
         }
-        let row = json!({"line":number,"text":line});
+        // The line number already separates rows. A kept line ending makes
+        // comparisons and returned evidence wrong in a way that is hard to see.
+        let shown = line.strip_suffix('\n').unwrap_or(line);
+        let shown = shown.strip_suffix('\r').unwrap_or(shown);
+        let row = json!({"line":number,"text":shown});
         match crate::json::bounded(&row, budget) {
             Ok(encoded) => budget = budget.saturating_sub(encoded.len() + 1),
             Err(_) if lines.is_empty() => anyhow::bail!("log line {number} exceeds page size"),
