@@ -149,6 +149,113 @@ fn entry(text: &str, code: bool) -> bool {
     })
 }
 
+#[derive(Default)]
+struct Fields {
+    named: bool,
+    populated: bool,
+}
+
+impl Fields {
+    fn add(&mut self, key: &str, value: &str) -> bool {
+        if NAME_KEYS.iter().any(|k| key.eq_ignore_ascii_case(k)) {
+            self.named |= NAME.is_match(value.trim());
+        } else if key.eq_ignore_ascii_case("value") {
+            self.populated |= literal(value);
+        }
+        self.named && self.populated
+    }
+}
+
+// Config fields can be separated by arbitrarily long comments or metadata.
+// Keep only the current entry at each indentation level. A new list item
+// starts another entry even when the indentation has not changed.
+fn config(text: &str) -> bool {
+    let mut levels: Vec<(usize, Fields)> = Vec::new();
+    for line in text.lines() {
+        let body = line.trim_start();
+        if body.is_empty() || body.starts_with('#') || body.starts_with("//") {
+            continue;
+        }
+        let mut words = body.splitn(2, char::is_whitespace);
+        if words
+            .next()
+            .is_some_and(|w| w.eq_ignore_ascii_case("ENV") || w.eq_ignore_ascii_case("setx"))
+        {
+            if let Some((name, rest)) = words
+                .next()
+                .and_then(|s| s.trim_start().split_once(char::is_whitespace))
+            {
+                if NAME.is_match(name) && assigned(rest.trim_start(), false) {
+                    return true;
+                }
+            }
+        }
+        let indent = line.len() - body.len();
+        let item = body.strip_prefix("- ").map(str::trim_start);
+        while levels
+            .last()
+            .is_some_and(|(n, _)| *n > indent || (*n == indent && item.is_some()))
+        {
+            levels.pop();
+        }
+        let body = item.unwrap_or(body);
+        let column = line.len() - body.len();
+        let Some((key, raw)) = body.split_once([':', '=']) else {
+            levels.clear();
+            continue;
+        };
+        let key = key.trim().trim_matches(['"', '\'']);
+        let raw = raw.trim_start();
+        let value =
+            if let Some(quote) = raw.chars().next().filter(|c| matches!(c, '"' | '\'' | '`')) {
+                raw[1..].split(quote).next().unwrap_or("")
+            } else {
+                raw.split('#').next().unwrap_or("").trim_end()
+            };
+        if !levels.last().is_some_and(|(n, _)| *n == column) {
+            levels.push((column, Fields::default()));
+        }
+        if levels.last_mut().unwrap().1.add(key, value) {
+            return true;
+        }
+    }
+    false
+}
+
+// Match fields within one XML parent in either order. Skip comments and
+// keep CDATA as text. No entity resolution or external document access.
+fn xml(text: &str) -> bool {
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?s)<!\[CDATA\[.*?\]\]>|<!--.*?-->|<(/?)([a-zA-Z_][\w:.-]*)(?:\s[^<>]*)?/?>")
+            .unwrap()
+    });
+    let mut stack = vec![(0, Fields::default())];
+    for tag in TAG.captures_iter(text) {
+        let Some(name) = tag.get(2) else { continue };
+        let span = tag.get(0).unwrap();
+        if tag[1].is_empty() {
+            if !span.as_str().ends_with("/>") {
+                if stack.len() > 128 {
+                    return true;
+                }
+                stack.push((span.end(), Fields::default()));
+            }
+        } else if stack.len() > 1 {
+            let (start, _) = stack.pop().unwrap();
+            let value = text[start..span.start()].trim();
+            let value = value
+                .strip_prefix("<![CDATA[")
+                .and_then(|v| v.strip_suffix("]]>"))
+                .unwrap_or(value);
+            let key = name.as_str().rsplit(':').next().unwrap();
+            if stack.last_mut().unwrap().1.add(key, value) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn beside(text: &str) -> bool {
     BESIDE.captures_iter(text).any(|m| {
         if m[1].starts_with(']') {
@@ -159,6 +266,22 @@ fn beside(text: &str) -> bool {
     })
 }
 
+// Delimiters inside quoted CSV cells do not advance the column. A doubled
+// quote toggles twice and stays inside the same quoted cell.
+fn delimited(text: &str, by: char, split: char) -> impl Iterator<Item = &str> {
+    let mut quoted = false;
+    let mut start = true;
+    text.split(move |c: char| {
+        if c == '"' && (quoted || start) {
+            quoted = !quoted;
+            start = !quoted;
+        } else if !quoted {
+            start = c == by || c == '\n' || (start && c.is_whitespace());
+        }
+        !quoted && c == split
+    })
+}
+
 fn cells(line: &str, by: char) -> Vec<&str> {
     let line = line.trim_end_matches('\r');
     let line = if by == '|' {
@@ -166,7 +289,7 @@ fn cells(line: &str, by: char) -> Vec<&str> {
     } else {
         line
     };
-    line.split(by)
+    delimited(line, by, by)
         .map(|c| c.trim().trim_matches(['"', '\'']))
         .collect()
 }
@@ -217,19 +340,21 @@ fn table(text: &str) -> bool {
         if !head.iter().all(label) {
             return false;
         }
-        text[start + line.len()..]
-            .split('\n')
+        // Two sentences containing commas can resemble a CSV header and
+        // row. Accept spaced values for quoted cells or compact headers.
+        let compact_header = by != '|' && head.iter().any(|h| !h.contains(' '));
+        delimited(&text[start + line.len()..], by, '\n')
             .skip(1)
             .filter(|l| {
                 !l.bytes()
                     .all(|b| matches!(b, b'-' | b'+' | b'|' | b':' | b' ' | b'\r'))
             })
-            .map(|l| cells(l, by))
-            .take_while(|row| row.len() == head.len())
-            .any(|row| {
-                head.iter()
-                    .zip(&row)
-                    .any(|(h, c)| secret(h) && !c.contains(' ') && literal(c))
+            .map(|l| (l.contains('"'), cells(l, by)))
+            .take_while(|(_, row)| row.len() == head.len())
+            .any(|(quoted, row)| {
+                head.iter().zip(&row).any(|(h, c)| {
+                    secret(h) && (compact_header || quoted || !c.contains(' ')) && literal(c)
+                })
             })
     }) || pairs(text)
 }
@@ -263,7 +388,7 @@ fn pairs(text: &str) -> bool {
     ) else {
         return false;
     };
-    rest.lines().map(|l| cells(l, by)).any(|row| {
+    delimited(rest, by, '\n').map(|l| cells(l, by)).any(|row| {
         row.get(name).is_some_and(|c| NAME.is_match(c))
             && row.get(value).is_some_and(|c| literal(c))
     })
@@ -279,8 +404,11 @@ fn document(text: &str) -> bool {
             _ => false,
         }
     }
-    text.trim_start().starts_with(['{', '['])
-        && serde_json::from_str(text).is_ok_and(|v: Value| walk(&v))
+    let check = |s: &str| {
+        s.trim_start().starts_with(['{', '['])
+            && serde_json::from_str(s).is_ok_and(|v: Value| walk(&v))
+    };
+    check(text) || (text.contains('\n') && text.lines().any(check))
 }
 
 pub(super) fn found(text: &str, code: bool) -> bool {
@@ -297,10 +425,14 @@ pub(super) fn found(text: &str, code: bool) -> bool {
     entry(near, code)
         || beside(near)
         || near.contains("</")
-            && (ELEMENT.captures_iter(near).any(|m| literal(&m[1]))
+            && (xml(text)
+                || ELEMENT.captures_iter(near).any(|m| literal(&m[1]))
                 || ELEMENTS.captures_iter(near).any(|m| literal(&m[1])))
         || !code
-            && (table(text) || SPACED.captures_iter(near).any(|m| mixed(&m[1])) || document(text))
+            && (config(text)
+                || table(text)
+                || SPACED.captures_iter(near).any(|m| mixed(&m[1]))
+                || document(text))
 }
 
 const NAME_KEYS: [&str; 8] = [

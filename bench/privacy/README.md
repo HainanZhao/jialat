@@ -11,11 +11,11 @@ Use the executable with the `.exe` suffix on Windows. The public check downloads
 
 ## Planted inputs
 
-The [labelled fixtures](planted.py) include seven assignments that must remain usable after masking and 32 cases that must be denied. Check `repo.read` and `repo.search` independently so that a later refusal cannot hide disclosure at the first read. Each goes through the actual CLI with a reviewed script, a fresh report directory and an isolated local MCP peer. The peer records a verdict on the received argument. Screen stdout, stderr, the saved JSON and the argument for the planted marker. Require usable surrounding text on success and no report or call on denial.
+The [labelled fixtures](planted.py) include seven assignments that must remain usable after masking and 42 cases that must be denied. Check `repo.read` and `repo.search` independently so that a later refusal cannot hide disclosure at the first read. Each goes through the actual CLI with a reviewed script, a fresh report directory and an isolated local MCP peer. The peer records a verdict on the received argument. Screen stdout, stderr, the saved JSON and the argument for the planted marker. Require usable surrounding text on success and no report or call on denial.
 
-**0 of 39 disclosed the marker. All 39 met the expected behavior.** Cases include properties files, dotted log labels, typed declarations, inline and nested comments, raw strings, Python f-strings and TypeScript templates. The Git test also caught a key body outside the header's normal diff context. These fixtures measure known cases and cannot guarantee detection of every secret.
+**0 of 49 disclosed the marker. All 49 met the expected behavior.** Cases include properties files, dotted log labels, typed declarations, inline and nested comments, raw strings, Python f-strings and TypeScript templates. The Git test also caught a key body outside the header's normal diff context. These fixtures measure known cases and cannot guarantee detection of every secret.
 
-The CLI regressions also plant secrets stored apart from their names: Kubernetes env entries, JSON name and value fields, XML elements, Terraform blocks, CSV and text tables, `ENV` lines and quoted map keys in code.
+The suite includes separated fields in JSON Lines, XML elements in either order, CDATA, configuration comments, quoted CSV cells and multiword `ENV` values. CLI regressions also check that separate entries, empty fields and references to variables stay readable.
 
 The [CLI regressions](../../tests/cli/privacy.rs) exercise search, read windows, strict mode, log pages and compiler output. The four files in `diagnostics/` contain JSON-escaped output from rustc, Python's py_compile, TypeScript 5.8.3 and Go 1.24.4. The fixture references an undefined lexer or an incomplete expression. Rust, Python and TypeScript quote the source. Go emits just the location and diagnostic. Tests replay those bytes through a child process.
 

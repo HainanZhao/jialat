@@ -792,3 +792,23 @@ fn version_pins_and_variables_in_code_are_not_secrets() {
         );
     }
 }
+
+#[test]
+fn separate_entries_and_plain_references_remain_readable() {
+    let ws = Workspace::new();
+    let cases = [
+        ("demo.xml", r#"<root><entry><name>DB_PASSWORD</name><value/></entry><entry><name>STATUS</name><value>ready</value></entry></root>"#),
+        ("demo.xml", r#"<entry><value><![CDATA[${DB_PASSWORD}]]></value><name>DB_PASSWORD</name></entry>"#),
+        ("demo.csv", "user,password,host\r\n\"last, first\",\"\",demo\r\n\"multi\nline\",${DB_PASSWORD},local"),
+        ("demo.yaml", "env:\n  - name: DB_PASSWORD # documentation\n    value: ${DB_PASSWORD}\n  - name: MODE\n    value: debug"),
+        ("demo.yaml", "env:\n  - value: ready\n    name: STATUS\n  - name: DB_PASSWORD\n    value: \"\""),
+        ("demo.toml", "[[env]]\nname=\"DB_PASSWORD\" # generated\nvalue=\"${DB_PASSWORD}\"\n[[env]]\nname=\"MODE\"\nvalue=\"fast\""),
+        ("Dockerfile", r#"ENV DB_PASSWORD "${DB_PASSWORD}""#),
+        ("demo.jsonl", "{\"name\":\"DB_PASSWORD\",\"value\":null}\n{\"name\":\"level\",\"value\":\"info\"}"),
+    ];
+    for (file, text) in cases {
+        ws.write(file, text);
+        let expr = format!("repo.read({}).text", json!(file));
+        assert_eq!(run(&["eval", &expr, "--root", ws.path()]), text, "{file}");
+    }
+}

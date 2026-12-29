@@ -49,6 +49,17 @@ CASES = [
     ("deny", "job.log", "https://user:Planted_Canary_73@localhost"),
     ("deny", "job.log", "Bearer Planted_Canary_73"),
     ("deny", "job.log", "Planted_Canary_73@example.invalid"),
+    # Separated fields, quoted table cells and multi-record inputs.
+    ("deny", "events.jsonl", '{"label":"DB_PASSWORD","text":"Planted_Canary_73"}\n{"level":"ok"}'),
+    ("deny", "entry.xml", "<entry><value>Planted_Canary_73</value><name>DB_PASSWORD</name></entry>"),
+    ("deny", "entry.xml", "<entry><name>DB_PASSWORD</name><value><![CDATA[Planted_Canary_73]]></value></entry>"),
+    ("deny", "entry.xml", "<entry><name>DB_PASSWORD</name><note>demo</note><value>Planted_Canary_73</value></entry>"),
+    ("deny", "env.yaml", "- name: DB_PASSWORD # generated\n  value: Planted_Canary_73"),
+    ("deny", "env.yaml", "- name: DB_PASSWORD\n  # " + "x"*5000 + "\n  value: Planted_Canary_73"),
+    ("deny", "app.toml", 'name="DB_PASSWORD" # generated\nvalue="Planted_Canary_73"'),
+    ("deny", "data.csv", 'user,password,server\n"last, first",Planted_Canary_73,local'),
+    ("deny", "data.csv", 'password,user\n"Planted_Canary_73 part two",demo'),
+    ("deny", "Dockerfile", 'ENV DB_PASSWORD "Planted_Canary_73 part two"'),
 ]
 SCRIPT = b'''permissions { repo.read, out.writeJson, issues.search }
 task check(path: string) needs repo: ReadDir, out: WriteDir, issues: Issues {
