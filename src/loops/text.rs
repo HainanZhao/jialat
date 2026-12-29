@@ -1,7 +1,7 @@
 // Borrow text only for pure, completely recognized bodies. The caller holds
 // the input snapshot for the entire loop. No fallback is possible after tick.
 use crate::{
-    rows::Column,
+    rows::{Column, SelectedLines},
     runtime::{Data, Frame},
     syntax::{Expr, Statement, Stmt},
 };
@@ -17,7 +17,28 @@ pub(super) enum Test {
     Different,
 }
 
+impl Test {
+    fn matcher(self, needle: &str) -> impl Fn(Option<&str>) -> bool + '_ {
+        // Prepare the literal searcher once for the entire input.
+        let finder = matches!(self, Test::Contains).then(|| memchr::memmem::Finder::new(needle));
+        move |text| match self {
+            Test::Contains => {
+                text.is_some_and(|s| finder.as_ref().unwrap().find(s.as_bytes()).is_some())
+            }
+            Test::Prefix => text.is_some_and(|s| s.starts_with(needle)),
+            Test::Suffix => text.is_some_and(|s| s.ends_with(needle)),
+            Test::Equal => text == Some(needle),
+            Test::Different => text != Some(needle),
+        }
+    }
+}
+
 pub(super) enum Plan<'a> {
+    Keep {
+        test: Test,
+        needle: &'a str,
+        destination: &'a str,
+    },
     Count {
         field: Option<&'a str>,
         test: Test,
@@ -56,15 +77,6 @@ pub(super) fn plan<'a>(item: &str, body: &'a [Stmt]) -> Option<Plan<'a>> {
     use Expr::*;
     match body {
         [(branch, Statement::If(condition, yes, no))] if no.is_empty() => {
-            let [(line, Statement::Set(total, update))] = yes.as_slice() else {
-                return None;
-            };
-            let (old, Int(add)) = binary(update, "+")? else {
-                return None;
-            };
-            if !var(old, total) {
-                return None;
-            }
             let (test, subject, needle) = match condition {
                 Method(handle, method, args) if handle == "text" => {
                     let [subject, Str(needle)] = args.as_slice() else {
@@ -97,6 +109,25 @@ pub(super) fn plan<'a>(item: &str, body: &'a [Stmt]) -> Option<Plan<'a>> {
             } else {
                 Some(field(subject, item)?)
             };
+            if let [(_, Statement::Push(destination, value))] = yes.as_slice() {
+                if field.is_none() && var(value, item) {
+                    return Some(Plan::Keep {
+                        test,
+                        needle,
+                        destination,
+                    });
+                }
+                return None;
+            }
+            let [(line, Statement::Set(total, update))] = yes.as_slice() else {
+                return None;
+            };
+            let (old, Int(add)) = binary(update, "+")? else {
+                return None;
+            };
+            if !var(old, total) {
+                return None;
+            }
             Some(Plan::Count {
                 field,
                 test,
@@ -162,6 +193,31 @@ impl Plan<'_> {
         remaining: &mut usize,
     ) -> Option<Result<()>> {
         match self {
+            Plan::Keep {
+                test,
+                needle,
+                destination,
+            } => {
+                let out = env.get_mut(destination)?;
+                if !matches!(out, Data::Val(v) if v.as_array().is_some_and(Vec::is_empty)) {
+                    return None;
+                }
+                // This plan contains only a pure predicate and one push.
+                // Never scan beyond the budget or retry a partially run body.
+                if *remaining < data.len() {
+                    *remaining = 0;
+                    return Some(Err(anyhow::anyhow!("task iteration budget exhausted")));
+                }
+                let keep = test.matcher(needle);
+                let selected = match data {
+                    Data::Val(v) if v.is_array() => SelectedLines::select(v, None, keep),
+                    Data::Selected(lines) => lines.filter(keep),
+                    _ => return None,
+                };
+                *remaining -= data.len();
+                *out = Data::Selected(Rc::new(selected));
+                Some(Ok(()))
+            }
             Plan::Count {
                 field,
                 test,
@@ -175,21 +231,10 @@ impl Plan<'_> {
                     return None;
                 };
                 let mut n = current.as_i64()?;
-                // Build the searcher once for the entire column. Both sides
-                // are valid UTF-8 so a byte match is also a string match.
-                let finder =
-                    matches!(test, Test::Contains).then(|| memchr::memmem::Finder::new(needle));
+                let matches = test.matcher(needle);
                 let mut visit = |text: Option<&str>| -> Result<()> {
                     tick(remaining)?;
-                    let matched = match test {
-                        Test::Contains => text
-                            .is_some_and(|s| finder.as_ref().unwrap().find(s.as_bytes()).is_some()),
-                        Test::Prefix => text.is_some_and(|s| s.starts_with(needle)),
-                        Test::Suffix => text.is_some_and(|s| s.ends_with(needle)),
-                        Test::Equal => text == Some(needle),
-                        Test::Different => text != Some(needle),
-                    };
-                    if matched {
+                    if matches(text) {
                         n = add(n, step, line).with_context(|| format!("line {branch}"))?;
                     }
                     Ok(())
@@ -197,6 +242,9 @@ impl Plan<'_> {
                 let done = match (data, field) {
                     (Data::Val(v), None) => {
                         v.as_array()?.iter().try_for_each(|v| visit(v.as_str()))
+                    }
+                    (Data::Selected(lines), None) => {
+                        (0..lines.len()).try_for_each(|i| visit(lines.get(i).as_str()))
                     }
                     (Data::Table(rows), Some(key)) => {
                         let Column::Text(xs) = rows.data(rows.column(key)) else {

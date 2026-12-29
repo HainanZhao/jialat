@@ -393,10 +393,10 @@ pub fn try_run(
     remaining: &mut usize,
     engine: &mut Option<crate::jit::Engine>,
 ) -> Option<Result<()>> {
-    if let Some(plan) = push::plan(item, body, data) {
+    if let Some(plan) = text::plan(item, body) {
         return plan.run(data, env, remaining);
     }
-    if let Some(plan) = text::plan(item, body) {
+    if let Some(plan) = push::plan(item, body, data) {
         return plan.run(data, env, remaining);
     }
     let capture = |name: &str| {

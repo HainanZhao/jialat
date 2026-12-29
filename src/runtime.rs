@@ -1,5 +1,5 @@
 use crate::privacy;
-use crate::rows::{Column, Rows};
+use crate::rows::{Column, Rows, SelectedLines};
 use crate::syntax::Reduction;
 use crate::{
     adapters, check,
@@ -43,6 +43,7 @@ pub enum Data {
     Val(Rc<Value>),
     Hits(Rc<toolkit::Search>),
     Packed(Rc<Column>),
+    Selected(Rc<SelectedLines>),
     Table(Rc<Rows>),
     Row(Rc<Rows>, usize),
 }
@@ -53,8 +54,11 @@ impl From<Value> for Data {
 }
 impl Data {
     fn val(&self) -> &Value {
-        let Self::Val(v) = self else { unreachable!() };
-        v
+        match self {
+            Self::Val(v) => v,
+            Self::Selected(lines) => lines.as_value(),
+            _ => unreachable!(),
+        }
     }
     fn text(&self) -> &str {
         self.val().as_str().unwrap()
@@ -82,6 +86,7 @@ impl Data {
     pub(crate) fn len(&self) -> usize {
         match self {
             Self::Packed(xs) => xs.len(),
+            Self::Selected(lines) => lines.len(),
             Self::Table(rows) => rows.len(),
             Self::Array(a) => a.len(),
             Self::Val(v) if v.is_object() => v.as_object().unwrap().len(),
@@ -93,6 +98,7 @@ impl Data {
         ensure!(i < self.len(), "index {i} out of bounds");
         Ok(match self {
             Self::Packed(xs) => xs.get(i).into(),
+            Self::Selected(lines) => lines.get(i).clone().into(),
             Self::Table(rows) => Self::Row(rows.clone(), i),
             Self::Array(a) => Self::Float(a[i]),
             _ => self.val()[i].clone().into(),
@@ -101,6 +107,7 @@ impl Data {
     fn value(self) -> Value {
         match self {
             Self::Val(v) => Rc::unwrap_or_clone(v),
+            Self::Selected(lines) => lines.prefix(lines.len()),
             Self::Array(a) => json!(*a),
             Self::Float(f) => json!(f),
             Self::Packed(xs) => Value::Array((0..xs.len()).map(|i| xs.get(i)).collect()),
@@ -1156,6 +1163,7 @@ impl<'a> Host<'a> {
                         Data::Table(rows) => {
                             Value::Array((0..len).map(|i| rows.object(i)).collect()).into()
                         }
+                        Data::Selected(lines) => lines.prefix(len).into(),
                         Data::Val(v) => Value::Array(v.as_array().unwrap()[..len].to_vec()).into(),
                         _ => unreachable!("checked array"),
                     }
