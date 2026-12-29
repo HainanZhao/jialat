@@ -13,6 +13,14 @@ fn probe(source: &str, mode: &str, ok: bool) -> Value {
         })
         .find(|p| p.is_absolute() && p.is_file())
         .expect("Python 3 for test peer");
+    // The first launch of an interpreter can outlast the short time limit.
+    static WARM: std::sync::Once = std::sync::Once::new();
+    WARM.call_once(|| {
+        std::process::Command::new(&python)
+            .args(["-I", "-c", "import sys,time"])
+            .output()
+            .unwrap();
+    });
     let ws = Workspace::new();
     let program = r#"import sys,time
 with open('calls','a') as f: f.write('x')
@@ -34,12 +42,13 @@ sys.exit(1)"#;
             "--tool-args",
             &args,
             "--timeout-ms",
-            if mode == "timeout" { "1500" } else { "10000" },
+            if mode == "timeout" { "3000" } else { "10000" },
         ],
         source,
         ok,
     );
-    assert_eq!(fs::read_to_string(ws.0.join("calls")).unwrap(), "x");
+    let calls = fs::read_to_string(ws.0.join("calls"));
+    assert_eq!(calls.ok().as_deref(), Some("x"), "{mode}: {result}");
     result
 }
 
