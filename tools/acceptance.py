@@ -23,7 +23,13 @@ def main(binary, project=ROOT):
         (root / "values.json").write_text(json.dumps(values, separators=(",", ":")))
         excess = sum(max(0, v - 100) for v in values)
         del values
+        (root / "job.exit").write_bytes(b"17\n")
+        (root / "job.log").write_bytes(b"starting\nerror: fixture failed\n" + b"cleanup\n"*200)
         cases = {
+            "job summary": (["examples/build.jlt", "--root", temp, "--allow",
+                             "repo.read,repo.failures,repo.waitFile", "--require-permissions"],
+                            {"exitCode": 17, "failures": [{"line": 2, "text": "error: fixture failed\n"}],
+                             "more": False, "next": ""}),
             "version": (["--version"], None),
             "toolkit": (["examples/find.jlt", "--root", temp,
                          "--args", '{"text":"ERROR"}'], 100000),

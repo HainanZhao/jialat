@@ -2460,3 +2460,112 @@ fn overloaded_toolkit_names_resolve_defaults_from_declared_receiver() {
         json!(["git.log", "repo.log"])
     );
 }
+
+#[test]
+fn failures_skip_noise_and_resume_at_each_matching_record() {
+    let ws = Workspace::new();
+    let messages = [
+        "error[E0001]: build broke",
+        "FAIL tests/main.ts",
+        "not ok 4 - dependency",
+        "thread 'test' panicked at main.rs:5",
+        "Traceback (most recent call last):",
+        "TypeError: missing argument",
+        "src/main.ts(7,5): error: invalid type",
+        "\x1b[31mERROR\x1b[0m: example",
+        "--- FAIL: TestEntry (0.01s)",
+        "test report ... FAILED",
+    ];
+    ws.write(
+        "job.log",
+        messages
+            .iter()
+            .map(|msg| format!("0 errors\n{msg}\n"))
+            .collect::<String>()
+            + "done\n",
+    );
+    let mut cursor = String::new();
+    for (i, msg) in messages.iter().enumerate() {
+        let expr = format!(r#"repo.failures("job.log",after:"{cursor}",limit:1)"#);
+        let page = run(&[
+            "eval",
+            &expr,
+            "--root",
+            ws.path(),
+            "--allow",
+            "repo.failures",
+        ]);
+        assert_eq!(
+            page["lines"],
+            json!([{"line":2*i+2,"text":format!("{msg}\n")}])
+        );
+        assert_eq!(page["more"], i + 1 < messages.len());
+        cursor = page["next"].as_str().unwrap().to_string();
+    }
+    let expr = format!(r#"repo.log("job.log",after:"{cursor}")"#);
+    assert_eq!(
+        invoke(&["eval", &expr, "--root", ws.path()], "", false)["phase"],
+        "execute"
+    );
+    let expr = r#"repo.failures("job.log")"#;
+    assert_eq!(
+        invoke(
+            &["eval", expr, "--root", ws.path(), "--allow", "repo.log"],
+            "",
+            false
+        )["phase"],
+        "authorize"
+    );
+    ws.write("job.log", "error: earlier\npass\x1b[0mword=synthetic");
+    assert_eq!(
+        invoke(&["eval", expr, "--root", ws.path()], "", false)["phase"],
+        "privacy"
+    );
+}
+
+#[test]
+fn build_summary_preserves_exit_status_when_diagnostics_are_absent_or_incomplete() {
+    let ws = Workspace::new();
+    let args = [
+        "examples/build.jlt",
+        "--root",
+        ws.path(),
+        "--wait-ms",
+        "5",
+        "--require-permissions",
+        "--allow",
+        "repo.read,repo.waitFile,repo.failures",
+    ];
+    assert!(invoke(&args, "", false)["error"]
+        .as_str()
+        .unwrap()
+        .contains("timed out"));
+    ws.write("job.exit", "17\n");
+    assert_eq!(invoke(&args, "", false)["phase"], "execute");
+    ws.write("job.log", "an unfamiliar diagnostic");
+    assert_eq!(
+        run(&args),
+        json!({"exitCode":17,"failures":[],"more":false,"next":""})
+    );
+    ws.write(
+        "job.log",
+        "ERROR: first\nERROR: second\nERROR: third\nERROR: fourth",
+    );
+    let partial = run(&args);
+    assert_eq!(partial["more"], true);
+    assert_eq!(partial["failures"].as_array().unwrap().len(), 3);
+    assert_eq!(partial["exitCode"], 17);
+    let expr = format!(
+        r#"repo.failures("job.log",after:{},finished:true)"#,
+        partial["next"]
+    );
+    let last = run(&["eval", &expr, "--root", ws.path()]);
+    assert_eq!(last["lines"], json!([{"line":4,"text":"ERROR: fourth"}]));
+    assert_eq!(last["more"], false);
+    ws.write("job.exit", "0");
+    assert_eq!(run(&args)["exitCode"], 0);
+    for bad in ["-1", "256", "null", "0.1", "incomplete"] {
+        ws.write("job.exit", bad);
+        invoke(&args, "", false);
+    }
+}

@@ -1,0 +1,13 @@
+permissions { repo.waitFile, repo.read, repo.failures }
+
+if not repo.waitFile("job.exit", minBytes: 1) {
+  throw IOError("job completion timed out")
+}
+let exitCode = repo.json<int>("job.exit")
+if exitCode < 0 or exitCode > 255 {
+  throw DecodeError("invalid exit code")
+}
+let page = repo.failures("job.log", finished: true)
+let next = ""
+if page.more { next = page.next }
+return { exitCode, failures: page.lines, more: page.more, next }

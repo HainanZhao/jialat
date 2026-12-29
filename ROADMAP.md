@@ -25,12 +25,12 @@ SSH as experimental until their integration tests pass on disposable hosts.
 3. **Test adapters independently.** Exercise SSH host verification, connection loss, cron conflicts and rollback on disposable hosts. Document supported filesystems, missing sensors and platform-specific limitations.
 4. **Qualify a release.** Require a green Linux, Windows and macOS matrix for the exact commit. Verify the license and bundled dependency notices, sign packages, and check installation, upgrade and rollback on clean hosts. Keep a tested previous binary available.
 
-### Next agent workflow
+### Agent workflow progress
 
-Evaluate a bounded wait followed by a failure summary. Measure complete requests,
-responses, elapsed time and missed failures against the same shell workflow.
-Preserve exit status, limit repeated log reads and keep sensitive content local.
-Use [the polling benchmark](bench/tasks/poll.py) and plain reads as controls.
+- [x] Resume paged logs across calls. Reject stale cursors and protect unfinished lines.
+- [x] Wait for a published exit code, report selected failure evidence and retain the actual outcome on unfamiliar logs. Compare [saved scripts](bench/tasks/jobs) with a shell filter and a log tail.
+- [ ] Bound repeated reads, waits and child launches across the run. Keep cancellation distinct from a failed build.
+- [ ] Measure repeated follow-ups on growing logs. Reduce the cost of rescanning a large snapshot while preserving privacy and rotation checks.
 
 ## 0.1 · Native core — delivered
 

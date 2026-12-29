@@ -141,7 +141,24 @@ pub fn sensitive(text: &str) -> bool {
     text.len() >= 6 && CREDENTIAL.is_match(text.as_bytes())
 }
 
+// Terminal colors can otherwise split a sensitive label into harmless pieces.
+pub fn unstyled(s: &str) -> std::borrow::Cow<'_, str> {
+    static CSI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap());
+    if !s.contains('\x1b') {
+        return s.into();
+    }
+    CSI.replace_all(s, "")
+}
+
 pub fn text(s: &str) -> Result<()> {
+    let plain = unstyled(s);
+    if plain.len() != s.len() {
+        check_text(&plain)?;
+    }
+    check_text(s)
+}
+
+fn check_text(s: &str) -> Result<()> {
     if sensitive(s) {
         return Err(Blocked.into());
     }

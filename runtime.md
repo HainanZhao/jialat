@@ -126,7 +126,7 @@ Use `jialat tools` for all runtime signatures. Filter with `jialat tools git`, `
 
 | Alias | Type | Available operations | Host flags |
 | --- | --- | --- | --- |
-| `repo` | ReadDir | exists, waitFile, waitText, log, stat, list, files, projects, instructions, read, lines, tail, search, json | `--root DIR`, optionally `--allow` |
+| `repo` | ReadDir | exists, waitFile, waitText, log, failures, stat, list, files, projects, instructions, read, lines, tail, search, json | `--root DIR`, optionally `--allow` |
 | `out` | WriteDir | writeJson, create, copy | `--write-root DIR`, plus `--allow-create` for create and copy |
 | `git` | Git | branch, status, changed, diff, log | `--git-client ABSOLUTE_PATH --git-root DIR` |
 | `project` | Project | test | `--test-program ABSOLUTE_PATH --project-root DIR`, optionally `--test-files GLOB` |
@@ -175,6 +175,31 @@ during a read fail. A cursor is a consistency check. It gives no access and
 may expire across tool versions. If a file rotates or previously consumed
 bytes change, discard the cursor and restart explicitly. A cursor cannot
 detect a rewrite that restores the same bytes in the same file.
+
+### Get failure evidence
+
+`repo.failures(path, after: "", limit: 3, finished: false)` has the same
+pagination rules as `repo.log`. Its cursor and permission are specific to
+failure selection. It looks for common compiler errors, Python exceptions,
+Rust panics, failed tests and TAP failures. It preserves exact matching lines
+and skips unrelated output. The matcher is a heuristic and may include a
+warning about an earlier error or miss an unfamiliar format.
+
+For jobs you control, give each run a fresh output directory. Close
+`job.log` before publishing `job.exit` atomically as a JSON integer from
+0 through 255. Then run the [build example](examples/build.jlt).
+
+```sh
+jialat examples/build.jlt --root ./build --allow repo.waitFile,repo.read,repo.failures --wait-ms 30000
+```
+
+The example returns the producer's `exitCode`, up to three matching lines,
+`more` and a continuation cursor `next` when needed. Fetch the next page
+with `repo.failures("job.log", after: cursor, finished: true)`. Decide success
+from the exit code. An empty list only means no matching lines. A timeout,
+missing log, malformed status or sensitive snapshot fails the script. The
+`repo.read` grant permits reading other files in that directory. Pin the
+reviewed script and isolate job outputs.
 
 ### Wait for a build
 

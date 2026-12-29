@@ -74,6 +74,7 @@ ReadDir.projects(under: string = "."): Manifest[] throws IOError
 ReadDir.files(pattern: string = "**/*", minBytes: int = 0, ignored: bool = false): FileInfo[] throws IOError
 ReadDir.search(text: string, inFiles: string = "**/*", regex: bool = false, context: int = 0, ignored: bool = false): Hit[] throws IOError
 ReadDir.read(path: string): Document throws IOError
+ReadDir.failures(path: string, after: string = "", limit: int = 3, finished: bool = false): LogPage throws IOError
 ReadDir.log(path: string, after: string = "", limit: int = 20, finished: bool = false): LogPage throws IOError
 ReadDir.lines(path: string, first: int, last: int): Excerpt throws IOError
 ReadDir.waitFile(path: string, minBytes: int = 0): bool throws IOError

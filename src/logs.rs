@@ -15,11 +15,28 @@ const SNAPSHOT: u64 = 16 * 1024 * 1024;
 // Leave room in the CLI envelope for a cursor, flags and a job summary.
 const PAGE_BYTES: usize = 3200;
 
-fn cursor(file: &Handle, path: &str, prefix: &str) -> String {
+// Match common diagnostics, never use the absence of a match as proof
+// of success. Preserve the producer's original bytes in selected rows.
+fn failure_line(line: &str) -> bool {
+    static FAILURE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i-u)(?:^\s*(?:not ok\b|traceback \(most recent call last\)|--- FAIL:|",
+            r"fail(?:ed)?(?:\s|:|$)|\[error\]|[a-z0-9_.]*(?:error|exception):)|",
+            r"\b(?:fatal|error|panic|panicked)(?:\b[:\[]|\s+at\b)|",
+            r"^\s*(?:fatal|error|panic)\b|\.\.\. FAILED\b|\bERROR\s+-\s+)"
+        ))
+        .unwrap()
+    });
+    FAILURE.is_match(&privacy::unstyled(line))
+}
+
+fn cursor(file: &Handle, op: &str, path: &str, prefix: &str) -> String {
     let mut id = DefaultHasher::new();
     file.hash(&mut id);
     let digest = Sha256::new()
         .chain_update(id.finish().to_le_bytes())
+        .chain_update(op.as_bytes())
+        .chain_update([0])
         .chain_update(path.as_bytes())
         .chain_update([0])
         .chain_update(prefix.as_bytes())
@@ -27,7 +44,7 @@ fn cursor(file: &Handle, path: &str, prefix: &str) -> String {
     format!("v1:{}:{digest:x}", prefix.len())
 }
 
-fn resume(file: &Handle, path: &str, text: &str, after: &str) -> Result<usize> {
+fn resume(file: &Handle, op: &str, path: &str, text: &str, after: &str) -> Result<usize> {
     if after.is_empty() {
         return Ok(0);
     }
@@ -38,7 +55,7 @@ fn resume(file: &Handle, path: &str, text: &str, after: &str) -> Result<usize> {
         .parse()
         .context("invalid log cursor")?;
     let prefix = text.get(..offset).context("stale log cursor")?;
-    ensure!(cursor(file, path, prefix) == after, "stale log cursor");
+    ensure!(cursor(file, op, path, prefix) == after, "stale log cursor");
     // Appending to a final, unterminated line would change an emitted record.
     ensure!(
         offset == 0 || offset == text.len() || prefix.ends_with('\n'),
@@ -47,7 +64,14 @@ fn resume(file: &Handle, path: &str, text: &str, after: &str) -> Result<usize> {
     Ok(offset)
 }
 
-pub fn page(root: &Dir, path: &str, after: &str, limit: i64, finished: bool) -> Result<Value> {
+pub fn page(
+    root: &Dir,
+    op: &str,
+    path: &str,
+    after: &str,
+    limit: i64,
+    finished: bool,
+) -> Result<Value> {
     ensure!((1..=100).contains(&limit), "log limit must be 1 to 100");
     ensure!(after.len() <= 96, "invalid log cursor");
     let file = Handle::from_file(toolkit::log_file(root, path)?.into_std())?;
@@ -69,7 +93,7 @@ pub fn page(root: &Dir, path: &str, after: &str, limit: i64, finished: bool) -> 
     );
     ensure!(!text.contains('\0'), "binary log rejected");
     privacy::text(&text)?;
-    let mut offset = resume(&file, path, &text, after)?;
+    let mut offset = resume(&file, op, path, &text, after)?;
     let mut number = text[..offset].bytes().filter(|&b| b == b'\n').count();
     let available = if finished || offset == text.len() {
         text.len()
@@ -79,10 +103,14 @@ pub fn page(root: &Dir, path: &str, after: &str, limit: i64, finished: bool) -> 
     let mut lines = Vec::new();
     let mut budget = PAGE_BYTES;
     for line in text[offset..available].split_inclusive('\n') {
+        number += 1;
+        if op == "failures" && !failure_line(line) {
+            offset += line.len();
+            continue;
+        }
         if lines.len() == limit as usize {
             break;
         }
-        number += 1;
         let row = json!({"line":number,"text":line});
         match crate::json::bounded(&row, budget) {
             Ok(encoded) => budget = budget.saturating_sub(encoded.len() + 1),
@@ -93,7 +121,7 @@ pub fn page(root: &Dir, path: &str, after: &str, limit: i64, finished: bool) -> 
         offset += line.len();
     }
     Ok(
-        json!({"lines":lines, "next":cursor(&file,path,&text[..offset]),
+        json!({"lines":lines, "next":cursor(&file,op,path,&text[..offset]),
         "more":offset < available, "pending":available < text.len()}),
     )
 }

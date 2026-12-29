@@ -76,6 +76,21 @@ The agent gets an exit status. Ready is 0, timeout is 2, and an error is 1.
 This check only looks at file metadata. [Waiting for text](runtime.md#wait-for-a-build)
 requires a separate permission in a script.
 
+### Find the first failure in a long build
+
+A failing compiler may print thousands of cleanup lines after the useful error.
+[The build example](examples/build.jlt) waits for a job to publish its exit code,
+then returns the code, up to three matching diagnostics with line numbers and
+a continuation cursor when more matches exist. [Read more lines](runtime.md#read-new-log-lines)
+without sending the entire log to the agent.
+
+In [five synthetic jobs](bench/tasks/jobs), the summaries used **217 output
+tokens**. Returning the exit code and the last 50 lines took **1,763** and
+missed four of the five requested diagnostic lines. A shell filter tailored
+to the fixture’s exact error prefix used **72**. JIALAT also checks for
+sensitive data and recognizes several common diagnostic formats. The exit
+code remains authoritative when no pattern matches.
+
 ### What goes back to the model?
 
 When a build fails, an agent needs file names, line numbers and error messages. In our [diagnostics example](bench/output/diagnose.jlt), 20 errors took **883 output tokens** as JSON objects. JIALAT returned all six fields of every error in **264 tokens** with `--compact`.
