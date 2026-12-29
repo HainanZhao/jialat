@@ -1,4 +1,5 @@
 // Never carry matched text, offsets or provider content into diagnostics.
+mod pairs;
 mod source;
 use anyhow::Result;
 use regex::Regex;
@@ -143,11 +144,13 @@ pub fn path(name: &str) -> Result<()> {
 // Keep classification independent of output format. Match key names even
 // when the value is short or has no recognizable token prefix.
 const KEYS: &str = concat!(
-    r"(?:password|passwd|passphrase|pwd|secret|token|api[_ -]?key|access[_ -]?key(?:[_ -]?id)?|",
+    r"(?:password|passwd|passphrase|pwd|secret(?:[_ -]?string)?|token|api[_ -]?key|access[_ -]?key(?:[_ -]?id)?|",
     r"private[_ -]?key|authorization|cookie|session[_ -]?id|connection[_ -]?string|",
     r"database[_ -]?url|ssn|social[_ -]?security(?:[_ -]?number)?|passport(?:[_ -]?number)?|",
     r"credit[_ -]?card(?:[_ -]?number)?|card[_ -]?number|cvv|phone(?:[_ -]?number)?|",
-    r"email(?:[_ -]?address)?|date[_ -]?of[_ -]?birth|dob|home[_ -]?address|full[_ -]?name)"
+    r"email(?:[_ -]?address)?|date[_ -]?of[_ -]?birth|dob|home[_ -]?address|full[_ -]?name|",
+    r"(?:db|sql|root|user|admin|login|smtp|mail|ftp|redis|mongo|pg|postgres)[_-]?pass)",
+    r"(?:_(?:prod|production|live|stage|staging|dev|test|old|new|primary|[0-9]+))?"
 );
 static KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("(?i-u){KEYS}$")).unwrap());
 static LABEL: LazyLock<Regex> = LazyLock::new(|| {
@@ -221,7 +224,9 @@ fn category(text: &str, origin: Origin) -> Option<&'static str> {
             return Some(reason);
         }
     }
-    None
+    // A secret stored apart from its name matches none of these patterns, so
+    // the combined scan above can never rule it out.
+    pairs::found(text, origin != Origin::External).then_some("literalCredential")
 }
 
 fn pattern_category(text: &str, origin: Origin) -> Option<&'static str> {
@@ -410,6 +415,9 @@ fn check_value(data: &Value, origin: Origin) -> Result<()> {
     match data {
         Value::String(s) => check(s, origin)?,
         Value::Object(map) => {
+            if pairs::object(map) {
+                return Err(Blocked::new("sensitiveField").into());
+            }
             for (key, item) in map {
                 if KEY.is_match(key) || check(key, origin).is_err() {
                     return Err(Blocked::new("sensitiveField").into());
@@ -418,6 +426,9 @@ fn check_value(data: &Value, origin: Origin) -> Result<()> {
             }
         }
         Value::Array(items) => {
+            if pairs::list(items) {
+                return Err(Blocked::new("sensitiveField").into());
+            }
             for item in items {
                 check_value(item, origin)?;
             }
@@ -464,6 +475,10 @@ fn combined_scan_agrees_with_full_classification() {
                 assert_eq!(category(&long, origin), expected);
             }
         }
+    }
+    let table = "| Setting | Password |\n|---|---|\n| db | hunter2xK9 |\n";
+    for long in [format!("{table}{pad}"), format!("{pad}{table}")] {
+        assert!(category(&long, Origin::External).is_some());
     }
     for piece in [r"contact\u0040example.com", "pass\x1b[31mword=demo"] {
         assert!(external(&format!("{pad}{piece}")).is_err());

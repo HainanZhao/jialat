@@ -239,3 +239,34 @@ fn push_inspection_distinguishes_simple_filters_and_effects() {
     assert_eq!(report["permissions"]["required"], json!(["repo.read"]));
     invoke(&["run", "-", "--allow", "none"], effect, false);
 }
+
+#[test]
+fn column_decoding_screens_whole_objects_before_projection() {
+    let row = json!({"label":"DB_PASSWORD","text":"SYNTHETIC_123_TEST"});
+    let read = "type Entry = { label:string, text:string }
+        task check(entries:Entry[]) { return entries[0].text }";
+    let mixed = "type Entry = { n:int }
+        task check(entries:Entry[], label:string, text:string) { return text }";
+    let decoded = "type Entry = { label:string, text:string }
+        task check(payload:string) {
+            let entries = try json.decode<Entry[]>(payload)
+            return entries[0].text
+        }";
+    for (source, args) in [
+        (read, json!({"entries":[row.clone()]})),
+        (
+            mixed,
+            json!({"entries":[{"n":1}],"label":"DB_PASSWORD","text":"SYNTHETIC_123_TEST"}),
+        ),
+        (decoded, json!({"payload":json!([row]).to_string()})),
+    ] {
+        let refusal = invoke(&["run", "-", "--args", &args.to_string()], source, false);
+        assert_eq!(refusal["phase"], "privacy");
+        assert!(!refusal.to_string().contains("SYNTHETIC_123_TEST"));
+    }
+    let benign = json!({"entries":[{"label":"service","text":"billing"}]});
+    assert_eq!(
+        invoke(&["run", "-", "--args", &benign.to_string()], read, true),
+        "billing"
+    );
+}

@@ -586,3 +586,209 @@ fn tool_checks_json_and_split_labels_before_stream_projection() {
         assert_eq!(result["phase"], "privacy");
     }
 }
+
+#[test]
+fn a_secret_stored_as_a_name_and_value_pair_is_withheld() {
+    let ws = Workspace::new();
+    let pw = ["Zq8", "vT2mXw9Lr4"].concat();
+    let read = |file: &str, text: &str, ok: bool| {
+        ws.write(file, text);
+        let expr = format!("repo.read({}).text", json!(file));
+        invoke(&["eval", &expr, "--root", ws.path()], "", ok)
+    };
+    for (file, text) in [
+        (
+            "a.yaml",
+            format!("env:\n  - name: DB_PASSWORD\n    value: {pw}\n"),
+        ),
+        (
+            "a.yaml",
+            format!("env:\n  - name: \"DB_PASSWORD\"\n    value: \"{pw}\"\n"),
+        ),
+        (
+            "a.yaml",
+            format!("env:\n  - value: {pw}\n    name: DB_PASSWORD\n"),
+        ),
+        (
+            "a.yaml",
+            "env:\n  - name: db-password\n    value: |\n      plain words\n".into(),
+        ),
+        ("a.yaml", "- {name: api.key, value: hunter}\n".into()),
+        (
+            "a.json",
+            format!("{{\n \"name\": \"DB_PASSWORD\",\n \"value\": \"{pw}\"\n}}"),
+        ),
+        ("a.json", format!(r#"[{{"Key":"api_key","Value":"{pw}"}}]"#)),
+        (
+            "a.json",
+            format!(r#"[{{"value":"{pw}","name":"DB_PASSWORD"}}]"#),
+        ),
+        (
+            "a.json",
+            format!(r#"{{"Name":"/prod/db/password","Type":"SecureString","Value":"{pw}"}}"#),
+        ),
+        (
+            "a.json",
+            format!(r#"{{"ParameterKey":"DbPassword","ParameterValue":"{pw}"}}"#),
+        ),
+        (
+            "a.log",
+            format!(r#"sent {{\"name\":\"DB_PASSWORD\",\"value\":\"{pw}\"}}"#),
+        ),
+        (
+            "a.tf",
+            format!("env {{\n  name  = \"DB_PASSWORD\"\n  value = \"{pw}\"\n}}\n"),
+        ),
+        ("a.xml", format!("<add key=\"DbPassword\" value=\"{pw}\"/>")),
+        ("a.xml", format!("<password>{pw}</password>")),
+        (
+            "a.xml",
+            format!("<db.password type=\"x\"><![CDATA[{pw}]]></db.password>"),
+        ),
+        (
+            "a.xml",
+            format!("<property>\n<name>db.password</name>\n<value>{pw}</value>\n</property>"),
+        ),
+        (
+            "a.csv",
+            format!("name,value\nlevel,debug\ndb_password,{pw}\n"),
+        ),
+        ("a.csv", "name,value\r\ndb_password,hunter\r\n".into()),
+        ("a.csv", format!("user,password,team\nbob,{pw},core\n")),
+        ("a.csv", "user,password\nann,\nbob,hunter\n".into()),
+        (
+            "a.txt",
+            format!(" user | password \n------+----------\n bob  | {pw}\n"),
+        ),
+        (
+            "a.md",
+            format!("| name | setting |\n|---|---|\n| DB_PASSWORD | {pw} |\n"),
+        ),
+        (
+            "a.json",
+            format!(r#"{{"name":"DB_PASSWORD","meta":{{"a":1}},"value":"{pw}"}}"#),
+        ),
+        (
+            "a.json",
+            format!(
+                r#"{{"name":"DB_PASSWORD","note":"{}","value":"{pw}"}}"#,
+                "x ".repeat(400)
+            ),
+        ),
+        (
+            "a.yaml",
+            format!("- name: DB_PASSWORD\n  tags:\n    - a\n  value: {pw}\n"),
+        ),
+        (
+            "a.json",
+            format!(r#"{{"name":"DB_PASSWORD_PROD","value":"{pw}"}}"#),
+        ),
+        (
+            "a.yaml",
+            format!("- name: MYSQL_ROOT_PASS\n  value: {pw}\n"),
+        ),
+        ("a.conf", format!("MYSQL_ROOT_PASS={pw}\n")),
+        ("a.conf", format!("DB_PASSWORD_PROD={pw}\n")),
+        ("a.json", format!(r#"{{"SecretString":"{pw}"}}"#)),
+        ("a.json", format!(r#"[["DB_PASSWORD","{pw}"]]"#)),
+        ("a.txt", format!("FROM x\nENV DB_PASSWORD {pw}\n")),
+        (
+            "a.csv",
+            format!("user,password\n{}b,{pw}\n", "a,\n".repeat(30)),
+        ),
+        ("a.py", format!("os.environ[\"DB_PASSWORD\"] = \"{pw}\"\n")),
+        ("a.py", format!("env = [(\"DB_PASSWORD\", \"{pw}\")]\n")),
+        ("a.js", format!("cfg.set(\"db.password\", \"{pw}\")\n")),
+        ("a.go", format!("m[\"password\"] = \"{pw}\"\n")),
+        (
+            "a.toml",
+            format!("a = \"Ann <ann@example.org>\"\nb = \"bob@example.org:{pw}\"\n"),
+        ),
+        (
+            "a.toml",
+            format!("a = \"Ann <ann@example.org>\"\npassword = \"{pw}\"\n"),
+        ),
+        (
+            "a.json",
+            format!(r#"{{"label":"DB password","text":"{pw}"}}"#),
+        ),
+        (
+            "a.json",
+            format!(r#"{{"id":"db_password","value":"{pw}"}}"#),
+        ),
+        (
+            "a.json",
+            format!(r#"[1,{{"name":"password","content":"{pw}"}}]"#),
+        ),
+        (
+            "a.ts",
+            format!("const env = [{{ name: \"DB_PASSWORD\", value: \"{pw}\" }}];"),
+        ),
+        (
+            "a.go",
+            format!("env := []E{{{{Name: \"DB_PASSWORD\", Value: \"{pw}\"}}}}"),
+        ),
+    ] {
+        let err = read(file, &text, false);
+        assert_eq!(err["phase"], "privacy", "{file}: {text}");
+        assert!(!err.to_string().contains(&pw), "{file}: {text}");
+    }
+    for (file, text) in [
+        ("b.yaml", "env:\n  - name: LOG_LEVEL\n    value: debug\n  - name: DB_PASSWORD\n    valueFrom:\n      secretKeyRef:\n        name: db\n        key: password\n  - name: MODE\n    value: fast\n"),
+        ("b.yaml", "- name: DB_PASSWORD\n  value: ${DB_PASSWORD}\n"),
+        ("b.yaml", "- name: DB_PASSWORD\n  value: \"\"\n"),
+        ("b.json", r#"[{"name":"password","type":"string","value":null},{"name":"mode","value":"fast"}]"#),
+        ("b.json", r#"[{"name":"max_tokens","value":4096},{"key":"tokenizer","value":"cl100k"}]"#),
+        ("b.xml", "<password></password><mode>fast</mode>"),
+        ("b.csv", "name,value\nmode,fast\n"),
+        ("b.md", "| field | type |\n|---|---|\n| password | string |\n| token | the session token |\n"),
+        ("b.txt", "Reset the password, then sign in.\nCheck the token, too.\n"),
+        ("b.ts", "const field = { name: \"password\", value: form.password };"),
+        ("b.rs", "fn next(name: &str) -> Vec<Token> { lex(name) }"),
+    ] {
+        assert_eq!(read(file, text, true), text, "{file}");
+    }
+    let rows = format!(r#"{{"rows":[{{"name":"DB_PASSWORD","value":"{pw}"}}]}}"#);
+    let src = "type R = { name: string, value: string }\ntask t(rows: R[]) { return rows.map(r => r.value) }";
+    let err = invoke(&["run", "-", "--args", &rows], src, false);
+    assert!(!err.to_string().contains(&pw), "{err}");
+}
+
+#[test]
+fn an_author_address_does_not_hide_the_whole_document() {
+    let ws = Workspace::new();
+    let text = "[package]\nname = \"demo\"\nauthors = [\"Ann <ann@example.org>\"]\n";
+    ws.write("Demo.toml", text);
+    let page = run(&["eval", "repo.read(\"Demo.toml\").text", "--root", ws.path()]);
+    assert_eq!(page, text.replace("ann@example.org", "[redacted]"));
+}
+
+#[test]
+fn version_pins_and_variables_in_code_are_not_secrets() {
+    let ws = Workspace::new();
+    for (file, text, ok) in [
+        ("requirements.txt", "tiktoken==0.14.0\n", true),
+        ("notes.md", "Install `tiktoken==0.14.0` first.", true),
+        (
+            "run.py",
+            "meta = dict(n=1, token=token.version, m=2)\n",
+            true,
+        ),
+        ("run.py", "if password == saved:\n    pass\n", true),
+        ("requirements.txt", "password==hunter22\n", false),
+        ("requirements.txt", "password=0.14.0\n", false),
+        ("requirements.txt", "password==0.14.0x9\n", false),
+        ("run.py", "# token=abcdefgh, old\n", false),
+        ("run.py", "x = \"n=1, token=abcdefgh, m\"\n", false),
+        ("app.conf", "n=1, token=abcdefgh, m=2\n", false),
+    ] {
+        ws.write(file, text);
+        let expr = format!("repo.read({}).text", json!(file));
+        let got = invoke(&["eval", &expr, "--root", ws.path()], "", ok);
+        assert_eq!(
+            if ok { got } else { got["phase"].clone() },
+            if ok { text } else { "privacy" },
+            "{text}"
+        );
+    }
+}

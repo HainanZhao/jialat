@@ -14,6 +14,17 @@ pub(super) fn columns(program: &Program, item: &Item, text: &str) -> Option<Vec<
     {
         return None;
     }
+    // Two scalar arguments can themselves be the name and value of a
+    // credential. Keep that object together for the general privacy check.
+    if item
+        .params
+        .iter()
+        .filter(|(_, ty)| !matches!(ty, Ty::List(_) | Ty::Array | Ty::Map(..)))
+        .count()
+        > 1
+    {
+        return None;
+    }
     let mut decoder = serde_json::Deserializer::from_str(text);
     let values = (&mut decoder)
         .deserialize_map(Arguments(program, item))
@@ -51,7 +62,9 @@ impl<'de> Visitor<'de> for Arguments<'_> {
                 _ => None,
             };
             let value = if let Some(seed) = fields.and_then(Rows::argument_seed) {
-                Data::Table(Rc::new(map.next_value_seed(seed)?))
+                let mut rows = map.next_value_seed(seed)?;
+                rows.screen_records().map_err(A::Error::custom)?;
+                Data::Table(Rc::new(rows))
             } else {
                 let Unique(v) = map.next_value()?;
                 privacy::value(&v).map_err(A::Error::custom)?;

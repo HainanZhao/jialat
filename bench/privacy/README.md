@@ -15,6 +15,8 @@ The [labelled fixtures](planted.py) include seven assignments that must remain u
 
 **0 of 39 disclosed the marker. All 39 met the expected behavior.** Cases include properties files, dotted log labels, typed declarations, inline and nested comments, raw strings, Python f-strings and TypeScript templates. The Git test also caught a key body outside the header's normal diff context. These fixtures measure known cases and cannot guarantee detection of every secret.
 
+The CLI regressions also plant secrets stored apart from their names: Kubernetes env entries, JSON name and value fields, XML elements, Terraform blocks, CSV and text tables, `ENV` lines and quoted map keys in code.
+
 The [CLI regressions](../../tests/cli/privacy.rs) exercise search, read windows, strict mode, log pages and compiler output. The four files in `diagnostics/` contain JSON-escaped output from rustc, Python's py_compile, TypeScript 5.8.3 and Go 1.24.4. The fixture references an undefined lexer or an incomplete expression. Rust, Python and TypeScript quote the source. Go emits just the location and diagnostic. Tests replay those bytes through a child process.
 
 ## Public source
