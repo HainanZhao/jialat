@@ -385,6 +385,7 @@ pub fn reduction(
     Some(Item {
         slots: Default::default(),
         task: false,
+        inferred_handles: false,
         returns: Some(Ty::Float),
         throws: Default::default(),
         name: format!("$reduce_{kind:?}_{id}"),

@@ -559,12 +559,13 @@ struct Checker<'a, 'b> {
     // Assignment always uses the declared type, even in a narrowed branch.
     mutable: BTreeMap<String, Ty>,
     info: Contract,
-    inline: bool,
 }
 impl<'a> Checker<'a, '_> {
     fn bind(&mut self, name: &str, ty: Ty) -> Result<()> {
         ensure!(
-            name != "json" && !self.item.needs.contains_key(name) && !self.names.contains_key(name),
+            name != "json"
+                && (self.item.inferred_handles || !self.item.needs.contains_key(name))
+                && !self.names.contains_key(name),
             "duplicate or reserved binding '{name}'"
         );
         let slot = self.slots.len();
@@ -822,7 +823,8 @@ impl<'a> Checker<'a, '_> {
                     bail!("expected {handle} handle")
                 };
                 ensure!(
-                    self.item.needs.get(alias.as_str()) == Some(handle),
+                    !self.names.contains_key(alias.as_str())
+                        && self.item.needs.get(alias.as_str()) == Some(handle),
                     "expected {handle} handle"
                 );
                 if let Some(ops) = summary.uses.get(param) {
@@ -852,7 +854,7 @@ impl<'a> Checker<'a, '_> {
             || matches!(e,Method(n,..) if n!="text")
             || matches!(e, Call(n,_) if self.program.items.iter().any(|f| f.name==*n && !f.throws.is_empty()));
         ensure!(
-            !fallible || propagate || self.inline,
+            !fallible || propagate || self.item.inferred_handles,
             "fallible operation requires try"
         );
         ensure!(!propagate || fallible, "try expects a fallible call");
@@ -993,6 +995,7 @@ impl<'a> Checker<'a, '_> {
             }
             Call(n, args) => self.call(n, args)?,
             ModuleCall(n, op, args) => {
+                ensure!(!self.names.contains_key(n), "expected module handle '{n}'");
                 let spec = self
                     .item
                     .needs
@@ -1423,7 +1426,6 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
         names: BTreeMap::new(),
         mutable: BTreeMap::new(),
         info: Contract::default(),
-        inline: item.name == "$script" || (item.task && item.name == "$eval"),
     };
     let mut seen = BTreeSet::new();
     for (name, ty) in &item.params {

@@ -293,6 +293,7 @@ pub struct Item {
     pub slots: std::sync::OnceLock<BTreeMap<String, usize>>,
     pub name: String,
     pub task: bool,
+    pub inferred_handles: bool,
     pub returns: Option<Ty>,
     pub throws: std::collections::BTreeSet<String>,
     pub params: Vec<(String, Ty)>,
@@ -624,6 +625,7 @@ impl<'a> Parser<'a> {
             slots: Default::default(),
             name: "$script".into(),
             task: true,
+            inferred_handles: true,
             returns: None,
             throws: Default::default(),
             params: vec![],
@@ -656,7 +658,13 @@ impl<'a> Parser<'a> {
             }
         }
         let mut needs = BTreeMap::new();
-        if task && self.eat("needs") {
+        let inferred_handles = task && !self.eat("needs");
+        if inferred_handles {
+            needs = crate::catalog::bindings();
+            for (param, _) in &params {
+                needs.remove(param);
+            }
+        } else if task {
             loop {
                 let alias = self.ident()?;
                 self.want(":")?;
@@ -717,6 +725,7 @@ impl<'a> Parser<'a> {
             slots: Default::default(),
             name,
             task,
+            inferred_handles,
             returns,
             throws,
             params,
@@ -808,7 +817,10 @@ impl<'a> Parser<'a> {
                     .tokens
                     .get(self.i + 2)
                     .is_some_and(|t| t.text == "push")
-                && !self.handles.contains_key(self.peek())
+                && !self
+                    .handles
+                    .get(self.peek())
+                    .is_some_and(|kind| crate::module::for_kind(kind).is_some())
             {
                 let name = self.ident()?;
                 self.i += 2;
@@ -1175,10 +1187,7 @@ impl<'a> Parser<'a> {
                     let mut args = self.args(&name, &method)?;
                     // The argument count separates `text.trim(s)` from a
                     // method on a local that is itself named `text`.
-                    if !self.handles.contains_key(&name)
-                        && name != "json"
-                        && crate::catalog::text_method(&method) == Some(args.len())
-                    {
+                    if name != "json" && crate::catalog::text_method(&method) == Some(args.len()) {
                         args.insert(0, Var(name.into()));
                         Method("text".into(), method, args)
                     } else {
@@ -1363,6 +1372,7 @@ pub fn parse(src: &str, inline: bool) -> Result<Program> {
                 slots: Default::default(),
                 name: "$eval".into(),
                 task: true,
+                inferred_handles: true,
                 returns: None,
                 throws: Default::default(),
                 params: vec![],

@@ -1505,6 +1505,85 @@ fn cleanup_report_can_list_without_reading_or_writing() {
 }
 
 #[test]
+fn named_tasks_infer_only_reachable_handles_and_propagate_errors() {
+    let ws = Workspace::new();
+    ws.write("samples.json", "[1,4,9]");
+    let source = r#"task overBudget(path: string, limit: int) {
+  return repo.json<int[]>(path).filter(x => x > limit).count()
+}"#;
+    let report = invoke(&["inspect", "-"], source, true);
+    assert_eq!(report["needs"], json!({"repo":"ReadDir"}));
+    assert_eq!(report["permissions"]["required"], json!(["repo.read"]));
+    assert_eq!(report["returns"], "int");
+    let args = [
+        "run",
+        "-",
+        "--root",
+        ws.path(),
+        "--args",
+        r#"{"path":"samples.json","limit":3}"#,
+        "--allow",
+        "repo.read",
+    ];
+    assert_eq!(invoke(&args, source, true), 2);
+    assert_eq!(
+        invoke(&["schema", "-"], source, true)["requiredPermissions"],
+        json!(["repo.read"])
+    );
+    invoke(&["inspect", "-", "--require-permissions"], source, false);
+    invoke(
+        &["inspect", "-"],
+        &format!("permissions {{ repo.files }}\n{source}"),
+        false,
+    );
+    let indirect = r#"function count(dir: ReadDir) throws IOError { return try dir.files().count() }
+task check() {
+  out.writeJson("report.json", 1)
+  if false { return count(repo) }
+  return 0
+}"#;
+    let error = invoke(
+        &[
+            "run",
+            "-",
+            "--write-root",
+            ws.path(),
+            "--root",
+            ws.path(),
+            "--allow",
+            "out.writeJson",
+        ],
+        indirect,
+        false,
+    );
+    assert!(
+        error["error"].as_str().unwrap().contains("repo.files"),
+        "{error}"
+    );
+    assert!(!ws.0.join("report.json").exists());
+    let local = r#"task collect(repo: string) {
+        let out: string[] = []
+        out.push(repo.trim())
+        return out
+    }"#;
+    assert_eq!(
+        invoke(
+            &[
+                "run",
+                "-",
+                "--args",
+                r#"{"repo":" ok "}"#,
+                "--allow",
+                "none"
+            ],
+            local,
+            true
+        ),
+        json!(["ok"])
+    );
+}
+
+#[test]
 fn permissions_constrain_helpers_and_cannot_grant_host_access() {
     let src = r#"permissions { repo.files }
     function count(input: ReadDir) throws IOError {

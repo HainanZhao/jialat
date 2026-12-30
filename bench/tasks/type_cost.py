@@ -9,7 +9,7 @@ from run import HERE, tokens
 
 ROOT = HERE.parents[1]
 WORKFLOWS = tuple(sorted((HERE / "workflows").glob("*.jlt")))
-EXAMPLES = ("examples/report.jlt", "examples/triage.jlt")
+EXAMPLES = ("examples/report.jlt", "examples/triage.jlt", "examples/latency.jlt")
 
 
 def inventory(path):

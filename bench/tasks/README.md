@@ -23,7 +23,9 @@ summary on such a checkout. Its result reports exclusions explicitly.
 
 Run `python3 -B bench/tasks/type_cost.py` in the same benchmark environment
 to count declared input schemas and source tokens in the four saved JIALAT
-workflow scripts and compare two examples with their earlier versions.
+workflow scripts and compare three examples with their earlier versions.
+Use `--baseline 14d9011` to measure the change to `examples/latency.jlt`
+from inferred handles, error propagation and a direct typed JSON read.
 
 Each driver shuffles fresh child processes in one warm-up round and 11 measured rounds. Timing includes startup, input, computation, output and exit. Node runs the TypeScript source directly and also runs a copy with types stripped before timing. Neither invocation performs a static TypeScript check.
 

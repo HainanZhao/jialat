@@ -30,7 +30,7 @@ function sumSquares(values: float64[]): float64 {
 }
 ```
 
-A task is an entry point the host can discover and invoke. Declare inputs and host resources. The checker derives the result, propagated errors and reachable host operations from the body.
+A task is an entry point the host can discover and invoke. Declare typed inputs and use conventional handles directly, or bind specific handles with `needs`. The checker derives the result, propagated errors and reachable host operations from the body.
 
 ```jialat
 permissions { out.writeJson, repo.files }
@@ -126,7 +126,7 @@ Use `?.` for optional access. Checking `name != null` narrows a stable binding i
 
 ### Errors
 
-`throws` declares a closed set of recoverable errors. Prefix a fallible call with `try` to propagate its error. Use `catch` for local recovery. A bare fallible call is a compile error. Errors cannot be silently discarded.
+`throws` declares a closed set of recoverable errors. In helpers and tasks with explicit `needs`, prefix a fallible call with `try` to propagate its error. Top-level scripts and tasks with inferred handles propagate failures automatically. Use `catch` for local recovery.
 
 ```jialat
 function load(input: ReadDir): string throws IOError {

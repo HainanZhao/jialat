@@ -2,7 +2,24 @@
 
 **Just-In-Time Agent Language and Toolkit**
 
-**A statically typed scripting language and toolkit for AI agents.** Run a `.jlt` file directly to work with files, process typed data or compile eligible loops with the built-in JIT. JIALAT checks the program before the first tool call. An agent host can also approve a run and keep a receipt that survives the conversation.
+**A statically typed scripting language and toolkit for AI agents.** The agent writes the task once. JIALAT infers the result type and the operations the task can reach. The host decides what to grant before the first tool call.
+
+Suppose an agent needs to count latency samples over a threshold. It can save this as `slow.jlt`.
+
+```jialat
+task slow(path: string, limit: float64) {
+  return repo.json<float64[]>(path).filter(x => x > limit).count()
+}
+```
+
+```sh
+jialat inspect slow.jlt
+jialat slow.jlt --root examples --allow repo.read --args '{"path":"latency.json","limit":100}'
+```
+
+`inspect` reports an `int` result and one required operation, `repo.read`. The run returns **`2`**. The [sample data](examples/latency.json) stays on the machine. A misspelled field or a denied operation in a helper stops the task before execution.
+
+Run `.jlt` files directly on Linux, macOS and Windows. The built-in JIT compiles eligible loops. For jobs that change state, the host can approve a plan and keep a receipt so another agent can recover the outcome after a disconnect.
 
 > **0.2 is experimental.** Run trusted scripts only. Keep sensitive files outside granted folders. [Read-only OS isolation](runtime.md#isolate-a-read-only-task) is opt-in and platform dependent.
 
@@ -51,7 +68,7 @@ Folders such as `.ssh` are off limits. JIALAT checks for private keys and known 
 
 You can't tell what it will really do, or what access it needs. So you approve it and hope.
 
-**A JIALAT script states its permissions on the first line.**
+**JIALAT derives permissions from the code.** An optional first line lets the author put a ceiling on what the script can do.
 
 ```jialat
 permissions { repo.files }
@@ -70,7 +87,7 @@ It cannot change or create files, run your programs or tests or contact another 
 
 It also gives you the options that allow exactly this version of the script. If one character changes, the approval no longer applies.
 
-**Which files could the agent change?** A [plan](runtime.md#review-destinations-and-pin-inputs) shows known destinations and flags paths that depend on live data. Even a direct script stops before its first tool call if a later known output name is taken. Add `--require-static-writes` to refuse unresolved destinations. With `--pin-reads`, a changed input invalidates approval and the runner uses the same screened bytes it verified.
+**Which files could the agent change?** A [plan](runtime.md#review-destinations-and-pin-inputs) shows known destinations and flags paths that depend on live data. Approved runs check known destinations before the first tool call. Direct scripts can handle a conflict with `catch` when they reach the write. Add `--require-static-writes` to refuse unresolved destinations. With `--pin-reads`, a changed input invalidates approval and the runner uses the same screened bytes it verified.
 
 ### 4. Your agent fills its context with long scripts and longer logs
 
@@ -120,9 +137,9 @@ Mistakes stop the script before it touches anything:
 | Mistake | Error |
 | --- | --- |
 | Misspelling `t.status` as `t.sttaus` | `unknown field Test.sttaus` |
-| Reading a file without declaring `repo.read` | `undeclared permission 'repo.read'` |
+| Reading a file when the header allows only `out.writeJson` | `undeclared permission 'repo.read'` |
 
-Declaring a permission does not grant it. The host must also list it in `--allow`. To run only the exact source you reviewed, [pin its hash](runtime.md#permissions).
+The host grants access through resource flags such as `--root` and can restrict it to specific methods with `--allow`. To run only the exact source you reviewed, [pin its hash](runtime.md#permissions).
 
 ## Install
 

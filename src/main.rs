@@ -538,7 +538,7 @@ fn dispatch(
         let needs: BTreeMap<_, _> = entry
             .needs
             .iter()
-            .filter(|(name, _)| !script || contract.uses.contains_key(*name))
+            .filter(|(name, _)| !entry.inferred_handles || contract.uses.contains_key(*name))
             .collect();
         let params: BTreeMap<_, _> = entry.params.iter().map(|(n, t)| (n, t.name())).collect();
         let mut report = json!({"entry":entry.name,"kind":if script{"script"}else if entry.task{"task"}else{"function"},
