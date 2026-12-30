@@ -16,6 +16,57 @@ def pair():
 
 
 class FirstAttemptTests(unittest.TestCase):
+    @staticmethod
+    def evidence(split="development"):
+        import hashlib
+        prefix, size = ("D", 15) if split == "development" else ("H", 5)
+        for task in range(1, size + 1):
+            for trial in range(1, 4):
+                for language in ("jialat", "python"):
+                    prompt = f"{language} task {task}"
+                    yield dict(task=f"{prefix}{task:02}", trial=trial, attempt=1,
+                               language=language, binary="a" * 64, retries=[],
+                               settings=dict(model="test", sampling={"temperature": 0}),
+                               promptHash=hashlib.sha256(prompt.encode()).hexdigest(),
+                               contractHash="b" * 64,
+                               messages=[prompt, "reply" if language == "jialat" else "answer"],
+                               **accepted())
+
+    def test_gate_requires_all_paired_trials_and_one_build(self):
+        from first_attempts import gate
+        rows = list(self.evidence())
+        self.assertEqual(gate(rows, "development", "a"*64, len)["issues"], [])
+        for field, value in [("binary","c"*64), ("settings",{}), ("promptHash", None),
+                             ("messages", ["partial"]), ("transcriptWithheld", True),
+                             ("contractHash", None)]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                gate([dict(rows[0], **{field:value}), *rows[1:]], "development", "a"*64, len)
+        with self.assertRaises(ValueError):
+            gate(rows[:-2], "development", "a"*64, len)
+
+    def test_gate_applies_first_attempt_threshold_and_counts_retry_failures(self):
+        from first_attempts import gate
+        rows = list(self.evidence())
+        for i in (0, 2):
+            rows[i].update(check="type", runs=[], retries=[accepted()])
+            rows[i]["messages"] += ["feedback", "fix"]
+        self.assertEqual(gate(rows,"development","a"*64,len)["issues"],[])
+        rows[4].update(accepted((False,0)))
+        self.assertEqual(gate(rows,"development","a"*64,len)["issues"],
+                         ["wrong exit-zero answer", "below 95% first-attempt success"])
+
+    def test_holdout_gate_rejects_a_tie_and_counts_the_entire_transcript(self):
+        from first_attempts import gate
+        rows = list(self.evidence("holdout"))
+        self.assertEqual(gate(rows, "holdout", "a"*64, len)["issues"],[])
+        for row in rows[::2]:
+            row["messages"][1] += "!"
+        self.assertEqual(gate(rows,"holdout","a"*64,len)["issues"],["no token reduction"])
+        rows[0].update(check="syntax", runs=[], retries=[accepted()])
+        rows[0]["messages"] += ["failure", "new source"]
+        self.assertEqual(gate(rows,"holdout","a"*64,len)["issues"],
+                         ["fewer first-attempt successes than Python","no token reduction"])
+
     def test_classification_uses_the_oracle_and_real_exit(self):
         self.assertEqual(classify({"check": "type", "runs": []}), "beforeRun")
         self.assertEqual(classify(accepted(second=(False, 1))), "runtime")

@@ -1,6 +1,8 @@
 """Summarize paired first submissions from trusted harness records on stdin."""
 import argparse
 import hashlib
+import math
+from pathlib import Path
 import re
 import json
 import sys
@@ -168,11 +170,78 @@ def summarize(records, *, four_way=False, token_count=None):
     return report
 
 
+def gate(records, split, binary, token_count):
+    """Verify the numeric release criteria on trusted, paired primary observations."""
+    rows = list(records)
+    if split not in SPLITS or not re.fullmatch("[0-9a-f]{64}", binary):
+        raise ValueError("expected a split and a runner digest")
+    prefix, count = SPLITS[split]
+    if len(rows) != count * 3 * len(LANGUAGES):
+        raise ValueError(f"incomplete or mixed {split} observations")
+    settings = None
+    identities = {}
+    for row in rows:
+        if not isinstance(row, dict) or row.get("binary") != binary:
+            raise ValueError("missing or changed runner identity")
+        task, language = row.get("task"), row.get("language")
+        if not isinstance(task, str) or not task.startswith(prefix) or language not in LANGUAGES:
+            raise ValueError("unexpected split or language")
+        config = row.get("settings")
+        if (not isinstance(config, dict) or not isinstance(config.get("model"), str)
+                or not config["model"].strip() or not isinstance(config.get("sampling"), dict)
+                or any(type(v) not in (int, float) or (type(v) is float and not math.isfinite(v))
+                       for v in config["sampling"].values())):
+            raise ValueError("missing model or sampling settings")
+        if settings is None:
+            settings = config
+        if config != settings:
+            raise ValueError("model or sampling settings changed")
+        for key, scope in (("contractHash", task), ("promptHash", (task, language))):
+            value = row.get(key)
+            if (not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value)
+                    or identities.setdefault(scope, value) != value):
+                raise ValueError("missing or inconsistent prompt identity")
+        messages = row.get("messages")
+        retries = row.get("retries")
+        if (row.get("transcriptWithheld") or not isinstance(retries, list)
+                or not isinstance(messages, list) or len(messages) < 2 * (1 + len(retries))):
+            raise ValueError("missing attempts or incomplete transcript")
+    report = summarize(rows, token_count=token_count)[split]
+    if not report["complete"]:
+        raise ValueError("incomplete comparison")
+    jialat, python = report["jialat"], report["python"]
+    issues = []
+    if jialat["wrongZeroAttempts"]:
+        issues.append("wrong exit-zero answer")
+    if split == "development":
+        if jialat["passed"] * 100 < 95 * report["pairs"]:
+            issues.append("below 95% first-attempt success")
+    else:
+        if jialat["passed"] < python["passed"]:
+            issues.append("fewer first-attempt successes than Python")
+        if jialat["tokens"] >= python["tokens"]:
+            issues.append("no token reduction")
+    return {"split": split, "binary": binary, "issues": issues, "results": report}
+
+
+def unique_object(fields):
+    obj = dict(fields)
+    if len(fields) != len(obj):
+        raise ValueError("duplicate key in evidence")
+    return obj
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--four-way", action="store_true", help="also require shell and RTK")
     parser.add_argument("--tokens", action="store_true", help="count complete o200k_base transcripts")
+    parser.add_argument("--gate", choices=SPLITS, help="check the paired agent release thresholds")
+    parser.add_argument("--candidate", type=Path, help="runner used for the paired observations")
     args = parser.parse_args()
+    if bool(args.gate) != bool(args.candidate) or (args.gate and args.four_way):
+        parser.error("use --gate together with --candidate on primary pairs only")
+    if args.gate:
+        args.tokens = True
     measure = None
     if args.tokens:
         try:
@@ -187,10 +256,16 @@ if __name__ == "__main__":
             return len(encoder.encode_ordinary(text))
 
     try:
-        report = summarize((json.loads(line) for line in sys.stdin),
-                           four_way=args.four_way, token_count=measure)
+        records = (json.loads(line, object_pairs_hook=unique_object) for line in sys.stdin)
+        if args.gate:
+            binary = hashlib.sha256(args.candidate.read_bytes()).hexdigest()
+            report = gate(records, args.gate, binary, measure)
+        else:
+            report = summarize(records, four_way=args.four_way, token_count=measure)
         if args.tokens:
             report["tokenizer"] = "o200k_base"
         print(json.dumps(report, separators=(",", ":")))
+        if args.gate and report["issues"]:
+            sys.exit(1)
     except ValueError as exc:
         sys.exit(str(exc))

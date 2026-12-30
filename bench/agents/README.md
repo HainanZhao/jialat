@@ -93,6 +93,19 @@ Pair trials 1–3 for each of D01–D15 and H01–H05. Exclude infrastructure fa
 
 ## Scoring
 
+### Check the paired release thresholds
+
+Use the exact tested executable and the trusted evaluator's JSON Lines export for one split. The commands require `tiktoken==0.14.0`. The independent evaluator runs the second command on the held-out data.
+
+```sh
+python3 -B tools/first_attempts.py --gate development --candidate target/release/jialat < development.jsonl
+python3 -B tools/first_attempts.py --gate holdout --candidate target/release/jialat < holdout.jsonl
+```
+
+Each record needs the candidate's SHA-256 in `binary`, a common `settings` object with the pinned model and numeric sampling options, stable `contractHash` and `promptHash` values, a `retries` array and all visible `messages`. The gate checks that each attempt has at least a prompt and response and that the initial message matches its recorded hash. It cannot certify transcript completeness, independent evaluation or the oracle's integrity. Those remain evaluator responsibilities.
+
+Incomplete or mixed evidence exits unsuccessfully. Complete evidence produces a report with `issues`. Any issue gives exit status 1. Development requires at least 43 of 45 first attempts correct. Holdout requires at least as many first-attempt successes as Python and strictly fewer total visible tokens across all 15 pairs. Both reject any incorrect JIALAT result with exit zero, including on retries. Evaluate shell and RTK separately with `--four-way --tokens`. These numeric checks cover only part of the [release checklist](../../ROADMAP.md#release-plan-for-stable-03).
+
 | Outcome | Evidence |
 | --- | --- |
 | `beforeRun` | Preflight rejected the script. Record `syntax`, `type`, `privacy` or `other` (including authorization) with no runs. |
