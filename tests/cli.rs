@@ -3465,6 +3465,9 @@ mod search;
 
 #[path = "cli/control.rs"]
 mod control;
+#[cfg(unix)]
+#[path = "cli/workflow.rs"]
+mod workflow;
 
 #[test]
 fn log_views_only_remove_lf_and_crlf_and_resume_after_original_bytes() {

@@ -5,4 +5,4 @@ permissions { repo.read }
 return repo.read("build.log").text.matchLines("^ERROR ").count()
 ```
 
-Ask the host to plan and approve the same invocation. Respect its grants. After a disconnect, check the receipt by request ID. Resume a saved result. Reconcile failed or unknown effects before taking further action. Never mint a new request ID to bypass a reservation.
+Ask the host to approve the plan. Respect its grants. After a disconnect, check the receipt by request ID. Use `workflow resume` for paused steps and `resume` for saved answers. Reconcile failed or unknown effects. Never mint a new request ID to bypass a reservation.

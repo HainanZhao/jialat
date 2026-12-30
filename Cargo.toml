@@ -33,7 +33,7 @@ strip = "symbols"
 libc = "0.2"
 
 [target."cfg(unix)".dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "fs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4.8"

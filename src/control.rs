@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::BTreeMap, fs, io::Read, path::Path, rc::Rc};
 mod answers;
+pub mod workflow;
 
 type Options = BTreeMap<String, String>;
 pub type Audit = Rc<RefCell<BTreeMap<String, u64>>>;
@@ -196,6 +197,7 @@ impl Plan {
 pub struct Session {
     pub bytes: usize,
     pub audit: Option<Audit>,
+    pub budget: Option<workflow::Budget>,
     journal: Option<(Dir, String, u64)>,
 }
 impl Default for Session {
@@ -203,6 +205,7 @@ impl Default for Session {
         Self {
             bytes: 4096,
             audit: None,
+            budget: None,
             journal: None,
         }
     }
@@ -218,7 +221,36 @@ fn request_hash(key: &str) -> Result<String> {
     Ok(digest(key.as_bytes()))
 }
 fn publish(dir: &Dir, id: &str, suffix: &str, data: &Value) -> Result<()> {
-    toolkit::write_bytes(dir, &name(id, suffix), &serde_json::to_vec(data)?)?;
+    let target = name(id, suffix);
+    let bytes = serde_json::to_vec(data)?;
+    // Journal readers require exactly one link. Linking then unlinking the
+    // staging name leaves a crash window with two links to the same record.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use rustix::fs::{renameat_with, RenameFlags};
+        use std::io::Write;
+        ensure!(
+            target
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.')),
+            "invalid journal filename"
+        );
+        toolkit::stage(
+            dir,
+            |file| file.write_all(&bytes),
+            |staging| {
+                Ok(renameat_with(
+                    dir,
+                    staging,
+                    dir,
+                    target.as_str(),
+                    RenameFlags::NOREPLACE,
+                )?)
+            },
+        )?;
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    toolkit::write_bytes(dir, &target, &bytes)?;
     dir.try_clone()?.into_std_file().sync_all()?;
     Ok(())
 }
@@ -252,6 +284,9 @@ impl Session {
             "next":if status=="completed" {"done"} else {"reconcile"},"resumable":false});
         // The answer is optional. Even a full cache cannot erase a completed outcome.
         if let Some((value, line)) = answer {
+            if let Some(budget) = &self.budget {
+                receipt["remaining"] = budget.remaining();
+            }
             receipt["answerState"] = match answers::save(&root, &id, retention, value, line) {
                 Ok(answers::Outcome::Saved(expiry)) => {
                     receipt["answerExpiresAt"] = json!(expiry);
@@ -326,11 +361,18 @@ pub fn retrieve(path: &str, key: &str, by_request: bool, resume: bool) -> Result
             && claim["status"] == "unknown",
         "invalid reservation"
     );
-    if !dir.exists(name(id, "done")) {
+    if claim.get("steps").is_some() {
+        return workflow::lookup(&dir, &claim, resume);
+    }
+    if !dir.try_exists(name(id, "done"))? {
         ensure!(!resume, "completion unknown, do not repeat");
         return Ok(claim);
     }
-    let record = read(&dir, id, "done")?;
+    outcome(&dir, id, resume)
+}
+
+fn outcome(dir: &Dir, id: &str, resume: bool) -> Result<Value> {
+    let record = read(dir, id, "done")?;
     let receipt = &record["receipt"];
     ensure!(receipt["planId"] == id, "receipt mismatch");
     if !record
@@ -338,7 +380,7 @@ pub fn retrieve(path: &str, key: &str, by_request: bool, resume: bool) -> Result
         .context("invalid receipt")?
         .contains_key("answer")
     {
-        return answers::lookup(&dir, id, receipt.clone(), resume);
+        return answers::lookup(dir, id, receipt.clone(), resume);
     }
     // Older inline answers have no expiry and remain readable.
     if !resume {

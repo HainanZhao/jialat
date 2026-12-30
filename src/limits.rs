@@ -10,6 +10,12 @@ use std::{
 };
 
 static LAUNCHES: AtomicUsize = AtomicUsize::new(128);
+pub fn launches_left() -> usize {
+    LAUNCHES.load(Ordering::Relaxed)
+}
+pub fn restrict_launches(remaining: usize) {
+    LAUNCHES.fetch_min(remaining, Ordering::Relaxed);
+}
 #[derive(Debug)]
 pub struct LaunchLimit;
 impl std::fmt::Display for LaunchLimit {

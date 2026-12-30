@@ -16,6 +16,7 @@ use std::{collections::BTreeMap, path::Path, rc::Rc};
 #[derive(Default)]
 pub struct Grants {
     pub audit: Option<crate::control::Audit>,
+    pub budget: Option<crate::control::workflow::Budget>,
     pub answer_only: bool,
     pub max_steps: usize,
     pub calls_left: usize,
@@ -1884,6 +1885,9 @@ pub(crate) fn prepare<'a>(
         jit = host.jit;
         let answer = value?.output(compact, &result, &program.records)?;
         Trace::Source.value(&answer)?;
+        if let Some(budget) = &host.grants.budget {
+            budget.update(host.remaining, host.grants.calls_left);
+        }
         Ok(answer)
     }
 }

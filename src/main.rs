@@ -42,6 +42,8 @@ const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
   jialat mcp --root DIR --allow LIST   serve isolated reads over stdio
   jialat tools [HANDLE[.METHOD],...]   use a type name for its fields
   jialat plan FILE --allow LIST [--journal DIR] [run options]
+  jialat workflow plan|run|resume FILE FILE ... --journal DIR --request-id NAME --allow LIST
+  Use --one with workflow run or workflow resume to pause after one step.
   jialat receipt ID --journal DIR      read outcome and tool call counts
   jialat resume ID --journal DIR       retrieve a saved answer without execution
   jialat prune --journal DIR           delete expired answers, keep reservations
@@ -141,6 +143,7 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
         .collect::<Result<Vec<_>>>()?
         .into_iter();
     let first = args.next().unwrap_or_default();
+    let mut steps = Vec::new();
     let (cmd, source) = match first.as_str() {
         "" | "--help" | "-h" => {
             println!("{HELP}");
@@ -153,6 +156,19 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
         "mcp" => {
             server::serve(&args.collect::<Vec<_>>())?;
             return Ok(None);
+        }
+        "workflow" => {
+            let action = args
+                .next()
+                .context("expected workflow plan, run or resume")?;
+            while args
+                .as_slice()
+                .first()
+                .is_some_and(|s| !s.starts_with("--"))
+            {
+                steps.push(args.next().unwrap());
+            }
+            ("workflow", action)
         }
         "prune" => {
             let rest: Vec<_> = args.collect();
@@ -266,6 +282,7 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
             "invalid wait option"
         );
         let value = match key.as_str() {
+            "--one" if cmd == "workflow" => String::new(),
             "--min-bytes" | "--contains" if cmd == "wait" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
@@ -340,13 +357,32 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
     if cmd == "wait" {
         return Ok(Some(Value::Bool(wait_command(&source, &opts)?)));
     }
+    *phase = "module";
+    if let Some(path) = opts.get("--module") {
+        module::load(path)?;
+    }
+    if cmd == "workflow" {
+        return control::workflow::execute(&source, steps, opts, phase, session).map(Some);
+    }
+    dispatch(cmd, source, opts, bytes, phase, session)
+}
+
+// Workflow steps use the same checker, grants and approval path as standalone tasks.
+fn dispatch(
+    cmd: &str,
+    source: String,
+    mut opts: BTreeMap<String, String>,
+    bytes: usize,
+    phase: &mut &'static str,
+    session: &mut control::Session,
+) -> Result<Option<Value>> {
+    let isolated = opts.contains_key("--isolated");
     let mut inputs = opts.remove("--args");
     ensure!(
         source != "-" || inputs.as_deref() != Some("-"),
         "only one input may use stdin"
     );
-    *phase = "module";
-    let extension = opts.get("--module").map(|p| module::load(p)).transpose()?;
+    let extension = module::current();
     *phase = "source";
     let inline = cmd == "eval";
     let program_source = inline || source == "-" || privacy::is_source(&source);
@@ -387,6 +423,13 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
         check::check(&items)?
     };
     let required = permissions::required(entry, &contract)?;
+    if opts.contains_key("checkpoint") {
+        ensure!(
+            result == syntax::Ty::Bool,
+            "expected bool before checkpoint, got {}. Return true to continue",
+            result.name()
+        );
+    }
     let declared = items.permissions.as_ref();
     permissions::check_header(
         declared,
@@ -691,6 +734,9 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
         if get("--journal").is_some() {
             session.reserve(plan, &required)?;
             grants.audit = session.audit.clone();
+            if let Some(budget) = &session.budget {
+                budget.apply(&mut grants);
+            }
         }
     }
     if isolated {

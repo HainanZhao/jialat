@@ -14,6 +14,7 @@ SSH as experimental until their integration tests pass on disposable hosts.
 
 - [x] Discover methods by group, then load a signature or type on demand. Ship a [short agent guide](integrations/agent.md).
 - [x] Bind host approval to an invocation and conservatively report reachable operations. Record attempt counts and recover completed answers by request ID on Unix.
+- [x] Check ordered workflows before execution. Preserve remaining budgets across checkpoints, skip completed steps and block uncertain or failed attempts.
 - [x] Add an opt-in, read-only OS isolation mode and a [stdio server](integrations/README.md) for Codex, Claude Code and other MCP clients.
 - [ ] Extend static plans with checked previews of concrete destinations and input preconditions where feasible. Mark unknown targets explicitly.
 - [x] Expire saved answers independently, cap their total size and preserve reservations. Support metadata-only journals and explicit cleanup.

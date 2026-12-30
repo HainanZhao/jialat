@@ -20,11 +20,14 @@ jialat receipt --request-id build-42 --journal ./journal
 
 | Receipt | What the next agent should do |
 | --- | --- |
+| `paused` with `next: continue` | Use [`jialat workflow resume`](runtime.md#workflow-checkpoints) to start at the first untouched step. |
 | `completed` with `next: resume` | Recover the saved answer with `jialat resume --request-id build-42 --journal ./journal`. No tool runs again. |
 | `completed` with `next: done` | The task finished. The answer is unavailable. Check `answerState` for the reason. |
 | `failed` or `unknown` | Check the worker or the affected system. An effect may already have happened. JIALAT blocks reuse of the request ID. |
 
 **What does it remember?** Ordinary runs keep no recovery journal. With a journal, saved answers expire after eight hours by default. Use `--retain-seconds 0` to keep only the receipt and reservation. Expired answers are cleaned up on use or with `jialat prune --journal ./journal`. The request stays reserved even after the answer is gone.
+
+For a job with several steps, the host can approve the whole sequence once and pause at a checkpoint. If step one queued the tests, a second agent can continue with step two to collect the results. JIALAT skips the completed write even if the worker has already removed the file. If the connection dropped during the write and completion is uncertain, JIALAT stops for reconciliation.
 
 This is why JIALAT puts permissions, typed results and recovery in the same runtime. With shell scripts or Python, the host typically has to build those checks and keep the records itself. A faster loop helps a job finish sooner. **A verifiable outcome lets another agent safely take over.**
 
@@ -149,6 +152,8 @@ The last command returns `55.0`, the total milliseconds over the limit. On Windo
 | `jialat explain FILE` | Say in plain words what a script can do, without running it |
 | `jialat inspect FILE` | Check a script and list the permissions it needs, without running it |
 | `jialat plan FILE --allow LIST …` | Bind review to a specific invocation and show its possible effects |
+| `jialat workflow plan A.jlt B.jlt …` | Check an ordered sequence for host approval before any step runs |
+| `jialat workflow resume A.jlt B.jlt …` | Continue an approved workflow from the last completed step |
 | `jialat receipt ID --journal DIR` | Check a journaled outcome and call counts |
 | `jialat resume ID --journal DIR` | Retrieve the saved answer without running the task |
 | `jialat eval EXPR` | Run one expression |

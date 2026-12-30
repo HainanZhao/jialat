@@ -498,6 +498,14 @@ fn publish(
     name: &str,
     write: impl FnOnce(&mut cap_std::fs::File) -> std::io::Result<()>,
 ) -> Result<()> {
+    stage(root, write, |staging| root.hard_link(staging, root, name))
+}
+
+pub(crate) fn stage(
+    root: &Dir,
+    write: impl FnOnce(&mut cap_std::fs::File) -> std::io::Result<()>,
+    commit: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Result<()> {
     let nonce = nonce()?;
     let staging = format!(".jialat-stage-{nonce:032x}");
     let mut opt = cap_std::fs::OpenOptions::new();
@@ -510,7 +518,7 @@ fn publish(
     let mut file = root.open_with(&staging, &opt)?;
     let result = write(&mut file).and_then(|()| file.sync_all());
     drop(file);
-    let result = result.and_then(|()| root.hard_link(&staging, root, name));
+    let result = result.and_then(|()| commit(&staging));
     // Publication is the commit point. A cleanup error must not make a
     // successful write look retryable.
     let _ = root.remove_file(&staging);

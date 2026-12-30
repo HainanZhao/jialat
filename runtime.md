@@ -75,7 +75,7 @@ Use the canonical names from [the toolkit](#agent-toolkit), even when a task ren
 
 Use this workflow when another agent may take over, or when losing a reply could cause a duplicate action. The host owns the runner, directories, grants and request ID. The agent must have no way to invoke a less restricted command or modify the journal.
 
-For a local example, create fresh sibling directories for reports and the journal. On macOS or Linux, use an owner-only journal on a trusted local filesystem supporting hard links and directory sync.
+For a local example, create fresh sibling directories for reports and the journal. On macOS or Linux, use an owner-only journal on a trusted local filesystem that supports atomic rename without replacement and directory sync. The separate output directory still requires hard links.
 
 ```sh
 mkdir reports
@@ -104,7 +104,40 @@ The first command creates `reports/large.json`. The second returns metadata and 
 
 This is a static plan. File contents and external state can change. Dynamic paths, loop counts and the behavior of external programs are outside that prediction. Protect the runner, executable paths, bindings, environment, directories and their parents against replacement. An ID checks for a mismatch. The host makes the authorization decision. A host that only wants to pin an invocation can omit the journal and supply `--approve-plan` on its own. Such invocations can be repeated. Ordinary direct execution remains available.
 
-**Recovery boundary.** A journaled run requires explicit `--allow` and `--approve-plan`. The host can supply a stable, non-secret `--request-id` of 1 to 256 bytes. Its reservation also blocks a revised plan under the same key. Without it the plan ID is the only key. JIALAT publishes a reservation before execution and completion before stdout. It never automatically replays a failed step. Split workflows into separately approved tasks for independent checkpoints. This prevents duplicate starts in one intact journal. A script can still deliberately perform multiple operations within that run.
+**Recovery boundary.** A journaled run requires explicit `--allow` and `--approve-plan`. The host can supply a stable, non-secret `--request-id` of 1 to 256 bytes. Its reservation also blocks a revised plan under the same key. Without it the plan ID is the only key. JIALAT publishes a reservation before execution and completion before stdout. It never automatically replays a failed step. This prevents duplicate starts in one intact journal. A script can still deliberately perform multiple operations within that run.
+
+### Workflow checkpoints
+
+Use `jialat workflow` on macOS or Linux when a job should survive a handoff. Each step is a saved JIALAT task with an exact permission header. The host supplies 2 to 16 files in order, a private journal, a request ID and an allow list. Planning checks **all** steps and their arguments before the first tool call. Review the files, step effects and host grants before approving the top-level `planId`.
+
+This example waits for a marker in the sample data, pauses, then writes a report listing large logs. Start with fresh sibling directories.
+
+```sh
+mkdir -m 700 journal
+mkdir reports
+jialat workflow plan examples/ready.jlt examples/report.jlt --journal journal --request-id collect-42 --root examples --write-root reports --allow repo.waitText,repo.files,out.writeJson --args '[{"path":"latency.json","marker":"120.0"},{}]'
+```
+
+Set `PLAN_ID` to the reviewed workflow ID. Add `--one` to stop after the next step. Omit it to continue through every remaining step.
+
+```sh
+jialat workflow run examples/ready.jlt examples/report.jlt --journal journal --request-id collect-42 --root examples --write-root reports --allow repo.waitText,repo.files,out.writeJson --args '[{"path":"latency.json","marker":"120.0"},{}]' --approve-plan "$PLAN_ID" --one
+jialat receipt --request-id collect-42 --journal journal
+```
+
+The receipt now reports `paused`, one completed step and `nextStep` 2. Another process can finish the report with the same runner, workspace, files and approved options.
+
+```sh
+jialat workflow resume examples/ready.jlt examples/report.jlt --journal journal --request-id collect-42 --root examples --write-root reports --allow repo.waitText,repo.files,out.writeJson --args '[{"path":"latency.json","marker":"120.0"},{}]' --approve-plan "$PLAN_ID"
+jialat resume --request-id collect-42 --journal journal
+```
+
+`workflow resume` runs only untouched steps. Plain `resume` retrieves the final saved answer without executing a task. The sample returns `[]` and creates `reports/large.json` once. Check a specific step's call counts with `jialat receipt STEP_PLAN_ID --journal journal`, using that step's ID from the plan.
+
+- **Step contract.** Each intermediate task must return a boolean. Return `true` only after checking its effects, including tool exit codes and completeness. A false result or error stops the workflow. The last task can return any supported result. Only that result is eligible for answer storage. Progress survives expiry and `--retain-seconds 0`.
+- **Inputs.** Omit `--args` for empty objects or supply one JSON object per step in an array. Each task checks its own object. Steps share host options. There is no implicit transfer of results or local variables. Use explicitly granted files for handoff and validate their contents in the consuming task.
+- **Limits.** Tool calls, computation steps and child launches share one budget across the sequence and all resumptions. A pause reports the remaining counts. The deadline and peak memory limit apply to each runner invocation. The encoded task answer limit must allow at least four bytes for `true`.
+- **Recovery.** Use `workflow run` once. After a disconnect check `receipt` first. Only a `paused` workflow can continue. A reserved step without confirmed completion reports `unknown`. A failed or unknown step requires reconciliation, even if earlier steps succeeded. There is no automatic rollback or replay. A checkpoint confirms what happened then. It cannot prove that a file or external system is unchanged now.
 
 ### Journal cleanup
 
