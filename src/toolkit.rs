@@ -4,7 +4,10 @@ use cap_std::fs::Dir;
 use globset::{GlobBuilder, GlobMatcher};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use serde_json::{json, Value};
-use std::{io::Read, path::Path};
+use std::{
+    io::{ErrorKind, Read},
+    path::Path,
+};
 
 const MAX_FILE: u64 = 128 * 1024 * 1024;
 const MAX_ROWS: usize = 20;
@@ -156,6 +159,38 @@ pub(crate) fn line_regex(query: &str) -> Result<regex::Regex> {
         .map_err(|_| anyhow::anyhow!("invalid or oversized regex"))
 }
 
+fn ignore_file(dir: &Dir, name: &str, prefix: &str) -> Result<Gitignore> {
+    let text = String::from_utf8(load(dir, name, 1024 * 1024)?)?;
+    privacy::external(&text)?;
+    let mut builder = GitignoreBuilder::new(Path::new(prefix));
+    for line in text.lines() {
+        builder.add_line(None, line)?;
+    }
+    Ok(builder.build()?)
+}
+
+fn repository_exclude(root: &Dir) -> Result<Option<Gitignore>> {
+    let mut dir = root.try_clone()?;
+    // Only consult a repository-local rule file inside the granted root.
+    // A worktree pointer or link can lead to metadata outside that root.
+    for name in [".git", "info"] {
+        match dir.symlink_metadata(name) {
+            Ok(meta) if meta.is_dir() && !meta.is_symlink() => dir = dir.open_dir(name)?,
+            Ok(_) => return Ok(None),
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    match dir.symlink_metadata("exclude") {
+        Ok(meta) if meta.is_file() && !meta.is_symlink() => {
+            ignore_file(&dir, "exclude", "").map(Some)
+        }
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub fn search(
     root: &Dir,
     query: &str,
@@ -177,7 +212,10 @@ pub fn search(
         matcher,
         preview,
         complete,
-        ignores: vec![],
+        ignores: repository_exclude(root)
+            .context("read repository exclusions")?
+            .into_iter()
+            .collect(),
         out: Search::default(),
     };
     scan.walk(root, "", 0)?;
@@ -276,14 +314,9 @@ impl Scan<'_> {
                 .iter()
                 .any(|(name, is_dir)| name == rules && !is_dir)
             {
-                let mut builder = GitignoreBuilder::new(Path::new(prefix));
-                let text = String::from_utf8(load(dir, rules, 1024 * 1024)?)
-                    .with_context(|| format!("{prefix}{rules}"))?;
-                privacy::external(&text)?;
-                for line in text.lines() {
-                    builder.add_line(None, line)?;
-                }
-                self.ignores.push(builder.build()?);
+                self.ignores.push(
+                    ignore_file(dir, rules, prefix).with_context(|| format!("{prefix}{rules}"))?,
+                );
             }
         }
         if self.minimum.is_some()
@@ -460,7 +493,10 @@ pub fn files(root: &Dir, pattern: &str, minimum: i64) -> Result<Value> {
         matcher: glob(pattern)?,
         preview: false,
         complete: false,
-        ignores: vec![],
+        ignores: repository_exclude(root)
+            .context("read repository exclusions")?
+            .into_iter()
+            .collect(),
         out: Search::default(),
     };
     scan.walk(root, "", 0)?;

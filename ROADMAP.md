@@ -177,6 +177,7 @@ Run Rust formatting, warning-free Clippy, release integration tests with an empt
 - [x] Preserve source origin when agents join lines and format search hits. Avoid hashing each line and allocating a trimmed copy inside eligible loops.
 - [x] Read files that pin `tiktoken` or compare and pass variables with secret-like names.
 - [ ] Accept inline code in Markdown that assigns a secret-like name from a call.
-- [ ] Look up a type by name with `jialat tools Hit`.
+- [x] Look up a type by name with `jialat tools Hit`.
+- [x] Honor repository-local Git exclusions when scanning the working checkout.
 - [ ] Skip the first items of an array, as `take` keeps them.
 - [ ] Resolve `..` in a path that stays inside the root.

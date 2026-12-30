@@ -2,6 +2,63 @@ use super::{invoke, run, Workspace};
 use serde_json::json;
 
 #[test]
+fn workspace_scans_honor_repository_local_exclusions() {
+    let ws = Workspace::new();
+    ws.write(".git/info/exclude", "/drafts/\n/*.md\n");
+    ws.write(".gitignore", "!/keep.md\n");
+    ws.write("drafts/review.md", "-----BEGIN PRIVATE KEY-----\n");
+    ws.write("omit.md", "needle");
+    ws.write("keep.md", "needle");
+    ws.write("src/visible.md", "needle");
+    let source = r#"return {
+        paths: [f.path for f in repo.files("**/*.md")],
+        count: repo.search("needle", inFiles: "**/*.md").count()
+    }"#;
+    let expected = json!({"paths":["keep.md","src/visible.md"],"count":2});
+    let args = [
+        "run",
+        "-",
+        "--root",
+        ws.path(),
+        "--allow",
+        "repo.files,repo.search",
+    ];
+    assert_eq!(invoke(&args, source, true), expected);
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    assert_eq!(
+        invoke(&[&args[..], &["--isolated"]].concat(), source, true),
+        expected
+    );
+    invoke(
+        &[
+            "eval",
+            r#"repo.read(".git/info/exclude")"#,
+            "--root",
+            ws.path(),
+        ],
+        "",
+        false,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_scans_do_not_follow_external_git_exclusions() {
+    let ws = Workspace::new();
+    let other = Workspace::new();
+    other.write("info/exclude", "source.txt\n");
+    std::os::unix::fs::symlink(&other.0, ws.0.join(".git")).unwrap();
+    ws.write("source.txt", "needle");
+    let args = [
+        "eval",
+        r#"repo.search("needle").count()"#,
+        "--root",
+        ws.path(),
+    ];
+    assert_eq!(run(&args), 1);
+}
+
+#[test]
 fn summary_counts_visible_occurrences_and_reports_exclusions_without_content() {
     let ws = Workspace::new();
     ws.write("good.txt", "match match\n".repeat(60));
