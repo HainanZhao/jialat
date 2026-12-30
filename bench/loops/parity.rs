@@ -278,6 +278,34 @@ fn compare_interpreted(source: &str, input: Value, table: bool) {
 }
 
 #[test]
+fn guarded_totals_preserve_overflow_budget_and_aliasing() {
+    for (ty, guard, input) in [
+        ("bool", "x", json!([true, false, true, true])),
+        (
+            "string",
+            r#"x.contains("w") and x.endsWith("π")"#,
+            json!(["wπ", "no", "wπ", "wπ"]),
+        ),
+    ] {
+        for (start, delta, add) in [
+            (5, 2, "delta"),
+            (-2, -9, "delta"),
+            (0, 0, "delta"),
+            (i64::MAX - 1, 1, "delta"),
+            (i64::MIN + 2, -2, "delta"),
+            (4, 0, "n"),
+            (i64::MAX / 2, 0, "n"),
+        ] {
+            let source = format!("task total(xs:{ty}[]) {{\nlet n = {start}\nlet delta = {delta}\nfor x in xs {{\nif {guard} {{ n += {add} }}\n}}\nreturn n\n}}");
+            compare_interpreted(&source, input.clone(), false);
+            if start == 5 {
+                assert_eq!(task(&source, &input, 4, false).unwrap(), 11);
+            }
+        }
+    }
+}
+
+#[test]
 fn joined_text_tests_do_not_overwrite_named_boolean_slots() {
     let src = r#"task flags(xs:string[]) {
         let enabled = true
@@ -383,6 +411,10 @@ fn text_predicates_match_reference_including_overflow_order() {
         r#"x.contains("ERROR")"#,
         r#"x.contains("")"#,
         r#"x.contains("π")"#,
+        r#"x.contains("ERROR") and x.contains("π")"#,
+        r#"x.contains("π") or x.contains("ERROR")"#,
+        r#"x.contains("") and x.contains("EE")"#,
+        r#"x.contains("EERROR") or x.contains("")"#,
         r#"x.trim().contains("π")"#,
         r#"x.trim().endsWith("ERROR")"#,
         r#"x.trim() == "π""#,

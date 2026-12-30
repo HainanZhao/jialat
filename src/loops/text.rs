@@ -87,6 +87,39 @@ pub(super) enum Action {
 
 type Predicate<'a> = Box<dyn Fn(usize, &[&'a str]) -> bool + 'a>;
 
+fn literal_contains(expr: &Expr) -> Option<(&str, &str)> {
+    let Expr::Method(owner, name, args) = expr else {
+        return None;
+    };
+    let [Expr::Var(source), Expr::Str(needle)] = args.as_slice() else {
+        return None;
+    };
+    (owner == "text" && name == "contains").then_some((source, needle))
+}
+
+fn contains(needle: &str) -> impl Fn(&[u8]) -> bool + '_ {
+    let finder = memchr::memmem::Finder::new(needle);
+    let needle = needle.as_bytes();
+    move |bytes| {
+        // Short lines often start with the literal or have no candidate.
+        // The linear-time finder handles long lines and repeated prefixes.
+        if bytes.len() > 32 || needle.is_empty() {
+            return finder.find(bytes).is_some();
+        }
+        let Some(end) = bytes.len().checked_sub(needle.len()) else {
+            return false;
+        };
+        let at = if bytes[0] == needle[0] {
+            0
+        } else if let Some(at) = memchr::memchr(needle[0], &bytes[1..end + 1]) {
+            at + 1
+        } else {
+            return false;
+        };
+        bytes[at..].starts_with(needle) || finder.find(&bytes[at + 1..]).is_some()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct State<'a> {
     pub sources: Vec<Text<'a>>,
@@ -168,6 +201,11 @@ impl<'a> State<'a> {
     #[inline]
     pub fn matches(&self, test: usize, i: usize) -> bool {
         self.tests[test](i, &self.fields)
+    }
+
+    pub(super) fn count_matches(&self, test: usize, len: usize) -> usize {
+        let predicate = &self.tests[test];
+        (0..len).filter(|&i| predicate(i, &self.fields)).count()
     }
 
     pub(super) fn select_lines(&mut self, out: usize, test: usize, len: usize) -> bool {
@@ -336,6 +374,40 @@ impl<'a> Plan<'a> {
         }
     }
 
+    // Both sides are infallible reads of the same string. Resolve the row
+    // once and retain the source order and short-circuit behavior.
+    pub(super) fn paired_contains(
+        &mut self,
+        left: &'a Expr,
+        right: &'a Expr,
+        and: bool,
+        code: &mut Vec<Step>,
+    ) -> Option<Slot> {
+        let (name, first) = literal_contains(left)?;
+        let (other, second) = literal_contains(right)?;
+        if name != other {
+            return None;
+        }
+        let slot = self.resolve(name)?;
+        if slot.kind != Kind::Text {
+            return None;
+        }
+        let source = self.extra.sources[slot.index];
+        let (a, b) = (contains(first), contains(second));
+        let test = self.extra.tests.len();
+        self.extra.tests.push(Box::new(move |i, fields| {
+            let bytes = source.read(i, fields).as_bytes();
+            if and {
+                a(bytes) && b(bytes)
+            } else {
+                a(bytes) || b(bytes)
+            }
+        }));
+        let out = self.slot(Kind::Bool, 0);
+        code.push(Step::Test(out.index, test));
+        Some(out)
+    }
+
     pub(super) fn test(
         &mut self,
         op: &str,
@@ -352,22 +424,8 @@ impl<'a> Plan<'a> {
         self.extra.tests.push(match op {
             "contains" => match b {
                 Text::Constant(needle) => {
-                    let finder = memchr::memmem::Finder::new(needle);
-                    Box::new(move |i, fields| {
-                        let bytes = a.read(i, fields).as_bytes();
-                        // A short line usually has no candidate or just one.
-                        // Keep the linear-time finder for repeated prefixes.
-                        if bytes.len() <= 32 && !needle.is_empty() {
-                            let Some(at) = memchr::memchr(needle.as_bytes()[0], bytes) else {
-                                return false;
-                            };
-                            if bytes[at..].starts_with(needle.as_bytes()) {
-                                return true;
-                            }
-                            return finder.find(&bytes[at + 1..]).is_some();
-                        }
-                        finder.find(bytes).is_some()
-                    })
+                    let matches = contains(needle);
+                    Box::new(move |i, fields| matches(a.read(i, fields).as_bytes()))
                 }
                 _ => Box::new(move |i, f| a.read(i, f).contains(b.read(i, f))),
             },

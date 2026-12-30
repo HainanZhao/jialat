@@ -312,6 +312,9 @@ impl<'a> Plan<'a> {
                 Some(dst)
             }
             Binary(op, l, r) if op == "and" || op == "or" => {
+                if let Some(slot) = self.paired_contains(l, r, op == "and", code) {
+                    return Some(slot);
+                }
                 let start = code.len();
                 let a = self.expr(l, code, line)?;
                 // A text test owns a fresh temporary. Use it for the joined
@@ -468,6 +471,45 @@ impl<'a> Plan<'a> {
         }
     }
 
+    // For "if condition { total += delta }" with an invariant delta, all
+    // intermediate totals lie between the starting value and the all-hit
+    // endpoint. If either limit might fail, keep the checked row order.
+    fn count_guard(&mut self, code: &[Step], remaining: &mut usize) -> bool {
+        let n = self.input.len();
+        if n > *remaining {
+            return false;
+        }
+        let Some((Step::Branch(condition, yes, no, Some(_)), guard)) = code.split_last() else {
+            return false;
+        };
+        let [Step::Binary(sum, Op::Add, left, right, _), Step::Copy(dst, src)] = yes.as_slice()
+        else {
+            return false;
+        };
+        if !no.is_empty() || dst != left || src != sum || dst == right {
+            return false;
+        }
+        let start = i128::from(self.slots[*dst]);
+        let delta = i128::from(self.slots[*right]);
+        let total = |hits: usize| i64::try_from(start + delta * hits as i128);
+        if total(n).is_err() {
+            return false;
+        }
+        let hits = match (guard, self.columns.as_slice()) {
+            ([], [(_, slot, Source::Bools(values))])
+                if slot.index == *condition && values.len() == n =>
+            {
+                values.iter().filter(|&&v| v != 0).count()
+            }
+            ([Step::Test(out, test)], []) if out == condition => self.extra.count_matches(*test, n),
+            _ => return false,
+        };
+        let Ok(value) = total(hits) else { return false };
+        self.slots[*dst] = value;
+        *remaining -= n;
+        true
+    }
+
     fn run_text_guard(&mut self, code: &[Step], remaining: &mut usize) -> Result<bool> {
         let [Step::Test(out, test), Step::Branch(condition, yes, no, line)] = code else {
             return Ok(false);
@@ -490,9 +532,7 @@ impl<'a> Plan<'a> {
                 let n = self.input.len();
                 let charged = n.min(*remaining);
                 *remaining -= charged;
-                self.extra.count = (0..charged)
-                    .filter(|i| self.extra.matches(*test, *i))
-                    .count() as i64;
+                self.extra.count = self.extra.count_matches(*test, charged) as i64;
                 anyhow::ensure!(charged == n, "task iteration budget exhausted");
             }
             (Some(branch), [Step::Binary(sum, Op::Add, left, right, at), Step::Copy(dst, src)])
@@ -518,7 +558,7 @@ impl<'a> Plan<'a> {
     }
 
     fn run(&mut self, code: &[Step], remaining: &mut usize) -> Result<()> {
-        if self.run_text_guard(code, remaining)? {
+        if self.count_guard(code, remaining) || self.run_text_guard(code, remaining)? {
             return Ok(());
         }
         // A leading text test depends only on the row and borrowed captures.

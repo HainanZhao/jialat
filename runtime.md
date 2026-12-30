@@ -271,6 +271,13 @@ The checker assigns each local a numbered slot. Even an interpreted `for` loop r
 
 The slot interpreter borrows strings from the input array, record fields and captured variables. Tests with `contains`, `startsWith`, `endsWith`, `==` and `!=` compose with short-circuit conditions, multiple counters and `else` branches. A branch can append items to an initially empty list and update integer totals by string key, as in `totals[x.team] = (totals.get(x.team) ?? 0) + x.value`. Retained lines store their original positions until materialization. A later write preserves earlier copies of the list. These operations preserve input order, overflow diagnostics and iteration limits.
 
+For a loop whose only action is `if condition { total += delta }`, the
+interpreter can count matches on a boolean column or text predicate and
+apply a fixed integer increment once. It first checks that the budget covers
+every row and the total would fit even if every row matched. Otherwise it
+keeps the original step-by-step checks. Two literal `contains` tests on
+the same string can share one read while preserving short-circuit order.
+
 Eligible `filter` and `map` expressions use the same checked operations. An immediate `count()` avoids constructing the output list. Projections still run, so a division by zero on an earlier row takes precedence over later budget exhaustion.
 
 The slot interpreter counts Unicode scalar values with `length()`. It can borrow one field from `line.split(" ")[i]` when the index is a literal or variable. This preserves empty fields, the one-million-field limit and bounds checks without constructing an array of strings. A `while` loop with scalar assignments can read packed integer arrays by index. It evaluates the condition before charging a step for each body execution. Early exits, array mutations and tool calls use the ordinary evaluator.
