@@ -1,5 +1,5 @@
 use super::{invoke, run, Workspace};
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::fs;
 
 #[cfg(unix)]
@@ -112,7 +112,7 @@ fn expiry_removes_only_answers_and_keeps_the_request_reserved() {
     invoke(&exec, src, false);
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn metadata_only_journal_never_persists_answer_or_digest() {
     let log = journal();
@@ -455,16 +455,43 @@ fn isolated_read_has_an_explicit_ceiling_and_no_other_authority() {
     assert!(!ws.0.join("unsafe").exists());
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn journal() -> Workspace {
-    use std::os::unix::fs::PermissionsExt;
     let d = Workspace::new();
-    fs::set_permissions(&d.0, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::remove_dir(&d.0).unwrap();
+    assert_eq!(run(&["journal", "init", d.path()])["created"], true);
     d
 }
 
 #[test]
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
+fn journal_initialization_is_exclusive_and_preserves_existing_data() {
+    let original = Workspace::new();
+    original.write("keep", "unchanged");
+    invoke(&["journal", "init", original.path()], "", false);
+    assert_eq!(
+        fs::read_to_string(original.0.join("keep")).unwrap(),
+        "unchanged"
+    );
+    let d = journal();
+    invoke(&["journal", "init", d.path()], "", false);
+    assert_eq!(run(&["prune", "--journal", d.path()])["removed"], 0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&d.0).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        fs::set_permissions(&d.0, fs::Permissions::from_mode(0o755)).unwrap();
+        invoke(&["prune", "--journal", d.path()], "", false);
+    }
+    #[cfg(windows)]
+    invoke(&["prune", "--journal", original.path()], "", false);
+}
+
+#[test]
+#[cfg(any(unix, windows))]
 fn approvals_bind_the_invocation_and_resume_never_runs_again() {
     let ws = Workspace::new();
     let log = journal();

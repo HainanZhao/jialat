@@ -20,6 +20,9 @@ impl Drop for Lock {
 }
 
 fn lock(root: &Dir) -> Result<Lock> {
+    #[cfg(windows)]
+    let file = super::windows::lock_file(root)?;
+    #[cfg(not(windows))]
     let file = root.try_clone()?.into_std_file();
     fs2::FileExt::lock_exclusive(&file)?;
     Ok(Lock(file))
@@ -73,6 +76,7 @@ fn sweep(root: &Dir, now: u64) -> Result<(u64, u64)> {
             bytes = bytes.saturating_add(meta.len());
         }
     }
+    #[cfg(not(windows))]
     if removed > 0 {
         root.try_clone()?.into_std_file().sync_all()?;
     }
@@ -118,6 +122,7 @@ fn fetch(root: &Dir, id: &str, expiry: u64) -> Result<Cached> {
     if now >= expiry || !exists {
         if exists {
             remove(root, id, expiry)?;
+            #[cfg(not(windows))]
             root.try_clone()?.into_std_file().sync_all()?;
         }
         return Ok(if now >= expiry {

@@ -1,6 +1,8 @@
 //! An approval binds the invocation. The host owns the journal, including
 //! its lifetime. Missing completion after a reservation never permits retry.
-use crate::{catalog, explain, permissions, privacy, retained, toolkit};
+#[cfg(not(windows))]
+use crate::toolkit;
+use crate::{catalog, explain, permissions, privacy, retained};
 use anyhow::{ensure, Context, Result};
 use cap_std::fs::Dir;
 use serde_json::{json, Value};
@@ -8,6 +10,8 @@ use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::BTreeMap, fs, io::Read, path::Path, rc::Rc};
 mod answers;
 pub mod preview;
+#[cfg(windows)]
+mod windows;
 pub mod workflow;
 
 type Options = BTreeMap<String, String>;
@@ -38,6 +42,25 @@ fn file_digest(path: &Path) -> Result<String> {
     Ok(format!("{:x}", hash.finalize()))
 }
 
+pub fn init(path: &str) -> Result<Value> {
+    privacy::path(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)?;
+    }
+    #[cfg(windows)]
+    windows::create(path)?;
+    private(path)?;
+    Ok(json!({"created":true}))
+}
+
+#[cfg(windows)]
+fn private(path: &str) -> Result<Dir> {
+    privacy::path(path)?;
+    windows::private(path)
+}
+#[cfg(not(windows))]
 fn private(path: &str) -> Result<Dir> {
     privacy::path(path)?;
     let meta = fs::symlink_metadata(path)?;
@@ -127,7 +150,16 @@ impl Plan {
                     "directory changed during approval"
                 );
             }
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            let identity = windows::directory_id(
+                &path,
+                if key == "--journal" {
+                    journal.as_ref()
+                } else {
+                    None
+                },
+            )?;
+            #[cfg(not(any(unix, windows)))]
             let identity = ();
             if key == "--root" {
                 if let Some(bound) = opts.get("registeredRoot") {
@@ -266,8 +298,11 @@ fn publish(dir: &Dir, id: &str, suffix: &str, data: &Value) -> Result<()> {
             },
         )?;
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    windows::publish(dir, &target, &bytes)?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     toolkit::write_bytes(dir, &target, &bytes)?;
+    #[cfg(not(windows))]
     dir.try_clone()?.into_std_file().sync_all()?;
     Ok(())
 }
@@ -356,7 +391,10 @@ fn read(dir: &Dir, id: &str, suffix: &str) -> Result<Value> {
         "receipt unavailable"
     );
     let f = dir.open(file)?.into_std();
+    #[cfg(not(windows))]
     retained::identity(&f.metadata()?, true)?;
+    #[cfg(windows)]
+    windows::verify(&f, false)?;
     let mut buf = Vec::new();
     f.take(16385).read_to_end(&mut buf)?;
     ensure!(buf.len() <= 16384, "receipt too large");

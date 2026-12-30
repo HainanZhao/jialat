@@ -19,7 +19,8 @@ SSH as experimental until their integration tests pass on disposable hosts.
 - [x] Pin the registered MCP workspace, bind typed arguments over stdio, support legacy and per-request discovery, and let the host lower isolation budgets.
 - [x] Preview concrete output, Git and cron destinations, mark dynamic and external targets, validate pending output names and optionally pin bounded repository reads.
 - [x] Expire saved answers independently, cap their total size and preserve reservations. Support metadata-only journals and explicit cleanup.
-- [ ] Validate journal ownership and durability on Windows. Define archival and rotation rules for long-lived receipt metadata.
+- [x] Create owner-only journals with a single CLI command and document rotation that preserves outstanding requests.
+- [ ] Validate the experimental Windows ACL checks and write-through publication on native runners, including interruption and storage failures.
 - [ ] Test containment under a wider kernel matrix and implement a Windows backend before offering isolation on all hosts.
 - [ ] Complete the [prepared CLI comparison](bench/competition/README.md) when a verified Husk release and task programs are available. Measure discovery and recovery in independent whole-agent trials.
 

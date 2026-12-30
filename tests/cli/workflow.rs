@@ -1,5 +1,5 @@
 use super::{invoke, run, Workspace};
-use std::{fs, os::unix::fs::PermissionsExt};
+use std::fs;
 
 struct Job {
     scripts: Workspace,
@@ -18,7 +18,8 @@ impl Job {
             out: Workspace::new(),
             log: Workspace::new(),
         };
-        fs::set_permissions(&job.log.0, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir(&job.log.0).unwrap();
+        run(&["journal", "init", job.log.path()]);
         job.scripts.write("prepare.jlt", FIRST);
         job.scripts.write("finish.jlt", LAST);
         job

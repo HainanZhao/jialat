@@ -43,6 +43,7 @@ const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
   jialat mcp --root DIR --allow LIST [limits]   serve isolated reads over stdio
   jialat tools [HANDLE[.METHOD],...]   use a type name for its fields
   jialat plan FILE --allow LIST [--journal DIR] [run options]
+  jialat journal init DIR              create a new private journal directory
   jialat workflow plan|run|resume FILE FILE ... --journal DIR --request-id NAME --allow LIST
   Use --one with workflow run or workflow resume to pause after one step.
   jialat receipt ID --journal DIR      read outcome and tool call counts
@@ -68,7 +69,7 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --approve-plan ID pins source, arguments, host options and the approved scope.
 --pin-reads binds approval to a bounded snapshot of static repo.read inputs.
 --require-static-writes refuses unknown destinations and checks new output names.
---journal DIR reserves an approved invocation in a private Unix directory.
+--journal DIR reserves an approved invocation in a private directory.
 --retain-seconds N saves eligible answers for up to 28800 seconds (0 for receipts only).
 --isolated requires --allow and confines execution to pure code and repository reads.
 --max-output-bytes N caps the encoded answer (1 to 4096 bytes).
@@ -172,6 +173,14 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
                 steps.push(args.next().unwrap());
             }
             ("workflow", action)
+        }
+        "journal" => {
+            let rest: Vec<_> = args.collect();
+            let [verb, path] = rest.as_slice() else {
+                bail!("expected journal init DIR")
+            };
+            ensure!(verb == "init", "expected journal init DIR");
+            return Ok(Some(control::init(path)?));
         }
         "prune" => {
             let rest: Vec<_> = args.collect();

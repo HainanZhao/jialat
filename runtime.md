@@ -75,11 +75,11 @@ Use the canonical names from [the toolkit](#agent-toolkit), even when a task ren
 
 Use this workflow when another agent may take over, or when losing a reply could cause a duplicate action. The host owns the runner, directories, grants and request ID. The agent must have no way to invoke a less restricted command or modify the journal.
 
-For a local example, create fresh sibling directories for reports and the journal. On macOS or Linux, use an owner-only journal on a trusted local filesystem that supports atomic rename without replacement and directory sync. The separate output directory still requires hard links.
+For a local example, create fresh sibling directories for reports and the journal. Use `journal init` under a trusted local parent directory. It refuses an existing path and never changes another directory's permissions. The separate output directory requires hard links.
 
 ```sh
 mkdir reports
-mkdir -m 700 journal
+jialat journal init journal
 jialat plan examples/report.jlt --root examples --write-root reports --allow repo.files,out.writeJson --journal journal --request-id build-42
 ```
 
@@ -135,12 +135,12 @@ Plans are limited to 128 distinct target expressions per function and the normal
 
 ### Workflow checkpoints
 
-Use `jialat workflow` on macOS or Linux when a job should survive a handoff. Each step is a saved JIALAT task with an exact permission header. The host supplies 2 to 16 files in order, a private journal, a request ID and an allow list. Planning checks **all** steps and their arguments before the first tool call. Review the files, step effects and host grants before approving the top-level `planId`.
+Use `jialat workflow` when a job should survive a handoff. Each step is a saved JIALAT task with an exact permission header. The host supplies 2 to 16 files in order, a private journal, a request ID and an allow list. Planning checks **all** steps and their arguments before the first tool call. Review the files, step effects and host grants before approving the top-level `planId`.
 
 This example waits for a marker in the sample data, pauses, then writes a report listing large logs. Start with fresh sibling directories.
 
 ```sh
-mkdir -m 700 journal
+jialat journal init journal
 mkdir reports
 jialat workflow plan examples/ready.jlt examples/report.jlt --journal journal --request-id collect-42 --root examples --write-root reports --allow repo.waitText,repo.files,out.writeJson --args '[{"path":"latency.json","marker":"120.0"},{}]'
 ```
@@ -174,7 +174,11 @@ New answers live in separate files. Each holds a screened result of at most 4,09
 
 Expiry prevents recovery immediately by the host clock. A successful journaled task sweeps expired answers. Looking up an expired answer removes it too. There is no background service. To clean an idle journal, run `jialat prune --journal journal`. It reports the number of files removed and remaining answer bytes. This command preserves reservations and receipts. Older experimental journals with inline answers have no expiry and remain readable. Keep those directories private and retire them after the retry window.
 
-Keep the journal outside all granted roots and restrict access by account. Receipt and reservation metadata has no automatic deletion or quota. Budget disk space for it and preserve it for the entire retry window. Deleting or rolling back a journal loses replay protection. Records are unsigned. A process with the same account's access can alter them. Windows lacks the required journal ownership checks and fails closed.
+Keep the journal outside all granted roots and restrict access by account. Receipt and reservation metadata has no automatic deletion or quota. Budget disk space for it and preserve it for the entire retry window. Deleting or rolling back a journal loses replay protection. Records are unsigned. A process with the same account's access can alter them.
+
+On macOS and Linux the host must own the directory and deny group and other access. Use a local filesystem with atomic rename without replacement and directory sync. On Windows the experimental journal uses a protected, owner-only access control list on the directory and each new file. It requires a local drive with access controls. It rejects ordinary inherited permissions, reparse points and multiply linked receipt files. The runner flushes the staged record and requests a write-through move without replacement. Power loss and storage failures can still require reconciliation. These checks cover journals only. The separate command output store and OS isolation remain unavailable on Windows.
+
+**Rotation.** Use a trusted host mapping from a job to its journal directory. To rotate, assign only new jobs to the new directory. Route every retry, receipt lookup and continuation to its original directory and keep the corresponding runner binary available. Close the old journal to new jobs, reconcile every outstanding claim, and wait until all retries are impossible before retiring its metadata. Never reopen an old request against an empty directory.
 
 ## Isolate a read-only task
 

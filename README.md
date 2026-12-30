@@ -31,7 +31,7 @@ For a job with several steps, the host can approve the whole sequence once and p
 
 This is why JIALAT puts permissions, typed results and recovery in the same runtime. With shell scripts or Python, the host typically has to build those checks and keep the records itself. A faster loop helps a job finish sooner. **A verifiable outcome lets another agent safely take over.**
 
-[Try the journaled workflow](runtime.md#approve-and-recover-a-task) on macOS or Linux. The host must enforce this workflow and keep the journal private. A plan describes possible operations. It cannot guarantee exactly-once delivery to another system.
+[Try the journaled workflow](runtime.md#approve-and-recover-a-task). Create a private directory with `jialat journal init DIR` on macOS, Linux or Windows. Windows journal support is experimental. The host must enforce this workflow and keep the journal private. A plan describes possible operations. It cannot guarantee exactly-once delivery to another system.
 
 ### 2. Your agent reads a file, and your password goes to the LLM
 
@@ -157,6 +157,7 @@ The last command returns `55.0`, the total milliseconds over the limit. On Windo
 | `jialat workflow plan A.jlt B.jlt …` | Check an ordered sequence for host approval before any step runs |
 | `jialat workflow resume A.jlt B.jlt …` | Continue an approved workflow from the last completed step |
 | `jialat receipt ID --journal DIR` | Check a journaled outcome and call counts |
+| `jialat journal init DIR` | Create a new private journal without changing any existing directory |
 | `jialat resume ID --journal DIR` | Retrieve the saved answer without running the task |
 | `jialat eval EXPR` | Run one expression |
 | `jialat ask FILE` | Run a script that may only answer `true` or `false` |
