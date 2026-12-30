@@ -200,7 +200,9 @@ The Windows launcher creates a private, noninteractive [window station](https://
 
 Windows builds restrict library searches to the system directory at startup.
 The MSVC build [loads the host's desktop and profile libraries on demand](https://learn.microsoft.com/en-us/cpp/build/reference/linker-support-for-delay-loaded-dlls?view=msvc-170)
-so the console worker can start without using the desktop APIs. A missing
+so the worker can start without using the desktop APIs. The worker starts
+[detached from the console](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags)
+with explicit standard handles. A missing
 worker handshake stops the invocation before the host sends task data.
 
 Windows uses private pipes. The launcher supplies only `SystemRoot` and the system-resolved `LOCALAPPDATA` folder for profile initialization. The task envelope is limited to 40 MiB, a request to 16 MiB and a repository reply to 128 MiB including JSON framing overhead. Larger transfers fail. The memory monitor adds the host and worker peak working sets, so a large input may exceed the budget earlier than on a single-process host. The internal worker requires no script launch grant. Temporary profile and executable cleanup is best effort. Abrupt termination can leave these behind.

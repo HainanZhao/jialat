@@ -392,7 +392,9 @@ fn launch(command: &str) -> Result<(Worker, File, File, Display)> {
             null(),
             null(),
             1,
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            // The standard handles are explicit. Detach completely instead
+            // of asking the restricted token to initialize a hidden console.
+            EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT,
             environment.as_ptr().cast(),
             cwd.as_ptr(),
             &startup.StartupInfo,
@@ -581,6 +583,12 @@ mod tests {
         // pass it a test path over the explicit inherited input handle.
         if std::env::current_exe().unwrap().file_name().unwrap() == "jialat.exe" {
             println!("worker started");
+            // SAFETY: the query has no arguments and returns zero without
+            // an attached console. The broker supplies only pipe handles.
+            assert_eq!(
+                unsafe { windows_sys::Win32::System::Console::GetConsoleCP() },
+                0
+            );
             // Inspect the launch parameters without initializing USER32
             // inside the worker. It has no GUI and must never need one.
             let mut startup = STARTUPINFOW::default();
