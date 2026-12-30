@@ -815,6 +815,30 @@ fn dispatch(
     }
     if isolated {
         *phase = "isolate";
+        #[cfg(windows)]
+        {
+            // The host keeps the opened root. The worker gets only the
+            // checked program, its data, and two private pipes.
+            let task = isolate::broker::Task {
+                source: src,
+                args: inputs.unwrap_or_else(|| "{}".into()),
+                inline,
+                strict: privacy::strict(),
+                compact: opts.contains_key("--compact"),
+                calls: grants.calls_left,
+                steps: grants.max_steps,
+            };
+            return isolate::windows::execute(
+                task,
+                &grants,
+                &required,
+                result.contains_search(),
+                contract.complete_search,
+                phase,
+            )
+            .map(Some);
+        }
+        #[cfg(not(windows))]
         isolate::enter(grants.root.as_ref(), get("--root"))?;
     }
     if !grants.git.client.is_empty() {
@@ -835,6 +859,14 @@ fn dispatch(
 
 fn main() -> ExitCode {
     let command = std::env::args_os().nth(1);
+    #[cfg(windows)]
+    if command.as_deref() == Some(std::ffi::OsStr::new("--internal-isolated-worker")) {
+        return if isolate::windows::worker().is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let answer_only = command.as_deref() == Some(std::ffi::OsStr::new("ask"));
     let wait_only = command.as_deref() == Some(std::ffi::OsStr::new("wait"));
     let mut phase = "cli";

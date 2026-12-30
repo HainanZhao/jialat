@@ -86,7 +86,7 @@ fn user() -> Result<Box<[usize]>> {
     Ok(buffer)
 }
 
-fn descriptor() -> Result<Local> {
+fn descriptor(worker: Option<&str>) -> Result<Local> {
     let token = user()?;
     let mut sid = null_mut();
     let mut descriptor = null_mut();
@@ -103,9 +103,21 @@ fn descriptor() -> Result<Local> {
             len += 1;
         }
         let id = String::from_utf16(std::slice::from_raw_parts(sid, len))?;
-        let sddl: Vec<_> = format!("O:{id}D:P(A;;FA;;;{id})\0")
-            .encode_utf16()
-            .collect();
+        let rule = if let Some(package) = worker {
+            ensure!(
+                package.starts_with("S-1-15-2-")
+                    && package[9..]
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || b == b'-'),
+                "invalid AppContainer SID"
+            );
+            // Only a freshly created staging directory receives inheritable
+            // read/execute access for this one worker. Never modify existing ACLs.
+            format!("O:{id}D:P(A;OICI;FA;;;{id})(A;OICI;GRGX;;;{package})")
+        } else {
+            format!("O:{id}D:P(A;;FA;;;{id})")
+        };
+        let sddl: Vec<_> = rule.encode_utf16().chain([0]).collect();
         check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl.as_ptr(),
             SDDL_REVISION_1,
@@ -132,8 +144,12 @@ fn wide(path: &Path) -> Result<Vec<u16>> {
 }
 
 pub(super) fn create(path: &str) -> Result<()> {
-    let d = descriptor()?;
-    let path = wide(Path::new(path))?;
+    create_dir(Path::new(path), None)
+}
+
+pub(crate) fn create_dir(path: &Path, worker: Option<&str>) -> Result<()> {
+    let d = descriptor(worker)?;
+    let path = wide(path)?;
     // SAFETY: both inputs remain valid for the synchronous creation call.
     unsafe {
         check(CreateDirectoryW(path.as_ptr(), &attributes(&d)))?;
@@ -219,7 +235,7 @@ pub(crate) fn verify(file: &File, directory: bool) -> Result<()> {
     Ok(())
 }
 
-fn open_directory(path: &Path) -> Result<File> {
+pub(crate) fn open_directory(path: &Path) -> Result<File> {
     Ok(OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
@@ -273,7 +289,7 @@ pub(crate) fn directory_id(path: &Path, expected: Option<&Dir>) -> Result<(u32, 
 }
 
 fn open_member(path: &Path, create: u32) -> Result<File> {
-    let d = descriptor()?;
+    let d = descriptor(None)?;
     let path = wide(path)?;
     // SAFETY: pointers remain valid for CreateFileW. Transfer ownership of
     // a successful handle to File exactly once, including error paths.

@@ -15,6 +15,8 @@ use std::{collections::BTreeMap, path::Path, rc::Rc};
 
 #[derive(Default)]
 pub struct Grants {
+    #[cfg(any(windows, test))]
+    pub broker: Option<crate::isolate::broker::Channel>,
     pub output_paths: Option<std::collections::BTreeSet<String>>,
     pub pinned: Option<BTreeMap<String, String>>,
     pub audit: Option<crate::control::Audit>,
@@ -172,7 +174,7 @@ impl Data {
             _ => self.val()[i].clone().into(),
         })
     }
-    fn value(self) -> Value {
+    pub(crate) fn value(self) -> Value {
         match self {
             Self::Val(v) | Self::Tagged(v, _) => Rc::unwrap_or_clone(v),
             Self::Selected(lines, _) => lines.prefix(lines.len()),
@@ -482,6 +484,10 @@ fn typed(program: &Program, ty: &Ty, mut v: Value, path: &str) -> Result<Data> {
 }
 
 mod arguments;
+mod repository;
+pub(crate) use repository::repository;
+#[cfg(any(windows, test))]
+pub(crate) use repository::ReadReply;
 
 pub fn arguments(program: &Program, item: &Item, args: &str) -> Result<Vec<Data>> {
     if let Some(values) = arguments::columns(program, item, args) {
@@ -910,8 +916,25 @@ impl<'a> Host<'a> {
                 _ => unreachable!(),
             };
         }
+        if self.entry.needs[name] == "ReadDir" {
+            let result = {
+                #[cfg(any(windows, test))]
+                if let Some(channel) = &mut self.grants.broker {
+                    let reply = channel.request(op, &args)?;
+                    return Ok(reply.into_data(op, &args));
+                }
+                repository(
+                    &self.grants,
+                    op,
+                    &args,
+                    &mut self.wait_deadline,
+                    self.preview,
+                    self.contract.complete_search,
+                )?
+            };
+            return Ok(result.into_data(op, &args));
+        }
         let g = &self.grants;
-        let root = || g.root.as_ref().unwrap();
         let output = |path: &str| -> Result<&Dir> {
             ensure!(
                 g.output_paths
@@ -923,76 +946,6 @@ impl<'a> Host<'a> {
         };
         let mut trace = Trace::Plain;
         let result = match (self.entry.needs[name].as_str(), op) {
-            ("ReadDir", "waitFile" | "waitText") => {
-                let condition = if op == "waitFile" {
-                    toolkit::Wait::File(args[1].int())
-                } else {
-                    toolkit::Wait::Text(args[1].text())
-                };
-                let until = *self.wait_deadline.get_or_insert_with(|| {
-                    std::time::Instant::now() + std::time::Duration::from_millis(g.wait_ms)
-                });
-                json!(toolkit::wait(root(), args[0].text(), condition, until)?)
-            }
-            ("ReadDir", "log" | "failures") => {
-                let page = crate::logs::page(
-                    root(),
-                    op,
-                    args[0].text(),
-                    args[1].text(),
-                    args[2].int(),
-                    args[3].truth(),
-                )?;
-                trace = Trace::fields([("lines".into(), Trace::path(args[0].text()))].into());
-                page
-            }
-            ("ReadDir", "stat") => toolkit::stat(root(), args[0].text())?,
-            ("ReadDir", "exists") => json!(toolkit::exists(root(), args[0].text())?),
-            ("ReadDir", "list") => toolkit::list(root(), args[0].text())?,
-            ("ReadDir", "projects") => toolkit::projects(root(), args[0].text())?,
-            ("ReadDir", "instructions") => toolkit::instructions(root(), args[0].text())?,
-            ("ReadDir", "lines" | "tail") => toolkit::excerpt(
-                root(),
-                args[0].text(),
-                args[1].int(),
-                args.get(2).map(Data::int),
-            )?,
-            ("ReadDir", "read") => {
-                let path = args[0].text();
-                let view = if let Some(files) = &g.pinned {
-                    privacy::View {
-                        text: files
-                            .get(path)
-                            .context("read outside approved snapshot")?
-                            .clone(),
-                        hidden: vec![],
-                    }
-                } else {
-                    toolkit::document(root(), path).with_context(|| format!("read '{path}'"))?
-                };
-                let mut doc = json!({"path":path,"redactions":view.hidden.len()});
-                doc["text"] = Value::String(view.text);
-                doc
-            }
-            ("ReadDir", "files") => toolkit::files(
-                root(),
-                args.first().map_or("**/*", Data::text),
-                args.get(1).map_or(0, Data::int),
-            )?,
-            ("ReadDir", "search") => {
-                let hits = toolkit::search(
-                    root(),
-                    args[0].text(),
-                    args.get(1).map_or("**/*", Data::text),
-                    args[2].truth(),
-                    self.preview,
-                    self.contract.complete_search,
-                )?;
-                if g.answer_only && hits.incomplete() {
-                    return Err(privacy::Blocked::new("incompleteSearch").into());
-                }
-                return Ok(Data::Hits(Rc::new(hits)));
-            }
             ("WriteDir", "create" | "copy") => {
                 let (path, text, origin) = if op == "copy" {
                     (
@@ -1091,13 +1044,7 @@ impl<'a> Host<'a> {
             _ => unreachable!(),
         };
         match self.entry.needs[name].as_str() {
-            "ReadDir"
-                if matches!(op, "read" | "lines" | "tail")
-                    && result["path"].as_str().is_some_and(privacy::is_source) =>
-            {
-                trace = Trace::Source;
-            }
-            "ReadDir" | "WriteDir" => (), // screened by path
+            "WriteDir" => (), // screened by path
             "Git" => trace.value(&result)?,
             "Tool" => (), // both streams screened together before constructing Run
             _ => privacy::value(&result)?,

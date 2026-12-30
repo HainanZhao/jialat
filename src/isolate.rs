@@ -1,7 +1,14 @@
 //! Read-only containment for the execution phase. Refuse an unavailable
 //! backend instead of quietly continuing with language checks alone.
+#[cfg(not(windows))]
 use anyhow::{ensure, Result};
+#[cfg(not(windows))]
 use cap_std::fs::Dir;
+
+#[cfg(any(windows, test))]
+pub(crate) mod broker;
+#[cfg(windows)]
+pub(crate) mod windows;
 
 #[cfg(target_os = "macos")]
 pub fn enter(root: Option<&Dir>, path: Option<&str>) -> Result<()> {
@@ -96,6 +103,7 @@ pub fn enter(root: Option<&Dir>, _: Option<&str>) -> Result<()> {
 }
 
 #[cfg(not(any(
+    windows,
     target_os = "macos",
     all(
         target_os = "linux",

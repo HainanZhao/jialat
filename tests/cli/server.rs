@@ -192,13 +192,24 @@ fn replacing_the_registered_root_cannot_retarget_a_new_plan() {
     let root = Workspace::new();
     let mut client = Client::new(&root, &[]);
     client.modern("server/discover", json!({}));
-    fs::rename(&root.0, parent.0.join("original")).unwrap();
-    root.write("sample", "other root");
-    client.call(
-        "jialat_plan",
-        json!({"source":"return repo.read(\"sample\").text"}),
-        false,
-    );
+    let moved = fs::rename(&root.0, parent.0.join("original"));
+    #[cfg(windows)]
+    {
+        // The server holds a handle without delete sharing on Windows.
+        assert!(matches!(moved.unwrap_err().raw_os_error(), Some(5 | 32)));
+        drop(client);
+        fs::rename(&root.0, parent.0.join("original")).unwrap();
+    }
+    #[cfg(not(windows))]
+    {
+        moved.unwrap();
+        root.write("sample", "other root");
+        client.call(
+            "jialat_plan",
+            json!({"source":"return repo.read(\"sample\").text"}),
+            false,
+        );
+    }
 }
 
 #[test]

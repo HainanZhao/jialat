@@ -45,7 +45,7 @@ pub(crate) fn identity(meta: &std::fs::Metadata, private: bool) -> Result<(u64, 
     }
     Ok((meta.dev(), meta.ino(), uid))
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub(crate) fn identity(_: &std::fs::Metadata, _: bool) -> Result<(u64, u64, u32)> {
     anyhow::bail!("private output storage requires Unix ownership checks")
 }

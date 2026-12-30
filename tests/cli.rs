@@ -3467,7 +3467,7 @@ mod search;
 mod control;
 #[path = "cli/preview.rs"]
 mod preview;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[path = "cli/server.rs"]
 mod server;
 #[cfg(any(unix, windows))]

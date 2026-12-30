@@ -153,10 +153,11 @@ impl Plan {
             #[cfg(windows)]
             let identity = windows::directory_id(
                 &path,
-                if key == "--journal" {
-                    journal.as_ref()
-                } else {
-                    None
+                match key {
+                    "--root" => grants.root.as_ref(),
+                    "--write-root" => grants.output.as_ref(),
+                    "--journal" => journal.as_ref(),
+                    _ => None,
                 },
             )?;
             #[cfg(not(any(unix, windows)))]

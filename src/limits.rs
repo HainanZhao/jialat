@@ -50,18 +50,25 @@ fn peak_bytes() -> Option<u64> {
 
 #[cfg(windows)]
 fn peak_bytes() -> Option<u64> {
-    use windows_sys::Win32::System::{
-        ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS},
-        Threading::GetCurrentProcess,
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    // SAFETY: GetCurrentProcess returns the calling process pseudo-handle.
+    let parent = windows_peak(unsafe { GetCurrentProcess() })?;
+    parent.checked_add(crate::isolate::windows::worker_peak()?)
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_peak(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
     };
     let size = u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS>()).ok()?;
     let mut usage = PROCESS_MEMORY_COUNTERS {
         cb: size,
         ..Default::default()
     };
-    // SAFETY: the pseudo-handle names this process and requires no close.
+    // SAFETY: the caller retains the process handle for the entire query.
     // The output buffer is valid for the size supplied to the OS.
-    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut usage, size) };
+    let ok = unsafe { K32GetProcessMemoryInfo(handle, &mut usage, size) };
     (ok != 0).then_some(usage.PeakWorkingSetSize as u64)
 }
 
@@ -175,6 +182,8 @@ impl Run {
     }
 
     fn stop(&self, reason: &str) -> ! {
+        #[cfg(windows)]
+        crate::isolate::windows::stop();
         // On Windows the job's kill-on-close policy covers runner exit.
         #[cfg(unix)]
         if let Some(group) = self.active {

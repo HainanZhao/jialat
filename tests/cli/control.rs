@@ -484,6 +484,49 @@ fn plan_binds_program_bytes_and_distinguishes_possible_from_taken_branches() {
 }
 
 #[test]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn isolated_queries_preserve_typed_input_search_errors_and_caps() {
+    let ws = Workspace::new();
+    ws.write("jobs.json", r#"[{"ms":20},{"ms":80}]"#);
+    ws.write("build.log", "ready\r\nFAILED a\nFAILED b\n");
+    let src = r#"type Job = { ms:int }
+task report(file:string) needs repo:ReadDir {
+    let rows = try repo.json<Job[]>(file)
+    let hits = try repo.search("FAILED",inFiles:"*.log")
+    return { total: rows.map(r => r.ms).sum(), hits: hits.count() }
+}"#;
+    let args = [
+        "run",
+        "-",
+        "--isolated",
+        "--root",
+        ws.path(),
+        "--allow",
+        "repo.read,repo.search",
+        "--args",
+        r#"{"file":"jobs.json"}"#,
+    ];
+    assert_eq!(
+        invoke(&args, src, true),
+        super::json!({"total":100,"hits":2})
+    );
+    let err = invoke(&[&args[..], &["--max-calls", "1"]].concat(), src, false);
+    assert!(
+        err["error"].as_str().unwrap().contains("call budget"),
+        "{err}"
+    );
+    let err = invoke(
+        &args,
+        &src.replace(
+            "try repo.json<Job[]>(file)",
+            "try repo.json<Job[]>(\".env\")",
+        ),
+        false,
+    );
+    assert_eq!(err["phase"], "privacy", "{err}");
+}
+
+#[test]
 fn isolated_read_has_an_explicit_ceiling_and_no_other_authority() {
     let ws = Workspace::new();
     ws.write("a.txt", "hello");
@@ -497,7 +540,7 @@ fn isolated_read_has_an_explicit_ceiling_and_no_other_authority() {
         ws.path(),
     ];
     let source = r#"return repo.read("a.txt").text"#;
-    if cfg!(any(target_os = "linux", target_os = "macos")) {
+    if cfg!(any(target_os = "linux", target_os = "macos", windows)) {
         assert_eq!(invoke(&args, source, true), "hello");
         let err = invoke(
             &[args.as_slice(), &["--max-output-bytes", "6"]].concat(),

@@ -1,6 +1,6 @@
 //! Stdio host for read-only agents. Every script runs in a fresh CLI child.
 //! The client supplies source and typed inputs. Only the host constructs argv.
-use crate::{catalog, mcp, privacy, process, retained};
+use crate::{catalog, mcp, privacy, process};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -87,7 +87,7 @@ fn tools() -> Value {
 
 struct Host<'a> {
     root: &'a str,
-    workspace: std::fs::File,
+    workspace: cap_std::fs::Dir,
     allow: &'a str,
     policy: &'a [String],
     index: Value,
@@ -140,7 +140,16 @@ impl Host<'_> {
             let source = args["source"].as_str().context("expected source")?;
             let values = args.get("args").unwrap_or(&empty);
             ensure!(values.is_object(), "expected argument object");
-            let root = retained::identity(&self.workspace.metadata()?, false)?;
+            #[cfg(not(windows))]
+            let root = crate::retained::identity(
+                &self.workspace.try_clone()?.into_std_file().metadata()?,
+                false,
+            )?;
+            #[cfg(windows)]
+            let root = crate::control::windows::directory_id(
+                std::path::Path::new(self.root),
+                Some(&self.workspace),
+            )?;
             serde_json::to_vec(&json!({"source":source,"args":values,"root":root}))?
         } else {
             ensure!(fields.len() == 1, "unexpected run arguments");
@@ -281,15 +290,19 @@ pub fn serve(args: &[String]) -> Result<()> {
     );
     policy(options)?;
     ensure!(
-        cfg!(any(target_os = "linux", target_os = "macos")),
-        "MCP hosting requires OS isolation on macOS or Linux"
+        cfg!(any(target_os = "linux", target_os = "macos", windows)),
+        "MCP hosting requires OS isolation on macOS, Linux or Windows"
     );
     privacy::path(root)?;
     let canonical = std::fs::canonicalize(root)?;
     let root = canonical.to_str().context("expected UTF-8 workspace")?;
     privacy::path(root)?;
     ensure!(canonical.is_dir(), "expected workspace");
-    let workspace = std::fs::File::open(root)?;
+    #[cfg(not(windows))]
+    let workspace = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    #[cfg(windows)]
+    let workspace =
+        cap_std::fs::Dir::from_std_file(crate::control::windows::open_directory(&canonical)?);
     if allow != "none" {
         ensure!(
             allow.split(',').all(|key| key.starts_with("repo.")),

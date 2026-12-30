@@ -11,7 +11,7 @@ codex mcp add jialat -- /path/to/jialat mcp --root /path/to/workspace --allow re
 claude mcp add --scope local --transport stdio jialat -- /path/to/jialat mcp --root /path/to/workspace --allow repo.files,repo.read,repo.search
 ```
 
-Check with `codex mcp get jialat` or `claude mcp list`. Remove with `codex mcp remove jialat` or `claude mcp remove --scope local jialat`. The same command after `--` works with compatible stdio MCP clients on macOS and Linux. The server accepts the legacy initialization handshake and the [2026-07-28 discovery protocol](https://modelcontextprotocol.io/specification/2026-07-28/server/discover) with per-request version and capability metadata.
+Check with `codex mcp get jialat` or `claude mcp list`. Remove with `codex mcp remove jialat` or `claude mcp remove --scope local jialat`. The same command after `--` works with compatible stdio MCP clients. Use absolute paths to `jialat.exe` and the workspace on Windows. The server accepts the legacy initialization handshake and the [2026-07-28 discovery protocol](https://modelcontextprotocol.io/specification/2026-07-28/server/discover) with per-request version and capability metadata.
 
 The host can append `--strict-privacy` and `--require-permissions` to require source screening and exact headers. Lower the defaults with `--max-calls` (10,000), `--max-steps` (1,000,000), `--deadline-ms` (30,000), `--max-memory-mib` (256) or `--max-output-bytes` (4,096). The server refuses higher ceilings, write grants and process grants at startup. Budgets apply to each child. The host keeps the registered directory open. If its path is replaced, new plans and executions fail until the host reconnects.
 
@@ -27,7 +27,7 @@ Named tasks accept an `args` object in `jialat_plan`. For example, the following
 {"source":"permissions { repo.read }\ntask size(path:string) needs repo:ReadDir { return try repo.read(path).text.length() }","args":{"path":"build.log"}}
 ```
 
-The server retains up to eight distinct pending plans in memory per connection. Replanning the same invocation refreshes the existing entry. Disconnecting discards the cache. Requests are sequential, limited to 64 KiB per line and 128 child launches per connection. A plan and a run each cost one launch. Check `isError` before using a result. Execution requires a supported macOS or Linux isolation backend.
+The server retains up to eight distinct pending plans in memory per connection. Replanning the same invocation refreshes the existing entry. Disconnecting discards the cache. Requests are sequential, limited to 64 KiB per line and 128 runner launches per connection. A plan and a run each cost one launch. Check `isError` before using a result. Execution requires a supported isolation backend. On Windows, the experimental runner starts its own AppContainer worker. The host keeps the workspace open without delete sharing until disconnect.
 
 The host's allow list is the authority. A client that can request a plan can also submit its ID. Require client-side human confirmation for `jialat_run` if needed. This server offers no shell, writes, extra grants, or journal access. For changes use the [host-controlled CLI workflow](../runtime.md#approve-and-recover-a-task). Calling a remote provider from JIALAT is a separate [module feature](../runtime.md#call-an-mcp-tool).
 

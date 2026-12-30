@@ -75,6 +75,7 @@ pub(crate) fn bounded_document(root: &Dir, path: &str, limit: u64) -> Result<pri
 }
 
 #[derive(Default)]
+#[cfg_attr(any(windows, test), derive(serde::Serialize, serde::Deserialize))]
 pub struct Search {
     pub total: u64,
     pub rows: Vec<Value>,

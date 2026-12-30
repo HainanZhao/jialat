@@ -24,7 +24,8 @@ SSH as experimental until their integration tests pass on disposable hosts.
 - [x] Test protected Windows journal creation, recovery, concurrent starts and process interruption on native runners.
 - [x] Exercise journal quota, disk exhaustion before and after a reservation, replay refusal and remount on a [disposable macOS volume](bench/journal/check.py).
 - [ ] Extend storage fault tests to Linux and Windows volumes and exercise abrupt power loss.
-- [ ] Test containment under a wider kernel matrix and implement a Windows backend before offering isolation on all hosts.
+- [x] Implement an experimental Windows AppContainer worker with host-mediated repository reads, bounded pipes and explicit token checks.
+- [ ] Verify containment across Windows editions and a wider Linux kernel matrix before offering isolation on all hosts.
 - [ ] Complete the [prepared CLI comparison](bench/competition/README.md) when a verified Husk release and task programs are available. Measure discovery and recovery in independent whole-agent trials.
 
 ### Completed safeguards
