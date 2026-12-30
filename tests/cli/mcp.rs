@@ -3,6 +3,67 @@ use serde_json::{json, Value};
 use std::{fs, path::Path};
 
 #[test]
+fn compose_two_providers_from_a_hundred_method_catalog() {
+    let ws = Workspace::new();
+    let mut spec: Value =
+        serde_json::from_slice(&fs::read("modules/issues.json").unwrap()).unwrap();
+    for i in 0..98 {
+        spec["methods"][format!("other{i}")] = json!({"inputs":{},"returns":"bool"});
+    }
+    ws.write("catalog.json", spec.to_string());
+    let contract = ws.0.join("catalog.json");
+    let module = contract.to_str().unwrap();
+    let index = run(&["tools", "--index", "--module", module]);
+    assert_eq!(
+        index["issues"].as_str().unwrap().split_whitespace().count(),
+        100
+    );
+    let hash = run(&["tools", "issues.search", "--module", module])["module"]["hash"].clone();
+    let Some(python) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| {
+            dir.join(if cfg!(windows) {
+                "python.exe"
+            } else {
+                "python3"
+            })
+        })
+        .find(|p| p.is_absolute() && p.is_file())
+    else {
+        return;
+    };
+    let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/issues_server.py");
+    let binding = ws.0.join("binding.json");
+    let log = ws.0.join("calls");
+    let mut config = json!({"moduleHash":hash,"protocolVersion":"2026-07-28","providers":[
+        {"program":python,"args":["-I","-B",server,"--record","get_issue",log],"tools":{"get":"get_issue"}},
+        {"program":python,"args":["-I","-B",server,"--record","search_issues",log],"tools":{"search":"search_issues"}}
+    ]});
+    let args = [
+        "examples/related.jlt",
+        "--module",
+        module,
+        "--mcp",
+        binding.to_str().unwrap(),
+        "--args",
+        r#"{"id":12}"#,
+        "--allow",
+        "issues.get,issues.search",
+        "--require-permissions",
+    ];
+    ws.write("binding.json", config.to_string());
+    assert_eq!(run(&args), json!([27]));
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "get_issue\nsearch_issues\n"
+    );
+    fs::remove_file(&log).unwrap();
+    config["providers"][1]["tools"] = json!({});
+    ws.write("binding.json", config.to_string());
+    invoke(&args, "", false);
+    assert!(!log.exists());
+}
+
+#[test]
 fn module_contracts_are_offline_typed_and_collision_checked() {
     let meta = run(&["tools", "issues.search", "--module", "modules/issues.json"]);
     assert_eq!(meta["methods"].as_object().unwrap().len(), 1);

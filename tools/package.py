@@ -26,7 +26,7 @@ FILES = (
     "integrations/README.md", "integrations/agent.md", "tools/check_mcp_hosts.py",
     "examples/rank.jlt", "examples/events.json",
     "examples/triage.jlt", "examples/owners.json", "examples/checks.json",
-    "examples/issues.jlt", "modules/issues.json", "tools/issues_server.py",
+    "examples/issues.jlt", "examples/related.jlt", "modules/issues.json", "tools/issues_server.py",
     "examples/audit.jlt", "examples/build.jlt", "examples/changed.jlt", "examples/cleanup.jlt",
     "examples/compute.jlt", "examples/cron.jlt", "examples/diagnostics.jlt",
     "examples/find.jlt", "examples/health.jlt", "examples/input.jlt",
@@ -186,7 +186,7 @@ def main():
         unpack(package, checksum.read_text().split()[0], binary.name, payload, Path(clean))
         for name in FILES:
             if name.endswith(".jlt"):
-                extra = ["--module", "modules/issues.json"] if name == "examples/issues.jlt" else []
+                extra = ["--module", "modules/issues.json"] if name in ("examples/issues.jlt", "examples/related.jlt") else []
                 subprocess.run([Path(clean) / binary.name, "inspect", name, "--require-permissions", *extra],
                                cwd=clean, env=dict(PATH=""), capture_output=True,
                                timeout=15, check=True)

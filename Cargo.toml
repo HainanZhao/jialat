@@ -25,6 +25,9 @@ regex-syntax = "0.8.12"
 sha2 = { version = "0.10", default-features = false }
 getrandom = { version = "0.4", features = ["std"] }
 base64 = "0.22.1"
+ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+csv = "1.4.0"
 
 [profile.release]
 strip = "symbols"

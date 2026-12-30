@@ -172,8 +172,8 @@ impl Module {
             .as_object()
             .context("expected module methods")?;
         ensure!(
-            types.len() <= 64 && (1..=64).contains(&methods.len()),
-            "expected at most 64 records and 1 to 64 methods"
+            types.len() <= 64 && (1..=256).contains(&methods.len()),
+            "expected at most 64 records and 1 to 256 methods"
         );
         let mut reserved = Records::default();
         check::builtins(&mut reserved)?;

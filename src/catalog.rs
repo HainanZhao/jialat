@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::LazyLock};
 
 pub const HANDLES: &[(&str, &str)] = &[
+    ("stdin", "Stdin"),
+    ("web", "Web"),
     ("repo", "ReadDir"),
     ("out", "WriteDir"),
     ("git", "Git"),
@@ -69,6 +71,8 @@ pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
     let mut add = |owner, name, args, result| {
         let (effect, output_path) = match (owner, name) {
             ("text" | "json", _) => (Effect::Pure, None),
+            ("Stdin", "text" | "csv" | "jsonl") => (Effect::Read, None),
+            ("Web", "read" | "fetchAll") => (Effect::Contact, None),
             (
                 "ReadDir",
                 "read" | "lines" | "tail" | "log" | "failures" | "search" | "list" | "files"
@@ -104,6 +108,19 @@ pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
     let string = |key| (key, String, None);
     let pattern = || ("pattern", String, Some(Expr::Str("**/*".into())));
     let only = |name| vec![(name, String, None)];
+    add("Stdin", "text", vec![], String);
+    add("Stdin", "csv", vec![], String.list().list());
+    add("Stdin", "jsonl", vec![], Json.list());
+    add("Web", "read", only("route"), String);
+    add(
+        "Web",
+        "fetchAll",
+        vec![
+            ("routes", String.list(), None),
+            ("workers", Int, Some(Expr::Int(4))),
+        ],
+        Json.list(),
+    );
     let dir = "ReadDir";
     add(dir, "read", vec![path()], Document);
     for (op, limit) in [("log", 20), ("failures", 3)] {
@@ -448,10 +465,15 @@ pub fn discover(filter: Option<&str>) -> Result<Value> {
             ""
         };
         out[alias][name] = json!(format!("({args}) -> {}{status}", m.result.name()));
+        if matches!((owner, name), ("Stdin", "jsonl") | ("Web", "fetchAll")) {
+            out[alias][name] = json!(format!("<T>({args}) -> T[]"));
+        }
         used.extend(m.args.iter().map(|(_, ty, _)| ty).chain([&m.result]));
     }
     for (alias, owner, name, sig) in [
         ("repo", "ReadDir", "json", "<T>(path: string) -> T"),
+        ("stdin", "Stdin", "json", "<T>() -> T"),
+        ("web", "Web", "json", "<T>(route: string) -> T"),
         ("json", "json", "decode", "<T>(text: string) -> T"),
     ] {
         let names = [
@@ -474,7 +496,16 @@ pub fn discover(filter: Option<&str>) -> Result<Value> {
                 [m.owner, alias]
                     .iter()
                     .any(|h| part == *h || part.strip_prefix(h) == Some(&format!(".{}", m.name)))
-            }) || matches!(part, "repo.json" | "ReadDir.json" | "json.decode");
+            }) || matches!(
+                part,
+                "repo.json"
+                    | "ReadDir.json"
+                    | "json.decode"
+                    | "stdin.json"
+                    | "Stdin.json"
+                    | "web.json"
+                    | "Web.json"
+            );
             if !known {
                 ensure!(
                     records.contains_key(part) || records.variants.contains_key(part),
@@ -528,6 +559,10 @@ pub fn granted(allow: &str) -> Result<Value> {
             filter.push_str(&name);
             if name == "repo.read" {
                 filter.push_str(",repo.json");
+            } else if name == "stdin.text" {
+                filter.push_str(",stdin.json");
+            } else if name == "web.read" {
+                filter.push_str(",web.json");
             }
         }
     }

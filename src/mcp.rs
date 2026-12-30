@@ -19,21 +19,40 @@ pub(crate) const VERSION: &str = "2026-07-28";
 const MAX_FRAME: usize = 1024 * 1024;
 
 pub struct Binding {
-    pub(crate) program: String,
     pub(crate) binding_hash: String,
+    providers: Vec<Provider>,
+    timeout: u64,
+}
+
+struct Provider {
+    program: String,
     args: Vec<String>,
     tools: BTreeMap<String, String>,
-    timeout: u64,
 }
 
 impl Binding {
     pub fn load(contract: &Module, path: &str, required: &Policy, timeout: u64) -> Result<Self> {
         ensure!((1..=600000).contains(&timeout), "invalid MCP timeout");
         let (v, binding_hash) = module::read(path)?;
-        module::closed(
-            &v,
-            &["moduleHash", "program", "args", "tools", "protocolVersion"],
-        )?;
+        let mut providers = Vec::new();
+        if let Some(list) = v.get("providers") {
+            module::closed(&v, &["moduleHash", "protocolVersion", "providers"])?;
+            let list = list.as_array().context("expected MCP provider list")?;
+            ensure!(
+                (1..=128).contains(&list.len()),
+                "expected 1 to 128 providers"
+            );
+            for item in list {
+                module::closed(item, &["program", "args", "tools"])?;
+                providers.push(Provider::parse(contract, item)?);
+            }
+        } else {
+            module::closed(
+                &v,
+                &["moduleHash", "program", "args", "tools", "protocolVersion"],
+            )?;
+            providers.push(Provider::parse(contract, &v)?);
+        }
         ensure!(
             v["moduleHash"] == contract.hash,
             "MCP contract hash mismatch"
@@ -42,6 +61,40 @@ impl Binding {
             v["protocolVersion"] == VERSION,
             "unsupported MCP protocol version"
         );
+        for key in contract.methods.keys() {
+            let count = providers
+                .iter()
+                .filter(|p| p.tools.contains_key(key))
+                .count();
+            ensure!(count <= 1, "ambiguous MCP route");
+            ensure!(
+                count == 1 || !required.contains(&format!("{}.{key}", contract.alias)),
+                "missing approved MCP route"
+            );
+        }
+        Ok(Self {
+            binding_hash,
+            providers,
+            timeout,
+        })
+    }
+
+    pub fn programs(&self) -> impl Iterator<Item = &str> {
+        self.providers.iter().map(|p| p.program.as_str())
+    }
+
+    pub fn call(&self, method: &str, spec: &'static Method, arguments: Value) -> Result<Value> {
+        let provider = self
+            .providers
+            .iter()
+            .find(|p| p.tools.contains_key(method))
+            .context("missing approved MCP route")?;
+        provider.call(method, spec, arguments, self.timeout)
+    }
+}
+
+impl Provider {
+    fn parse(contract: &Module, v: &Value) -> Result<Self> {
         let program = v["program"]
             .as_str()
             .context("expected MCP executable")?
@@ -63,22 +116,20 @@ impl Binding {
                 "invalid or duplicate MCP target"
             );
         }
-        for key in contract.methods.keys() {
-            ensure!(
-                !required.contains(&format!("{}.{key}", contract.alias)) || tools.contains_key(key),
-                "missing approved MCP route"
-            );
-        }
         Ok(Self {
-            binding_hash,
             program,
             args,
             tools,
-            timeout,
         })
     }
 
-    pub fn call(&self, method: &str, spec: &'static Method, arguments: Value) -> Result<Value> {
+    fn call(
+        &self,
+        method: &str,
+        spec: &'static Method,
+        arguments: Value,
+        timeout: u64,
+    ) -> Result<Value> {
         let target = self
             .tools
             .get(method)
@@ -88,7 +139,7 @@ impl Binding {
         let mut cmd = process::command(&self.program);
         cmd.args(&self.args);
         let ticket = limits::discover();
-        process::exchange(cmd, self.timeout, move |input, output| {
+        process::exchange(cmd, timeout, move |input, output| {
             let mut peer = Peer {
                 ticket,
                 input,

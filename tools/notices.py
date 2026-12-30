@@ -9,7 +9,7 @@ FILENAME = "THIRD-PARTY-NOTICES.txt"
 LLVM = "Apache-2.0 WITH LLVM-exception"
 UNICODE = "(MIT OR Apache-2.0) AND Unicode-3.0"
 MIT_OPTIONS = {
-    "MIT", "MIT OR Apache-2.0", "Apache-2.0 OR MIT", "MIT/Apache-2.0",
+    "MIT", "MIT OR Apache-2.0", "Apache-2.0 OR MIT", "MIT/Apache-2.0", "Apache-2.0 OR ISC OR MIT",
     "Apache-2.0 / MIT", "Unlicense/MIT", "Unlicense OR MIT",
     "BSD-2-Clause OR MIT OR Apache-2.0", LLVM + " OR Apache-2.0 OR MIT",
 }
@@ -50,6 +50,14 @@ def terms(package, cranelift, apache):
               if key in files]
     if name == "regex-syntax":
         extras.append(read(root / "src/unicode_tables/LICENSE-UNICODE"))
+    if name == "ring" and declared == "Apache-2.0 AND ISC":
+        notices = ("LICENSE", "LICENSE-BoringSSL", "LICENSE-other-bits",
+                   "src/polyfill/once_cell/LICENSE-APACHE", "src/polyfill/once_cell/LICENSE-MIT")
+        return declared, [read(root / key) for key in notices] + extras
+    if declared in {"ISC", "CDLA-Permissive-2.0", "BSD-3-Clause"}:
+        return declared, [read(files["license"] if "license" in files else files["license.txt"]), *extras]
+    if name == "ryu" and declared == "Apache-2.0 OR BSL-1.0":
+        return "Apache-2.0", [read(root / "LICENSE-APACHE"), *extras]
     if name in APACHE_OPTIONS and declared == APACHE_OPTIONS[name]:
         if name == "r-efi":
             authors = read(root / "AUTHORS")
@@ -70,7 +78,7 @@ def terms(package, cranelift, apache):
     if declared == "Zlib":
         return declared, [read(root / "LICENSE"), *extras]
     if declared in MIT_OPTIONS or declared == UNICODE:
-        for key in ("license-mit", "license", "license.txt"):
+        for key in ("license-mit", "license-mit.txt", "license", "license.txt"):
             if key in files:
                 text = read(files[key])
                 if "permission is hereby granted" in " ".join(text.lower().split()):

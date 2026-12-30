@@ -58,6 +58,11 @@ def check(binary, node, root):
     issues = script("issues", "--module", EXAMPLES.parent / "modules/issues.json",
                     "--mcp", binding, "--allow", "issues.search", args={"query": "parser"})
     require(issues == ["Parser rejects tabs", "Parser accepts trailing bytes"], "MCP titles")
+    binding.write_bytes(subprocess.check_output(
+        [sys.executable, "-I", "-B", provider, "--related-binding"], timeout=10))
+    related = script("related", "--module", EXAMPLES.parent / "modules/issues.json",
+                     "--mcp", binding, "--allow", "issues.get,issues.search", args={"id": 12})
+    require(related == [27], "MCP composition")
     require(script("rank", "--root", EXAMPLES) == [
         {"service": "api", "total": 150}, {"service": "billing", "total": 120},
         {"service": "search", "total": 120}

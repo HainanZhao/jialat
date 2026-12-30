@@ -16,6 +16,8 @@ const KINDS: [(Kind, &str, &str); 4] = [
 
 fn describe(permission: &str) -> Option<&'static str> {
     Some(match permission {
+        "stdin.text" | "stdin.csv" | "stdin.jsonl" => "the input piped to this script",
+        "web.read" | "web.fetchAll" => "the HTTP routes configured by the host",
         "repo.read" | "repo.lines" | "repo.tail" => "the contents of files in the workspace",
         "repo.log" | "repo.failures" => "log files in the workspace",
         "repo.search" => "matching lines from files in the workspace",

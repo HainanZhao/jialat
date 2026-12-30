@@ -109,7 +109,8 @@ Build a complete path from typed data through local computation to an explicitly
 - [x] Tagged alternatives, exhaustive match, interpolation, nullable types, parameter narrowing, optional access and coalescing.
 - [x] Built-in error categories with propagation, catch and explicit throw in guards. Exercise input.jlt and the error-recovery example.
 - [x] Generate machine-readable input and result schemas including nested records, defaults and tagged cases.
-- [ ] Add acyclic imports, exports and user-defined error categories. Reject ambiguous imports.
+- [x] Import acyclic libraries of functions and types from a host-selected directory. Reject conflicting declarations.
+- [ ] Add selective exports and user-defined error categories.
 
 ### Type checking for 0.3
 
@@ -152,7 +153,10 @@ Nested arrays, bounds checks and nullable lookup are implemented. Extend type ch
 
 - [x] Load one typed [module contract](modules.md) in the Rust CLI. Check permissions, host routes and the pinned contract before execution.
 - [x] Verify live local stdio calls with two independent providers. Cover paginated discovery, stale schemas, denied calls, malformed and oversized responses, sensitive inputs and results, timeout and lost replies.
+- [x] Route one typed contract across several stdio providers. Check a 100-method catalog and compose dependent calls in one script.
+- [x] Decode typed JSON and JSON Lines from a pipe, read CSV and text, and fetch host-bound HTTP routes with ordered parallel batches.
 - [ ] Test interoperability with external SDK servers. Add multi-module loading, persistent sessions and host-managed authentication. Keep credential values outside programs and output.
+- [ ] Extend bounded concurrency to general typed callbacks. Add binary streams, incremental decoding and additional HTTP methods.
 
 ## 0.8 · Agent UX and release gates
 

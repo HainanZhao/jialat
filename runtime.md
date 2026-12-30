@@ -286,6 +286,34 @@ The slot interpreter counts Unicode scalar values with `length()`. It can borrow
 
 Cranelift compiles numeric functions on first use. The checker also recognizes float64 comprehensions and their `.map()` or `.filter()` equivalents immediately consumed by `.sum()` or `.count()`. A projection using a float variable, constant, negation, addition, subtraction or multiplication can feed a sum. A count can project the loop variable. Either can use a simple comparison of float variables or constants as a filter. These cases compile to a single loop. Unsupported comprehensions materialize before reduction, preserving errors and effects. When the remaining budget is too low for a fused loop, the interpreter processes the same input in order so an earlier arithmetic error still surfaces. The JIT cache lasts one invocation. Changing captured scalars are passed with each call.
 
+## Import helpers
+
+Place `import "stats.jlt"` on its own line after the optional permission header and before the task. Supply `--imports DIR` to inspection, planning and execution. Every path is relative to the same trusted library directory. Libraries contain types, functions and further imports. All declarations share a namespace. Duplicate paths load once. Cycles and conflicting definitions fail. The checker and approval fingerprint cover the expanded source. Limits are 64 libraries, 16 levels and 256 KiB combined.
+
+## Piped input
+
+From a checkout with GitHub CLI access, run
+
+```sh
+gh run list --branch main --limit 10 --json databaseId,workflowName,status,conclusion | jialat tools/recent-ci.jlt --allow stdin.text
+```
+
+`stdin.json<T>()` decodes the whole input with the `stdin.text` grant. `stdin.text()` returns the text. `stdin.jsonl<T>()` decodes one value per line into a typed array. `stdin.csv()` returns rows of strings including the header. These last two operations use `stdin.jsonl` and `stdin.csv` respectively. JIALAT screens one UTF-8 snapshot of up to 16 MiB and reuses it on each call. JSON Lines allows 100,000 rows and CSV allows one million fields. A plan binds the input bytes, so pipe the same data to the approved run. Use a saved script or eval with separate arguments. For workflows use files or step arguments.
+
+## HTTP reads
+
+The host supplies a JSON file mapping route names to fixed URLs. For example, with `{"catalog":"https://example.org/catalog.json"}` in `routes.json`, run `jialat report.jlt --web routes.json --allow web.read`. The host chooses the URL, including its query. Keep credentials out of this file.
+
+```jialat
+type Product = { name: string, stock: int }
+let products = web.json<Product[]>("catalog")
+return [p.name for p in products if p.stock == 0]
+```
+
+`web.read(name)` returns UTF-8 text. `web.json<T>(name)` uses the same grant and validates the decoded value. Use `web.fetchAll<Product>(["first","second"], workers: 2)` with the separate `web.fetchAll` grant to fetch one JSON value per route concurrently. The host validates all route names and charges the call budget before starting the batch. Batches accept up to 16 routes and 1–8 workers, with four by default. Results follow input order. A failed batch returns an error and earlier requests may have completed.
+
+The experimental client sends GET requests to HTTPS or loopback HTTP URLs, disables redirects and proxies, and accepts status 200 only. Each response is limited to 1 MiB with a default 30-second timeout per request. Use `--timeout-ms` and `--deadline-ms` for tighter limits. Use trusted routes. The isolated read-only profile excludes HTTP and standard input.
+
 ## Functions and errors
 
 Named tasks can use conventional handles directly. For example, `task size(path: string) { return repo.read(path).text.length() }` requires `repo.read` and propagates `IOError`. Run `inspect` to see the inferred handles, operations, result type and errors. A `permissions` header can constrain these operations, and hosts can require it with `--require-permissions`. Use `needs` to choose custom names or restrict the available handles. Inside that form, only the declared handles are available.
@@ -404,6 +432,8 @@ Start with `jialat tools --index` for names, `jialat tools repo.search` for a si
 | Alias | Type | Available operations | Host flags |
 | --- | --- | --- | --- |
 | `repo` | ReadDir | exists, waitFile, waitText, log, failures, stat, list, files, projects, instructions, read, lines, tail, search, json | `--root DIR`, optionally `--allow` |
+| `stdin` | Stdin | text, json, jsonl, csv | Piped UTF-8 input |
+| `web` | Web | read, json, fetchAll | `--web FILE --allow LIST` |
 | `out` | WriteDir | writeJson, create, copy | `--write-root DIR`, plus `--allow-create` for create and copy |
 | `git` | Git | branch, status, changed, diff, log, [plan, propose, withdraw](#propose-a-git-edit) | `--git-client ABSOLUTE_PATH --git-root DIR` |
 | `project` | Project | [verify](#test-a-proposed-commit) | `--allow project.verify --test-proposal RECEIPT --git-client ABSOLUTE_PATH --git-root DIR --test-program ABSOLUTE_PATH` |
@@ -798,7 +828,14 @@ a fixed argument array. The following template shows all five required keys.
   file bytes, including whitespace. Keep the binding and executable outside
   agent-writable directories. Never generate approvals from untrusted data.
   The contract cannot set a command, arguments or provider target.
-- Use one module and one stdio provider per invocation. Each executed method
+- A module can declare up to 256 methods. To use several providers, keep
+  `moduleHash` and `protocolVersion` at the top level and replace the other
+  fields with a `providers` array of up to 128 objects. Each object contains
+  `program`, `args` and `tools` as above. Every required method must have
+  exactly one route before execution. The [related issue example](examples/related.jlt)
+  uses the first result to form the next request. Generate its binding with
+  `python3 -I -B tools/issues_server.py --related-binding`.
+- Each executed method
   starts a fresh child, checks its target across all `tools/list` pages,
   sends one `tools/call`, closes stdin and waits for a clean exit. The
   provider inherits the working directory and OS access of the CLI with

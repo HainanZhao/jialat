@@ -6,6 +6,7 @@ mod diagnostic;
 mod explain;
 mod filter;
 mod git;
+mod interop;
 mod isolate;
 mod jit;
 mod json;
@@ -33,7 +34,7 @@ use cap_std::{ambient_authority, fs::Dir};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    io::{Read, Write},
+    io::{IsTerminal, Read, Write},
     process::ExitCode,
 };
 
@@ -62,6 +63,9 @@ const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
 
 --module FILE loads a typed module for tools, inspect, schema, eval or a script.
 --mcp FILE binds an approved local provider. Requires explicit --allow.
+--web FILE binds HTTP GET route names to host-selected URLs. Requires --allow.
+--imports DIR resolves source imports under one trusted library directory.
+stdin.json<T>() decodes piped data. Use a saved script or eval with --allow stdin.text.
 Pass - as FILE, EXPR or --args to read one input from stdin.
 --root grants read-only workspace access. --allow limits all toolkit handles.
 --allow none permits only pure computation. --require-permissions requires an exact header.
@@ -260,6 +264,7 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
                 || matches!(
                     key.as_str(),
                     "--module"
+                        | "--imports"
                         | "--require-permissions"
                         | "--allow"
                         | "--deadline-ms"
@@ -313,16 +318,16 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
             | "--isolated"
             | "--pin-reads"
             | "--require-static-writes" => String::new(),
-            "--approve-plan" | "--max-output-bytes" | "--journal" | "--request-id"
-            | "--retain-seconds" | "--apply-edit" | "--undo-edit" | "--result-store"
-            | "--result-session" | "--result-scope" | "--read-result" | "--module" | "--mcp"
-            | "--approve-edit" | "--withdraw-edit" | "--deadline-ms" | "--max-memory-mib"
-            | "--max-calls" | "--max-processes" | "--wait-ms" | "--max-steps" | "--tool-env"
-            | "--test-env" | "--test-program" | "--test-args" | "--project-root"
-            | "--test-inputs" | "--test-proposal" | "--test-files" | "--reviewed"
-            | "--git-client" | "--git-root" | "--tool" | "--tool-args" | "--tool-cwd"
-            | "--timeout-ms" | "--install-cron" | "--args" | "--allow" | "--root"
-            | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
+            "--web" | "--imports" | "--approve-plan" | "--max-output-bytes" | "--journal"
+            | "--request-id" | "--retain-seconds" | "--apply-edit" | "--undo-edit"
+            | "--result-store" | "--result-session" | "--result-scope" | "--read-result"
+            | "--module" | "--mcp" | "--approve-edit" | "--withdraw-edit" | "--deadline-ms"
+            | "--max-memory-mib" | "--max-calls" | "--max-processes" | "--wait-ms"
+            | "--max-steps" | "--tool-env" | "--test-env" | "--test-program" | "--test-args"
+            | "--project-root" | "--test-inputs" | "--test-proposal" | "--test-files"
+            | "--reviewed" | "--git-client" | "--git-root" | "--tool" | "--tool-args"
+            | "--tool-cwd" | "--timeout-ms" | "--install-cron" | "--args" | "--allow"
+            | "--root" | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
             | "--crontab" | "--ssh-config" | "--ssh-client" | "--ssh-host" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
@@ -441,13 +446,20 @@ fn dispatch(
     } else if source == "-" {
         std::io::stdin().take(262145).read_to_string(&mut src)?;
     } else if inline {
-        src = source
+        src = source.clone()
     } else {
         privacy::path(&source)?;
         std::fs::File::open(&source)
             .with_context(|| format!("open {source}"))?
             .take(262145)
             .read_to_string(&mut src)?;
+    }
+    if let Some(root) = opts.get("--imports") {
+        ensure!(
+            !inline && !opts.contains_key("--mcp-request"),
+            "imports require a script"
+        );
+        src = interop::expand(root, &src)?;
     }
     if let Some(expected) = opts.get("--reviewed") {
         ensure!(!inline, "--reviewed requires a saved script or stdin");
@@ -555,6 +567,14 @@ fn dispatch(
         return Ok(Some(report));
     }
     *phase = "arguments";
+    let piped = required.iter().any(|key| key.starts_with("stdin."));
+    if piped {
+        ensure!(
+            source != "-" && inputs.as_deref() != Some("-") && !opts.contains_key("workflow"),
+            "stdin data requires a separate script and arguments"
+        );
+        ensure!(!std::io::stdin().is_terminal(), "pipe data into stdin");
+    }
     if inputs.as_deref() == Some("-") {
         let mut text = String::new();
         std::io::stdin()
@@ -570,6 +590,13 @@ fn dispatch(
         privacy::text(args)?;
     }
     let data = runtime::arguments(&items, entry, inputs.as_deref().unwrap_or("{}"))?;
+    let stdin = if piped {
+        let text = interop::stdin()?;
+        opts.insert("stdinHash".into(), permissions::fingerprint(&text));
+        Some(text)
+    } else {
+        None
+    };
     *phase = "authorize";
     let get = |k: &str| opts.get(k).map(String::as_str);
     let require = |k: &str| get(k).with_context(|| format!("missing grant {k}"));
@@ -577,6 +604,7 @@ fn dispatch(
     ensure!(max_steps > 0, "--max-steps must be positive");
     let wait_ms = wait_ms(&opts)?;
     let mut grants = runtime::Grants {
+        stdin,
         wait_ms,
         max_steps,
         calls_left: get("--max-calls").unwrap_or("10000").parse()?,
@@ -661,6 +689,14 @@ fn dispatch(
     }
     for (name, uses) in &contract.uses {
         match entry.needs[name].as_str() {
+            "Stdin" => (),
+            "Web" => {
+                require("--allow")?;
+                grants.web = Some(interop::Web::load(
+                    require("--web")?,
+                    get("--timeout-ms").unwrap_or("30000").parse()?,
+                )?);
+            }
             "RetainedOutput" => (),
             kind if module::for_kind(kind).is_some() => {}
             "ReadDir" => {

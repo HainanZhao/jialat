@@ -262,6 +262,7 @@ pub enum Expr {
     Method(String, String, Vec<Expr>),
     ModuleCall(String, String, Arguments),
     Decode(Ty, Box<Expr>),
+    DecodeItems(Ty, Box<Expr>),
     Field(Box<Expr>, String),
     Reduce(Reduction, usize, Box<Expr>),
     Try(Box<Expr>),
@@ -1161,11 +1162,22 @@ impl<'a> Parser<'a> {
                         | "sortBy"
                 )
                 && (self.tokens[self.i + 2].text == "("
-                    || matches!(self.tokens[self.i + 1].text, "decode" | "json"))
+                    || matches!(
+                        self.tokens[self.i + 1].text,
+                        "decode" | "json" | "jsonl" | "fetchAll"
+                    ))
             {
                 self.i += 1;
                 let method = self.ident()?;
-                if (name == "json" && method == "decode") || method == "json" {
+                if matches!(method.as_str(), "jsonl" | "fetchAll") && self.eat("<") {
+                    let element = self.ty()?;
+                    self.want(">")?;
+                    let args = self.args(&name, &method)?;
+                    DecodeItems(
+                        element.list(),
+                        Box::new(Try(Box::new(Method(name, method, args)))),
+                    )
+                } else if (name == "json" && method == "decode") || method == "json" {
                     let ty = if method == "json" && self.peek() == "(" {
                         Ty::Json
                     } else {
@@ -1175,15 +1187,24 @@ impl<'a> Parser<'a> {
                         ty
                     };
                     self.want("(")?;
-                    let value = self.expr(0)?;
-                    self.want(")")?;
-                    // A typed file decode expands to an ordinary authorized read.
-                    let text = if method == "json" {
-                        let read = Try(Box::new(Method(name, "read".into(), vec![value])));
-                        Field(Box::new(read), "text".into())
+                    let owner = self.handles.get(&name).map(String::as_str);
+                    let text = if method == "json" && owner == Some("Stdin") {
+                        Try(Box::new(Method(name, "text".into(), vec![])))
                     } else {
-                        value
+                        let web = owner == Some("Web");
+                        let value = self.expr(0)?;
+                        if method == "json" {
+                            let read = Try(Box::new(Method(name, "read".into(), vec![value])));
+                            if web {
+                                read
+                            } else {
+                                Field(Box::new(read), "text".into())
+                            }
+                        } else {
+                            value
+                        }
                     };
+                    self.want(")")?;
                     Decode(ty, Box::new(text))
                 } else {
                     let mut args = self.args(&name, &method)?;

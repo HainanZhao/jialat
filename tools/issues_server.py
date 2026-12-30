@@ -13,11 +13,13 @@ ROWS = [
 ]
 
 
-def binding():
+def binding(related=False):
     contract = (HERE.parents[1] / "modules/issues.json").read_bytes()
     return dict(moduleHash="sha256:" + hashlib.sha256(contract).hexdigest(),
                 protocolVersion=VERSION, program=sys.executable,
-                args=["-I", "-B", str(HERE)], tools={"search": "search_issues"})
+                args=["-I", "-B", str(HERE)],
+                tools=({"get": "get_issue", "search": "search_issues"}
+                       if related else {"search": "search_issues"}))
 
 
 def record(**properties):
@@ -60,10 +62,14 @@ def handle(request):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--binding"]:
-        print(json.dumps(binding()))
+    if sys.argv[1:] in (["--binding"], ["--related-binding"]):
+        print(json.dumps(binding(sys.argv[1] == "--related-binding")))
     else:
         for line in sys.stdin.buffer:
             message = json.loads(line)
+            if sys.argv[1:2] == ["--record"] and message["method"] == "tools/call":
+                assert message["params"]["name"] == sys.argv[2]
+                with Path(sys.argv[3]).open("a", encoding="utf8", newline="\n") as log:
+                    log.write(sys.argv[2] + "\n")
             print(json.dumps(dict(jsonrpc="2.0", id=message["id"], result=handle(message))),
                   flush=True)

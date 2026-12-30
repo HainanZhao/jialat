@@ -15,6 +15,8 @@ use std::{collections::BTreeMap, path::Path, rc::Rc};
 
 #[derive(Default)]
 pub struct Grants {
+    pub stdin: Option<String>,
+    pub web: Option<crate::interop::Web>,
     #[cfg(any(windows, test))]
     pub broker: Option<crate::isolate::broker::Channel>,
     pub output_paths: Option<std::collections::BTreeSet<String>>,
@@ -944,6 +946,14 @@ impl<'a> Host<'a> {
             };
             return Ok(result.into_data(op, &args));
         }
+        if self.entry.needs[name] == "Web" && op == "fetchAll" {
+            let extra = args[0].len().saturating_sub(1);
+            self.grants.calls_left = self
+                .grants
+                .calls_left
+                .checked_sub(extra)
+                .context("toolkit call budget exhausted")?;
+        }
         let g = &self.grants;
         let output = |path: &str| -> Result<&Dir> {
             ensure!(
@@ -956,6 +966,18 @@ impl<'a> Host<'a> {
         };
         let mut trace = Trace::Plain;
         let result = match (self.entry.needs[name].as_str(), op) {
+            ("Stdin", method) => {
+                crate::interop::input(method, g.stdin.as_deref().context("missing piped data")?)?
+            }
+            ("Web", method) => {
+                let web = g.web.as_ref().context("missing web grant")?;
+                if method == "read" {
+                    Value::String(web.read(args[0].text())?)
+                } else {
+                    let routes = args[0].val().as_array().context("expected routes")?;
+                    web.fetch_all(routes, args[1].int())?
+                }
+            }
             ("WriteDir", "create" | "copy") => {
                 let (path, text, origin) = if op == "copy" {
                     (
@@ -1293,7 +1315,9 @@ impl<'a> Host<'a> {
                 }
                 self.method(n, m, inputs).map_err(|mut error| {
                     // A capture may have launched even if the transport failed.
-                    if matches!(m.as_str(), "capture" | "apply" | "undo") {
+                    if matches!(m.as_str(), "capture" | "apply" | "undo")
+                        || self.entry.needs.get(n).is_some_and(|kind| kind == "Web")
+                    {
                         return error;
                     }
                     if matches!(
@@ -1323,6 +1347,10 @@ impl<'a> Host<'a> {
                         error,
                     )
                 })?
+            }
+            DecodeItems(ty, x) => {
+                let values = self.eval(x)?.value();
+                typed(self.program, ty, values, "$").map_err(|e| recoverable("DecodeError", e))?
             }
             Decode(ty, x) => {
                 let input = self.eval(x)?;

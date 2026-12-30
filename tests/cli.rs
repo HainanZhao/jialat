@@ -2167,7 +2167,7 @@ fn runnable_examples_have_exact_headers_and_matching_schemas() {
         let relative = format!("examples/{file}");
         let check = |cmd| {
             let mut args = vec![cmd, relative.as_str(), "--require-permissions"];
-            if file == "issues.jlt" {
+            if matches!(file, "issues.jlt" | "related.jlt") {
                 args.extend(["--module", "modules/issues.json"]);
             }
             run(&args)
@@ -3555,6 +3555,8 @@ fn apply_and_undo_only_move_the_approved_isolated_branch() {
     assert!(git(&["for-each-ref", "refs/heads/jialat"]).is_empty());
 }
 
+#[path = "cli/interop.rs"]
+mod interop;
 #[path = "cli/mcp.rs"]
 mod mcp;
 

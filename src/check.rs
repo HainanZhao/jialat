@@ -850,7 +850,7 @@ impl<'a> Checker<'a, '_> {
     }
     fn infer(&mut self, e: &Expr, propagate: bool) -> Result<Ty> {
         use Expr::*;
-        let fallible = matches!(e, Decode(..) | ModuleCall(..))
+        let fallible = matches!(e, Decode(..) | DecodeItems(..) | ModuleCall(..))
             || matches!(e,Method(n,..) if n!="text")
             || matches!(e, Call(n,_) if self.program.items.iter().any(|f| f.name==*n && !f.throws.is_empty()));
         ensure!(
@@ -1061,6 +1061,12 @@ impl<'a> Checker<'a, '_> {
             Decode(ty, x) => {
                 known(&self.program.records, ty)?;
                 self.expect(x, &Ty::String)?;
+                self.info.errors.insert("DecodeError");
+                ty.clone()
+            }
+            DecodeItems(ty, x) => {
+                known(&self.program.records, ty)?;
+                self.expect(x, &Ty::Json.list())?;
                 self.info.errors.insert("DecodeError");
                 ty.clone()
             }

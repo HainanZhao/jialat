@@ -188,9 +188,16 @@ impl Plan {
         if required.contains("cron.install") {
             resources.insert("--cron-program", file_digest(Path::new(&grants.job))?);
         }
+        if let Some(web) = &grants.web {
+            resources.insert("--web", web.hash.clone());
+        }
         if let Some(binding) = &grants.mcp {
             resources.insert("--mcp", binding.binding_hash.clone());
-            resources.insert("provider", file_digest(Path::new(&binding.program))?);
+            let programs = binding
+                .programs()
+                .map(|path| file_digest(Path::new(path)))
+                .collect::<Result<Vec<_>>>()?;
+            resources.insert("provider", digest(&serde_json::to_vec(&programs)?));
         }
         for key in ["--tool-env", "--test-env"] {
             if let Some(names) = opts.get(key) {

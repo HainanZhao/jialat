@@ -1,0 +1,11 @@
+permissions { stdin.text }
+
+type RunInfo = { databaseId: int, workflowName: string, status: string, conclusion: string }
+
+let runs = stdin.json<RunInfo[]>()
+let finished = runs.filter(r => r.status == "completed")
+return {
+  passed: finished.filter(r => r.conclusion == "success").count(),
+  active: runs.count() - finished.count(),
+  other: [r.databaseId for r in finished if r.conclusion != "success"]
+}

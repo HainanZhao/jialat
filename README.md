@@ -2,22 +2,41 @@
 
 **Just-In-Time Agent Language and Toolkit**
 
-**A statically typed scripting language and toolkit for AI agents.** The agent writes the task once. JIALAT infers the result type and the operations the task can reach. The host decides what to grant before the first tool call.
+**Give an agent 100 MCP tools. Let it solve a task in one script.**
 
-Suppose an agent needs to count latency samples over a threshold. It can save this as `slow.jlt`.
+JIALAT is a statically typed scripting language for AI agents. An agent can look up the signatures it needs, compose calls across MCP providers, and send the script to JIALAT once. The runtime passes results between tools, runs the loops and filters, and returns just the answer to the model.
+
+## One agent request, two MCP calls, one answer
+
+“Which other open issues affect the same component as #12?”
+
+In this [issue tracker](tools/issues_server.py), titles start with the component name. The agent needs the title of #12 to form its search. With separate tool calls, the model sees the issue, writes the search, reads the matches and filters them. With JIALAT, it can express that dependency up front.
 
 ```jialat
-task slow(path: string, limit: float64) {
-  return repo.json<float64[]>(path).filter(x => x > limit).count()
+permissions { issues.get, issues.search }
+
+task related(id: int) {
+  let issue = issues.get(id)
+  let component = issue.title.words()[0]
+  let matches = issues.search(component)
+  return [m.id for m in matches if m.open and m.id != id]
 }
 ```
 
+JIALAT reads #12, searches for `Parser`, drops the original issue and a closed match, and returns **`[27]`**. Both tool calls run. The intermediate records stay out of the model's context. The search provider receives only the component name.
+
+**Try it locally.** From a trusted checkout, generate a binding for the included Python demo provider and run the [saved script](examples/related.jlt). The demo works offline.
+
 ```sh
-jialat inspect slow.jlt
-jialat slow.jlt --root examples --allow repo.read --args '{"path":"latency.json","limit":100}'
+python3 -I -B tools/issues_server.py --related-binding > target/related-binding.json
+jialat examples/related.jlt --module modules/issues.json --mcp target/related-binding.json --allow issues.get,issues.search --args '{"id":12}'
 ```
 
-`inspect` reports an `int` result and one required operation, `repo.read`. The run returns **`2`**. The [sample data](examples/latency.json) stays on the machine. A misspelled field or a denied operation in a helper stops the task before execution.
+- **Discover selectively.** `jialat tools --index --module modules/issues.json` lists names. Ask for `issues.get` to see its signature and record fields.
+- **Check before calling.** `jialat inspect examples/related.jlt --module modules/issues.json` infers the result and required operations offline. A misspelled field or denied operation stops the script before the first provider starts.
+- **Control access.** The host binds methods to trusted providers and grants only the operations the task needs. [See the MCP execution model](runtime.md#call-an-mcp-tool).
+
+The demo uses two methods on one local provider. The [100-method integration test](tests/cli/mcp.rs) routes those methods to separate provider processes and checks the call log. Each call starts a fresh process and performs discovery. The saving comes from keeping intermediate replies out of the conversation.
 
 Run `.jlt` files directly on Linux, macOS and Windows. The built-in JIT compiles eligible loops. For jobs that change state, the host can approve a plan and keep a receipt so another agent can recover the outcome after a disconnect.
 
@@ -99,7 +118,7 @@ It writes long shell scripts, then reads thousands of lines of output to find on
 {"code":1,"errors":["error: missing semicolon at a.c:7"]}
 ```
 
-The agent can also start small. `jialat tools --index` lists method names in **102 tokens**. `jialat tools repo.read` adds **29** for its signature and return fields. The full catalog costs **877**. These are [discovery output counts using o200k_base](bench/competition/README.md). [Connect Codex or Claude Code](integrations/README.md) to expose only the repository methods the host allows.
+The agent can also start small. `jialat tools --index` lists built-in method names in **117 tokens**. `jialat tools repo.read` adds **29** for its signature and return fields. The full built-in catalog costs **953**. These are [discovery output counts using o200k_base](bench/competition/README.md). [Connect Codex or Claude Code](integrations/README.md) to expose only the repository methods the host allows.
 
 ### Also built in
 
@@ -193,6 +212,8 @@ The last command returns `55.0`, the total milliseconds over the limit. On Windo
 | Promote an approved draft to a new local branch and undo it | `git.apply()` | [Guarded branches](runtime.md#promote-or-undo-a-proposal) |
 | Read more of a build log without running the build again | `output.read(51, 20)` | [Retained output](runtime.md#read-saved-command-output) |
 | Call an approved MCP tool and keep only the fields you need | [issues.jlt](examples/issues.jlt) | [MCP tools](runtime.md#call-an-mcp-tool) |
+| Feed one MCP result into another tool | [related.jlt](examples/related.jlt) | [Provider bindings](runtime.md#call-an-mcp-tool) |
+| Summarize GitHub Actions runs from a pipe | [recent-ci.jlt](tools/recent-ci.jlt) | [Typed input](runtime.md#piped-input) |
 
 See all [examples](examples).
 

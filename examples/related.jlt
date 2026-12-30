@@ -1,0 +1,8 @@
+permissions { issues.get, issues.search }
+
+task related(id: int) {
+  let issue = issues.get(id)
+  let component = issue.title.words()[0]
+  let matches = issues.search(component)
+  return [m.id for m in matches if m.open and m.id != id]
+}
