@@ -63,6 +63,24 @@ impl Job {
 }
 
 #[test]
+fn strict_preflight_rejects_shared_output_names_before_the_first_step() {
+    let job = Job::new();
+    for name in ["first.txt", "FIRST.txt"] {
+        job.scripts
+            .write("finish.jlt", LAST.replace("last.txt", name));
+        let error = job.call("plan", &["--require-static-writes"], false);
+        assert!(
+            error["error"].as_str().unwrap().contains("steps 1 and 2"),
+            "{error}"
+        );
+        // A host using separate handoffs may opt out of static checks.
+        job.call("plan", &[], true);
+        assert_eq!(fs::read_dir(&job.log.0).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&job.out.0).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn static_preconditions_cover_all_pending_steps_and_skip_completed_outputs() {
     let job = Job::new();
     let opts = ["--require-static-writes"];

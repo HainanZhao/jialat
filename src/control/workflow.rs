@@ -77,7 +77,7 @@ struct Step {
     plan: Value,
 }
 
-fn check_pending(steps: &[Step], opts: &Options) -> Result<()> {
+fn check_pending(steps: &[Step], start: usize, opts: &Options) -> Result<()> {
     if !opts.contains_key("--require-static-writes") {
         return Ok(());
     }
@@ -85,7 +85,8 @@ fn check_pending(steps: &[Step], opts: &Options) -> Result<()> {
         return Ok(());
     };
     let dir = Dir::open_ambient_dir(path, cap_std::ambient_authority())?;
-    for step in steps {
+    let mut owners = std::collections::BTreeMap::new();
+    for (index, step) in steps.iter().enumerate().skip(start) {
         let targets = step.plan["targets"]
             .as_object()
             .context("invalid step targets")?;
@@ -93,7 +94,19 @@ fn check_pending(steps: &[Step], opts: &Options) -> Result<()> {
             let paths = target["paths"]
                 .as_array()
                 .context("invalid output targets")?;
-            super::preview::check_absent(&dir, paths.iter().filter_map(Value::as_str))?;
+            for path in paths {
+                let path = path.as_str().context("invalid output name")?;
+                // Conservative across filesystems. A single step can have
+                // alternative branches that publish the same output.
+                if let Some(previous) = owners.insert(path.to_lowercase(), index + 1) {
+                    ensure!(
+                        previous == index + 1,
+                        "steps {previous} and {} share an output name, use distinct names",
+                        index + 1
+                    );
+                }
+                super::preview::check_absent(&dir, std::iter::once(path))?;
+            }
         }
     }
     Ok(())
@@ -159,7 +172,7 @@ pub fn execute(
     let ids = Value::Array(steps.iter().map(|s| s.plan["planId"].clone()).collect());
     let id = fingerprint(&ids)?;
     if action == "plan" {
-        check_pending(&steps, &opts)?;
+        check_pending(&steps, 0, &opts)?;
         session.bytes = 4096;
         let summary = steps
             .iter()
@@ -176,7 +189,7 @@ pub fn execute(
     let manifest = json!({"planId":id,"steps":ids,"status":"unknown","next":"reconcile"});
     let mut budget = Budget::restore(&steps[0].plan["limits"])?;
     let start = if action == "run" {
-        check_pending(&steps, &opts)?;
+        check_pending(&steps, 0, &opts)?;
         publish(&root, &request, "request", &manifest)
             .context("request already reserved or journal unavailable, check receipt")?;
         publish(&root, &id, "claim", &manifest)
@@ -198,7 +211,7 @@ pub fn execute(
         if completed > 0 {
             budget = Budget::restore(&receipt["remaining"])?;
         }
-        check_pending(&steps[completed..], &opts)?;
+        check_pending(&steps, completed, &opts)?;
         completed
     };
     session.budget = Some(budget);

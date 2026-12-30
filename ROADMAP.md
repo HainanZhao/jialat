@@ -21,7 +21,8 @@ SSH as experimental until their integration tests pass on disposable hosts.
 - [x] Expire saved answers independently, cap their total size and preserve reservations. Support metadata-only journals and explicit cleanup.
 - [x] Create owner-only journals with a single CLI command and document rotation that preserves outstanding requests.
 - [x] Test protected Windows journal creation, recovery, concurrent starts and process interruption on native runners.
-- [ ] Exercise durability and quota handling under disk failures on disposable volumes.
+- [x] Exercise journal quota, disk exhaustion before and after a reservation, replay refusal and remount on a [disposable macOS volume](bench/journal/check.py).
+- [ ] Extend storage fault tests to Linux and Windows volumes and exercise abrupt power loss.
 - [ ] Test containment under a wider kernel matrix and implement a Windows backend before offering isolation on all hosts.
 - [ ] Complete the [prepared CLI comparison](bench/competition/README.md) when a verified Husk release and task programs are available. Measure discovery and recovery in independent whole-agent trials.
 
