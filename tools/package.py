@@ -38,7 +38,8 @@ FILES = (
 
 INPUTS = (*FILES, "Cargo.toml", "Cargo.lock", "tools/package.py", "tools/build_record.py",
           "tools/notices.py", "tools/acceptance.py", "tools/smoke_install.py",
-          "install.sh", "install.ps1")
+          "install.sh", "install.ps1", "tools/check_debian.py", "tools/test_install.py",
+          "bench/journal/check.py")
 
 
 def inputs():
@@ -162,8 +163,15 @@ def unpack(path, digest, executable, expected, destination):
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check-debian", action="store_true",
+                        help="also run the Linux musl candidate on Debian 12 using Docker")
+    args = parser.parse_args()
     source = inputs()
     binary, data, triple = build()
+    if args.check_debian and not triple.endswith("-linux-musl"):
+        parser.error("--check-debian requires a static Linux build (JIALAT_LINUX_MUSL=1)")
     payload = {name: (ROOT / name).read_bytes() for name in FILES}
     payload[notices.FILENAME] = notices.render(notices.locked_packages())
     payload[binary.name] = data
@@ -184,6 +192,9 @@ def main():
                                timeout=15, check=True)
         acceptance.main(Path(clean) / binary.name, Path(clean))
         smoke_install.check(package, checksum, package.name.split('-')[1])
+        if args.check_debian:
+            import check_debian
+            check_debian.check(package, checksum)
         if source != inputs():
             raise ValueError("source changed during packaging")
         record = build_record.write(package, data, source, triple)

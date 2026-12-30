@@ -17,7 +17,7 @@ def install_command():
     return ["sh", str(ROOT / "install.sh")]
 
 
-def check(package, checksum, version):
+def check(package, checksum, version, installed_check=None):
     with TemporaryDirectory(prefix="jialat install ") as temp:
         root = Path(temp)
         mirror = root / "mirror"
@@ -55,3 +55,5 @@ def check(package, checksum, version):
                                 "--timeout-ms", "100"))
         if not result["timedOut"] or result["complete"] or result["exitCode"] != -1:
             raise ValueError("installed child timeout failed")
+        if installed_check is not None:
+            installed_check(binary)

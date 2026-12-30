@@ -1,4 +1,4 @@
-"""Independent macOS fault probe. Only fill a new, bounded disk image."""
+"""Independent storage fault probe. Only fill a new, bounded test volume."""
 from contextlib import contextmanager
 import errno
 import json
@@ -48,7 +48,7 @@ def exhaust(path):
                 raise RuntimeError("image never returned ENOSPC")
 
 
-def probe(binary, base, mount, image):
+def probe(binary, base, mount, volume):
     journal = mount / "records"
     out, inputs = base / "out", base / "inputs"
     out.mkdir()
@@ -69,7 +69,7 @@ def probe(binary, base, mount, image):
     query = ["--request-id", "interrupt", "--journal", journal]
     steps = [first, last, *query, "--allow-create", "--write-root", out,
              "--root", inputs, "--wait-ms", "30000", "--allow", "repo.waitFile,out.create"]
-    with mounted(image, mount):
+    with volume():
         command("journal", "init", journal)
         # First distinguish the logical cache quota from a failed reservation.
         filler = journal / (".jialat-receipt-" + "a" * 64 + ".ffffffffffffffff.answer")
@@ -126,12 +126,31 @@ def probe(binary, base, mount, image):
         uncertain = command("receipt", *query)
         require(uncertain["status"] == "unknown" and uncertain["next"] == "reconcile"
                 and uncertain["completed"] == 1 and uncertain["step"] == 2, "unsafe recovery")
-    with mounted(image, mount):
-        require(command("receipt", *query) == uncertain, "lost reservation on remount")
+    with volume():
+        require(command("receipt", *query) == uncertain, "lost reservation on reopen")
         command("resume", *query, ok=False)
         require(command("receipt", receipt["planId"], "--journal", journal) == receipt,
-                "lost completion on remount")
-    print("Journal quota, ENOSPC before and after effects, replay and remount passed")
+                "lost completion on reopen")
+    print("Journal quota, ENOSPC before and after effects, replay and reopen passed")
+
+
+@contextmanager
+def linux_volume(mount):
+    entries = [line.split() for line in Path("/proc/self/mounts").read_text().splitlines()]
+    require([r[2] for r in entries if r[1] == str(mount)] == ["tmpfs"]
+            and mount.is_mount() and mount.stat().st_dev != mount.parent.stat().st_dev,
+            "expected a dedicated tmpfs")
+    stats = os.statvfs(mount)
+    require(stats.f_blocks * stats.f_frsize == SIZE, "unexpected tmpfs capacity")
+    yield
+
+
+def linux(binary):
+    # Only the isolated Debian package test supplies this disposable filesystem.
+    mount = Path("/journal-test")
+    require(sys.platform == "linux" and not any(mount.iterdir()), "expected empty journal volume")
+    with tempfile.TemporaryDirectory(prefix="jialat-probe-") as temp:
+        probe(binary, Path(temp), mount, lambda: linux_volume(mount))
 
 
 def main(binary):
@@ -144,7 +163,8 @@ def main(binary):
             image = root / "journal.dmg"
             subprocess.run(["hdiutil", "create", "-quiet", "-size", "96m", "-fs", "HFS+",
                             "-layout", "NONE", "-volname", "JialatTest", image], check=True)
-            probe(binary, root, mount, image)
+            probe(binary, root, mount, lambda: mounted(image, mount))
+            print("Journal remount passed")
     finally:
         if mount.exists() and not mount.is_mount():
             mount.rmdir()

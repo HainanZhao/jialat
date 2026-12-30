@@ -967,8 +967,16 @@ separate release steps.
 On Linux, set `JIALAT_LINUX_MUSL=1` to exercise the static release build locally.
 Install the native `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`
 Rust target and provide `readelf`. Linux tag builds require this path. The packager
-rejects a dynamic loader or shared library dependency. Compatibility with older
-distributions still needs a native run there.
+rejects a dynamic loader or shared library dependency.
+
+For an older Linux user space, use `JIALAT_LINUX_MUSL=1 python3 -B tools/package.py --check-debian`
+with Docker. The check pulls a [pinned Debian 12 Python image](https://github.com/docker-library/repo-info/blob/master/repos/python/remote/3.11-bookworm.md)
+and runs offline as an unprivileged user with read-only inputs. It installs
+the unsigned candidate, runs the JIT, checks process timeouts and exercises
+the journal on a separate 96 MiB tmpfs. Two synthetic versions exercise
+upgrade and rollback on loopback. This covers disk exhaustion and reopening
+records on the same mount. The container shares the host kernel. Older kernels,
+power loss and recovery across boots require separate tests.
 
 Each archive includes JIALAT's `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
 Run `python3 -B tools/notices.py` to review the notices separately.
