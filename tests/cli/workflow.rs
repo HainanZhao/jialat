@@ -230,12 +230,57 @@ fn concurrent_handoffs_can_only_commit_the_last_step_once() {
 }
 
 #[test]
+fn incomplete_workflow_reservation_requires_reconciliation() {
+    let job = Job::new();
+    let plan = job.call("plan", &[], true);
+    let id = plan["planId"].as_str().unwrap();
+    let go = ["--approve-plan", id];
+    // Fail publication of the workflow claim after the request is durable.
+    let collision = job.log.0.join(format!(".jialat-receipt-{id}.claim"));
+    fs::create_dir(&collision).unwrap();
+    job.call("run", &go, false);
+    fs::remove_dir(collision).unwrap();
+    let receipt = job.receipt();
+    assert_eq!(receipt["planId"], id);
+    assert_eq!(receipt["status"], "unknown");
+    assert_eq!(receipt["next"], "reconcile");
+    assert!(receipt.get("completed").is_none());
+    assert!(receipt.get("nextStep").is_none());
+    invoke(
+        &[
+            "resume",
+            "--request-id",
+            "job-1",
+            "--journal",
+            job.log.path(),
+        ],
+        "",
+        false,
+    );
+    job.call("run", &go, false);
+    job.call("resume", &go, false);
+    assert_eq!(job.receipt(), receipt);
+    assert_eq!(fs::read_dir(&job.out.0).unwrap().count(), 0);
+}
+
+#[test]
 fn stopped_during_a_step_requires_reconciliation() {
-    use std::process::Command;
+    interrupted_step(false);
+}
+
+#[test]
+fn failed_completion_after_a_write_never_replays_the_step() {
+    interrupted_step(true);
+}
+
+fn interrupted_step(fail_publication: bool) {
+    use std::process::{Command, Stdio};
     let job = Job::new();
     job.scripts.write(
         "finish.jlt",
-        "permissions { repo.waitFile }\nreturn repo.waitFile(\"waiting\")",
+        "permissions { repo.waitFile, out.create }\n\
+         if repo.waitFile(\"waiting\") { return out.create(\"last.txt\",\"ready\") }\n\
+         return \"timeout\"",
     );
     let args = |action, extra: &[&str]| {
         let mut flags = job.args(
@@ -260,6 +305,8 @@ fn stopped_during_a_step_requires_reconciliation() {
     let flags = ["--approve-plan", plan["planId"].as_str().unwrap()];
     let mut child = Command::new(env!("CARGO_BIN_EXE_jialat"))
         .args(args("run", &flags))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let reserved = job.log.0.join(format!(
@@ -272,15 +319,46 @@ fn stopped_during_a_step_requires_reconciliation() {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    child.kill().unwrap();
-    child.wait().unwrap();
+    assert!(reserved.exists());
+    if fail_publication {
+        // Block only the final atomic move. The external effect can complete,
+        // and even a saved answer must not be mistaken for its receipt.
+        let done = reserved.with_extension("done");
+        fs::create_dir(&done).unwrap();
+        job.scripts.write("waiting", "done");
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("do not repeat"));
+        fs::remove_dir(done).unwrap();
+        let last = job.out.0.join("last.txt");
+        assert_eq!(fs::read(&last).unwrap(), b"ready");
+        fs::remove_file(last).unwrap();
+    } else {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    fs::remove_file(job.out.0.join("first.txt")).unwrap();
     let receipt = job.receipt();
     assert_eq!(receipt["status"], "unknown");
     assert_eq!(receipt["completed"], 1);
     assert_eq!(receipt["step"], 2);
     assert_eq!(receipt["next"], "reconcile");
     job.scripts.write("waiting", "done");
+    invoke_job(args("run", &flags), false);
     invoke_job(args("resume", &flags), false);
+    invoke(
+        &[
+            "resume",
+            "--request-id",
+            "job-1",
+            "--journal",
+            job.log.path(),
+        ],
+        "",
+        false,
+    );
+    assert_eq!(fs::read_dir(&job.out.0).unwrap().count(), 0);
     assert_eq!(receipt, job.receipt());
 }
 

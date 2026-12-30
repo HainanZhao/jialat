@@ -246,13 +246,20 @@ pub fn execute(
 
 pub(super) fn lookup(root: &Dir, manifest: &Value, resume: bool) -> Result<Value> {
     let id = fingerprint(&manifest["steps"])?;
-    ensure!(
-        manifest["planId"] == id && read(root, &id, "claim")? == *manifest,
-        "workflow reservation mismatch"
-    );
+    ensure!(manifest["planId"] == id, "workflow reservation mismatch");
     let steps = manifest["steps"].as_array().context("invalid workflow")?;
     let n = steps.len();
     ensure!((2..=MAX).contains(&n), "invalid workflow length");
+    // The request is published first. A crash, storage failure or concurrent
+    // lookup can leave only this record. Never infer an untouched first step.
+    if !root.try_exists(name(&id, "claim"))? {
+        ensure!(!resume, "workflow reservation unconfirmed, do not repeat");
+        return Ok(json!({"planId":id,"total":n,"status":"unknown","next":"reconcile"}));
+    }
+    ensure!(
+        read(root, &id, "claim")? == *manifest,
+        "workflow reservation mismatch"
+    );
     let mut progress = json!({"planId":id,"total":n});
     for (i, item) in steps.iter().enumerate() {
         let key = item.as_str().context("invalid step")?;
