@@ -1,5 +1,6 @@
 // Never carry matched text, offsets or provider content into diagnostics.
 mod pairs;
+pub(crate) use pairs::may_have_pairs;
 mod source;
 use anyhow::Result;
 use regex::Regex;
@@ -479,14 +480,24 @@ pub fn external_value(data: &Value) -> Result<()> {
     check_value(data, Origin::External, &Trace::Plain)
 }
 
+// Only for the argument decoder, which checks the schema keys once and
+// each scalar (including defaults) before storing it in a typed column.
+pub(crate) fn checked_record_pairs(data: &Value) -> Result<()> {
+    let Value::Object(map) = data else {
+        return value(data);
+    };
+    if pairs::object(map) {
+        return Err(Blocked::new("sensitiveField").into());
+    }
+    Ok(())
+}
+
 fn check_value(data: &Value, origin: Origin, trace: &Trace) -> Result<()> {
     match data {
         Value::String(s) if trace.trusted() => check(s, Origin::Source)?,
         Value::String(s) => check(s, origin)?,
         Value::Object(map) => {
-            if pairs::object(map) {
-                return Err(Blocked::new("sensitiveField").into());
-            }
+            checked_record_pairs(data)?;
             for (key, item) in map {
                 let key_origin = if trace.source_key(key) {
                     Origin::Source
@@ -508,9 +519,10 @@ fn check_value(data: &Value, origin: Origin, trace: &Trace) -> Result<()> {
             }
         }
         Value::Number(n)
-            if n.as_u64()
-                .map(|v| v.to_string())
-                .is_some_and(|s| s.len() == 16 && (strict() || payment_card(s.as_bytes()))) =>
+            if n.as_u64().is_some_and(|v| {
+                (1_000_000_000_000_000..10_000_000_000_000_000).contains(&v)
+                    && (strict() || payment_card(v.to_string().as_bytes()))
+            }) =>
         {
             return Err(Blocked::new("personalData").into())
         }

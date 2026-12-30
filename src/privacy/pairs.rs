@@ -445,17 +445,27 @@ const NAME_KEYS: [&str; 8] = [
     "property",
     "setting",
 ];
+const LABEL_KEYS: [&str; 4] = ["label", "id", "title", "env"];
+
+fn name_key(key: &str, names: &[&str]) -> bool {
+    let lower = key.to_ascii_lowercase();
+    names.iter().any(|n| lower.ends_with(n))
+}
+
+// A flat, closed schema fixes the key set for every row. Use precisely the
+// same necessary key condition as object() before reconstructing any rows.
+pub(crate) fn may_have_pairs(keys: &[String]) -> bool {
+    keys.iter()
+        .any(|k| name_key(k, &NAME_KEYS) || name_key(k, &LABEL_KEYS))
+}
 
 pub(super) fn object(map: &Map<String, Value>) -> bool {
     let named = |names: &[&str]| {
-        map.iter().any(|(k, v)| {
-            let k = k.to_ascii_lowercase();
-            names.iter().any(|n| k.ends_with(n))
-                && v.as_str().is_some_and(|s| NAME.is_match(s.trim()))
-        })
+        map.iter()
+            .any(|(k, v)| name_key(k, names) && v.as_str().is_some_and(|s| NAME.is_match(s.trim())))
     };
     let strong = named(&NAME_KEYS);
-    if !strong && !named(&["label", "id", "title", "env"]) {
+    if !strong && !named(&LABEL_KEYS) {
         return false;
     }
     map.iter().any(|(k, v)| {

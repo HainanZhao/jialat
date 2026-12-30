@@ -222,6 +222,8 @@ This limits the response size and type. Repeated yes-or-no questions can still r
 
 External records can use keyword field names. For example, decode a tool result into `type Job = { task: string, type: string }` and read `job.task` or `job?.type`. Write `{ task: name }` with an explicit value. Variable names and field shorthand still exclude keywords.
 
+The runner can update a string-keyed integer total with one map lookup when the read and write use the same key. It combines adjacent text predicates with short-circuit evaluation and specializes simple conditional sums, counts and line selection. These paths keep checked arithmetic and charge the iteration budget in source order. The streaming argument decoder checks fixed record keys once, each value before conversion and whole records whenever the schema allows a sensitive name and value to be split across fields.
+
 | Context | Supported |
 | --- | --- |
 | Files | A top-level script or one task with helper functions, or a single standalone function. Line comments use `//`. One statement per line and a final return |

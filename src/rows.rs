@@ -205,6 +205,9 @@ impl Rows {
     // Screen decoded text-bearing records as whole objects before projection.
     // Reuse the object and move strings through it without copying their bytes.
     pub(crate) fn screen_records(&mut self) -> anyhow::Result<()> {
+        self.screen_with(crate::privacy::value)
+    }
+    fn screen_with(&mut self, screen: fn(&Value) -> anyhow::Result<()>) -> anyhow::Result<()> {
         if !self
             .columns
             .iter()
@@ -221,7 +224,7 @@ impl Rows {
                     _ => col.get(i),
                 };
             }
-            crate::privacy::value(&record)?;
+            screen(&record)?;
             for (key, col) in self.keys.iter().zip(&mut self.columns) {
                 if let Column::Text(strings) = col {
                     let Value::String(s) = record[key].take() else {
@@ -294,6 +297,10 @@ impl<'de> Visitor<'de> for Table<'_> {
                     A::Error::custom(format_args!("$[{index}].{key}: expected {}", ty.name()))
                 })?;
             }
+        }
+        if self.2 && crate::privacy::may_have_pairs(&rows.keys) {
+            rows.screen_with(crate::privacy::checked_record_pairs)
+                .map_err(A::Error::custom)?;
         }
         Ok(rows)
     }

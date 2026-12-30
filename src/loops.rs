@@ -312,6 +312,7 @@ impl<'a> Plan<'a> {
                 Some(dst)
             }
             Binary(op, l, r) if op == "and" || op == "or" => {
+                let start = code.len();
                 let a = self.expr(l, code, line)?;
                 // A text test owns a fresh temporary. Use it for the joined
                 // result, but never overwrite a captured or named operand.
@@ -324,6 +325,16 @@ impl<'a> Plan<'a> {
                 };
                 let mut right = vec![];
                 let b = self.expr(r, &mut right, line)?;
+                if let ([Step::Test(x, left_test)], [Step::Test(y, right_test)]) =
+                    (&code[start..], right.as_slice())
+                {
+                    if *x == a.index
+                        && *y == b.index
+                        && self.extra.join_tests(*left_test, *right_test, op == "and")
+                    {
+                        return Some(dst);
+                    }
+                }
                 match right.last_mut() {
                     Some(Step::Test(out, _)) if *out == b.index => *out = dst.index,
                     _ => right.push(Step::Copy(dst.index, b.index)),
@@ -407,11 +418,19 @@ impl<'a> Plan<'a> {
                     }
                     let map = self.map(name)?;
                     let key = self.expr(key, &mut code, *line)?;
+                    let start = code.len();
                     let value = self.expr(value, &mut code, *line)?;
                     if key.kind != Kind::Text || value.kind != Kind::Int {
                         return None;
                     }
-                    code.push(Step::Extra(Action::Store(map, key.index, value.index)));
+                    if let Some(update) =
+                        self.increment(&code[start..], map, key.index, value.index)
+                    {
+                        code.truncate(start);
+                        code.push(Step::Extra(update));
+                    } else {
+                        code.push(Step::Extra(Action::Store(map, key.index, value.index)));
+                    }
                 }
                 Statement::Push(name, value) => {
                     if matches!(self.input, Input::While) {
@@ -449,7 +468,59 @@ impl<'a> Plan<'a> {
         }
     }
 
+    fn run_text_guard(&mut self, code: &[Step], remaining: &mut usize) -> Result<bool> {
+        let [Step::Test(out, test), Step::Branch(condition, yes, no, line)] = code else {
+            return Ok(false);
+        };
+        if !self.columns.is_empty() || out != condition || !no.is_empty() {
+            return Ok(false);
+        }
+        match (line, yes.as_slice()) {
+            (_, [Step::Extra(Action::Append(out, _))]) => {
+                let n = self.input.len();
+                let charged = n.min(*remaining);
+                if !self.extra.select_lines(*out, *test, charged) {
+                    return Ok(false);
+                }
+                *remaining -= charged;
+                anyhow::ensure!(charged == n, "task iteration budget exhausted");
+            }
+            (None, [Step::Extra(Action::Count)]) => {
+                // The guard is a single infallible text predicate.
+                let n = self.input.len();
+                let charged = n.min(*remaining);
+                *remaining -= charged;
+                self.extra.count = (0..charged)
+                    .filter(|i| self.extra.matches(*test, *i))
+                    .count() as i64;
+                anyhow::ensure!(charged == n, "task iteration budget exhausted");
+            }
+            (Some(branch), [Step::Binary(sum, Op::Add, left, right, at), Step::Copy(dst, src)])
+                if sum == src && dst == left =>
+            {
+                // Preserve order when both operands name the accumulator,
+                // or when overflow precedes budget exhaustion.
+                for i in 0..self.input.len() {
+                    *remaining = remaining
+                        .checked_sub(1)
+                        .context("task iteration budget exhausted")?;
+                    if self.extra.matches(*test, i) {
+                        self.slots[*dst] = self.slots[*left]
+                            .checked_add(self.slots[*right])
+                            .with_context(|| message(*at, "integer overflow or division by zero"))
+                            .with_context(|| format!("line {branch}"))?;
+                    }
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     fn run(&mut self, code: &[Step], remaining: &mut usize) -> Result<()> {
+        if self.run_text_guard(code, remaining)? {
+            return Ok(());
+        }
         // A leading text test depends only on the row and borrowed captures.
         // Resolve the instruction once, outside the dispatch loop. The
         // remaining instructions may still use the result in any expression.

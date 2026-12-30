@@ -74,6 +74,13 @@ pub(super) enum Action {
     },
     Lookup(usize, usize, usize, usize),
     Store(usize, usize, usize),
+    Increment {
+        map: usize,
+        key: usize,
+        default: usize,
+        delta: usize,
+        line: usize,
+    },
     Append(usize, Slot),
     Count,
 }
@@ -137,7 +144,22 @@ fn field<'a>(input: &'a str, sep: &str, index: i64, line: usize) -> Result<&'a s
         .with_context(|| message(line, &format!("index {n} out of bounds")))
 }
 
-impl State<'_> {
+impl<'a> State<'a> {
+    // Only the two most recently lowered predicates can be joined. No
+    // earlier instruction can refer to the removed right-hand predicate.
+    pub(super) fn join_tests(&mut self, left: usize, right: usize, and: bool) -> bool {
+        if right != left + 1 || right + 1 != self.tests.len() {
+            return false;
+        }
+        let b = self.tests.pop().unwrap();
+        let a = self.tests.pop().unwrap();
+        self.tests.push(if and {
+            Box::new(move |i, fields| a(i, fields) && b(i, fields))
+        } else {
+            Box::new(move |i, fields| a(i, fields) || b(i, fields))
+        });
+        true
+    }
     pub(super) fn field_slot(&mut self) -> usize {
         let dst = self.fields.len();
         self.fields.push("");
@@ -146,6 +168,19 @@ impl State<'_> {
     #[inline]
     pub fn matches(&self, test: usize, i: usize) -> bool {
         self.tests[test](i, &self.fields)
+    }
+
+    pub(super) fn select_lines(&mut self, out: usize, test: usize, len: usize) -> bool {
+        let Output::Lines(positions) = &mut self.arrays[out].1 else {
+            return false;
+        };
+        let predicate = &self.tests[test];
+        for i in 0..len {
+            if predicate(i, &self.fields) {
+                positions.push(i);
+            }
+        }
+        true
     }
 
     #[inline]
@@ -193,6 +228,29 @@ impl State<'_> {
                     entries.insert(key.to_owned(), value);
                 }
             }
+            Action::Increment {
+                map,
+                key,
+                default,
+                delta,
+                line,
+            } => {
+                let key = self.sources[key].read(i, &self.fields);
+                let entries = Rc::make_mut(&mut self.maps[map].1).as_object_mut().unwrap();
+                let old = entries.get_mut(key);
+                let n = old
+                    .as_deref()
+                    .and_then(Value::as_i64)
+                    .unwrap_or(slots[default]);
+                let next = n
+                    .checked_add(slots[delta])
+                    .with_context(|| message(line, "integer overflow or division by zero"))?;
+                if let Some(old) = old {
+                    *old = Value::from(next);
+                } else {
+                    entries.insert(key.to_owned(), Value::from(next));
+                }
+            }
             Action::Append(out, src) => match &mut self.arrays[out].1 {
                 Output::Lines(xs) => xs.push(i),
                 Output::Int(xs) => xs.push(slots[src.index]),
@@ -205,6 +263,39 @@ impl State<'_> {
 }
 
 impl<'a> Plan<'a> {
+    // A lookup immediately followed by addition can update one entry in a
+    // single traversal. Require the same map and the same key source, even
+    // when two distinct columns happen to contain identical strings.
+    pub(super) fn increment(
+        &self,
+        code: &[Step],
+        map: usize,
+        key: usize,
+        value: usize,
+    ) -> Option<Action> {
+        let [Step::Extra(Action::Lookup(tmp, read, source, default)), Step::Binary(dst, super::Op::Add, left, delta, line)] =
+            code
+        else {
+            return None;
+        };
+        if *read != map || *dst != value || left != tmp || delta == tmp {
+            return None;
+        }
+        if *source != key
+            && !matches!((self.extra.sources[*source],self.extra.sources[key]),
+            (Text::Column(x),Text::Column(y)) if std::ptr::eq(x,y))
+        {
+            return None;
+        }
+        Some(Action::Increment {
+            map,
+            key,
+            default: *default,
+            delta: *delta,
+            line: *line,
+        })
+    }
+
     pub(super) fn split_field(
         &mut self,
         args: &'a [Expr],

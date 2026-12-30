@@ -13,10 +13,13 @@ from run import CASES, GROUPS, LINES, inputs
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--case", choices=CASES, help="profile one cold CLI workload")
     parser.add_argument("binary", type=Path)
     args = parser.parse_args()
     print("type     items    JIALAT ms   Python ms")
     for kind, fn in CASES.items():
+        if args.case and kind != args.case:
+            continue
         size = 200_000 if kind in (*GROUPS, *LINES, "record", "pick") else 1_000_000
         values = inputs(kind, size)
         expected = fn(values)

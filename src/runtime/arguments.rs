@@ -62,8 +62,7 @@ impl<'de> Visitor<'de> for Arguments<'_> {
                 _ => None,
             };
             let value = if let Some(seed) = fields.and_then(Rows::argument_seed) {
-                let mut rows = map.next_value_seed(seed)?;
-                rows.screen_records().map_err(A::Error::custom)?;
+                let rows = map.next_value_seed(seed)?;
                 Data::Table(Rc::new(rows))
             } else {
                 let Unique(v) = map.next_value()?;
@@ -84,6 +83,29 @@ impl<'de> Visitor<'de> for Arguments<'_> {
 mod tests {
     use super::*;
     use crate::{check, runtime, syntax};
+
+    #[test]
+    fn streaming_checks_the_entire_argument_record_even_when_keys_repeat() {
+        let mut program = syntax::parse(
+            "type Row = { property:string, value:string, n:int }\ntask rows(xs: Row[]) { return xs.count() }",
+            false
+        ).unwrap();
+        check::builtins(&mut program.records).unwrap();
+        let (entry, _, _) = check::check(&program).unwrap();
+        for (key, value, n) in [
+            ("ordinary", "masked@example.invalid", 1),
+            ("DB_PASSWORD", "synthetic-private-marker", 2),
+            ("ordinary", "ok", 4111111111111111i64),
+        ] {
+            let args = serde_json::json!({"xs":[
+                {"property":"ordinary","value":"ok","n":1},
+                {"property":key,"value":value,"n":n}
+            ]})
+            .to_string();
+            assert!(columns(&program, entry, &args).is_none());
+            assert!(runtime::arguments(&program, entry, &args).is_err());
+        }
+    }
 
     #[test]
     fn streaming_record_arguments_handle_field_order_and_mixed_parameters() {

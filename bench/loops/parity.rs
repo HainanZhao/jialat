@@ -413,6 +413,21 @@ fn text_predicates_match_reference_including_overflow_order() {
         false,
     );
     compare_interpreted(lines, json!([]), false);
+    let doubled = lines
+        .replace("total = 0", "total = 3")
+        .replace("total += 1", "total += total");
+    compare_interpreted(&doubled, json!(["ERROR", "ok", "ERROR", "ERROR"]), false);
+    let captured = include_str!("capture.jlt").replace("total = 0", "total = 9223372036854775806");
+    compare_interpreted(&captured, json!(["ERROR", "ERROR", "ok"]), false);
+    for expr in [
+        r#"x.contains("a") and x.endsWith("z")"#,
+        r#"x.contains("a") or x.endsWith("z")"#,
+        r#"x.contains("a") and (x.endsWith("z") or x.startsWith("π"))"#,
+        r#"(x.startsWith("π") and x.endsWith("a")) or x.contains("z")"#,
+    ] {
+        let source = lines.replace(r#"x.contains("ERROR")"#, expr);
+        compare_interpreted(&source, json!(["", "a", "πa", "πaz", "z", "ba"]), false);
+    }
 }
 
 #[test]
@@ -592,6 +607,48 @@ fn retained_line_snapshots_match_the_evaluator() {
     );
     let seeded = src.replace("= []", r#"= ["seed"]"#);
     compare_interpreted(&seeded, input, false);
+}
+
+#[test]
+fn checked_map_increment_preserves_keys_aliases_and_failure_order() {
+    let source = r#"type Sample = { fromKey: string, toKey: string, delta: int }
+    task counts(xs: Sample[]) {
+        let totals: Map<string, int> = { "a": 11 }
+        let before = totals
+        let initial = 3
+        for x in xs {
+            totals[x.toKey] = (totals.get(x.toKey) ?? initial) + x.delta
+            initial += 1
+        }
+        return { before, totals }
+    }"#;
+    let rows = json!([
+        {"fromKey":"b", "toKey":"a", "delta":1},
+        {"fromKey":"a", "toKey":"π", "delta":-1},
+        {"fromKey":"π", "toKey":"a", "delta":2},
+        {"fromKey":"a", "toKey":"π", "delta":3}
+    ]);
+    compare_interpreted(source, rows.clone(), true);
+    compare_interpreted(
+        &source.replace("get(x.toKey)", "get(x.fromKey)"),
+        rows.clone(),
+        true,
+    );
+    compare_interpreted(
+        &source.replace("totals.get", "before.get"),
+        rows.clone(),
+        true,
+    );
+    compare_interpreted(
+        source,
+        json!([{"fromKey":"b","toKey":"a","delta":i64::MAX}]),
+        true,
+    );
+    compare_interpreted(
+        &source.replace("+ x.delta", "+ (1 / (x.delta - 2))"),
+        rows,
+        true,
+    );
 }
 
 #[test]

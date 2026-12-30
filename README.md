@@ -194,6 +194,8 @@ These compare prepared scripts. They do not show how often an agent writes a cor
 
 ### Output tokens
 
+Across [five 10,000-line build logs](bench/tasks/jobs/README.md), JIALAT returned the exit codes and first failures in **214 output tokens** with `o200k_base`. RTK log used 414 and a shell filter written for the exact error prefix used 72. JIALAT and the shell filter preserved the requested order in all 55 measured runs.
+
 Tokens needed to return 20 compiler errors with every field intact, counted with `o200k_base`.
 
 | Format | Repeated errors | Varied errors |
