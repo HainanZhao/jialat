@@ -18,7 +18,10 @@ SSH as experimental until their integration tests pass on disposable hosts.
 - [x] Add an opt-in, read-only OS isolation mode and a [stdio server](integrations/README.md) for Codex, Claude Code and other MCP clients.
 - [x] Pin the registered MCP workspace, bind typed arguments over stdio, support legacy and per-request discovery, and let the host lower isolation budgets.
 - [x] Preview concrete output, Git and cron destinations, mark dynamic and external targets, validate pending output names and optionally pin bounded repository reads.
-- [x] Preflight known changes during direct execution and check pending output conflicts across workflows by default.
+- [x] Check possible destinations in approved runs and pending workflow steps. Let direct scripts handle live destination conflicts with normal error handling.
+- [x] Recheck pending source and pinned reads on resume. Recover completed steps from receipts after their inputs are consumed.
+- [x] Describe preview and compact results in the CLI schema. Offer exact JSON within a byte budget and record completed effects when the answer exceeds it.
+- [x] Let an MCP host authorize a single fixed JSON publication and recover its receipt by request ID.
 - [x] Expire saved answers independently, cap their total size and preserve reservations. Support metadata-only journals and explicit cleanup.
 - [x] Create owner-only journals with a single CLI command and document rotation that preserves outstanding requests.
 - [x] Test protected Windows journal creation, recovery, concurrent starts and process interruption on native runners.
@@ -26,6 +29,7 @@ SSH as experimental until their integration tests pass on disposable hosts.
 - [ ] Extend storage fault tests to Linux and Windows volumes and exercise abrupt power loss.
 - [x] Implement an experimental Windows AppContainer worker with host-mediated repository reads, bounded pipes and explicit token checks.
 - [ ] Verify containment across Windows editions and a wider Linux kernel matrix before offering isolation on all hosts.
+- [ ] Support isolated execution of explicitly configured external programs with operating-system capability boundaries.
 - [ ] Complete the [prepared CLI comparison](bench/competition/README.md) when a verified Husk release and task programs are available. Measure discovery and recovery in independent whole-agent trials.
 
 ### Completed safeguards

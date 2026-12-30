@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::BTreeMap, fs, io::Read, path::Path, rc::Rc};
 mod answers;
 pub mod preview;
+pub(crate) mod publication;
 #[cfg(windows)]
 pub(crate) mod windows;
 pub mod workflow;
@@ -328,18 +329,22 @@ impl Session {
         self.journal = Some((root, plan.id, plan.retention));
         Ok(())
     }
-    fn record(&mut self, status: &str, phase: &str, answer: Option<(&Value, &str)>) -> Result<()> {
+    fn record(&mut self, phase: &str, result: Completion<'_>) -> Result<()> {
         let Some((root, id, retention)) = self.journal.take() else {
             return Ok(());
         };
         let calls = self.audit.as_ref().unwrap().borrow();
+        let completed = !matches!(result, Completion::Failed);
+        let status = if completed { "completed" } else { "failed" };
         let mut receipt = json!({"planId":id,"status":status,"phase":phase,"calls":*calls,
-            "next":if status=="completed" {"done"} else {"reconcile"},"resumable":false});
-        // The answer is optional. Even a full cache cannot erase a completed outcome.
-        if let Some((value, line)) = answer {
+            "next":if completed {"done"} else {"reconcile"},"resumable":false});
+        if completed {
             if let Some(budget) = &self.budget {
                 receipt["remaining"] = budget.remaining();
             }
+        }
+        // The answer is optional. Even a full cache cannot erase a completed outcome.
+        if let Completion::Answer(value, line) = result {
             receipt["answerState"] = match answers::save(&root, &id, retention, value, line) {
                 Ok(answers::Outcome::Saved(expiry)) => {
                     receipt["answerExpiresAt"] = json!(expiry);
@@ -351,7 +356,10 @@ impl Session {
                 Err(_) => json!("storageError"),
             };
         }
-        if status == "failed" {
+        if matches!(result, Completion::OutputLimit) {
+            receipt["answerState"] = json!("outputLimit");
+        }
+        if !completed {
             if let Some(outcome) = crate::limits::diagnostic(phase, "").get("completion") {
                 receipt["providerCompletion"] = outcome.clone();
             }
@@ -360,11 +368,20 @@ impl Session {
             .context("could not confirm completion, do not repeat the operation")
     }
     pub fn complete(&mut self, v: &Value, s: &str) -> Result<()> {
-        self.record("completed", "output", Some((v, s)))
+        self.record("output", Completion::Answer(v, s))
+    }
+    pub fn output_limited(&mut self) -> Result<()> {
+        self.record("output", Completion::OutputLimit)
     }
     pub fn failed(&mut self, phase: &str) {
-        let _ = self.record("failed", phase, None);
+        let _ = self.record(phase, Completion::Failed);
     }
+}
+
+enum Completion<'a> {
+    Answer(&'a Value, &'a str),
+    OutputLimit,
+    Failed,
 }
 
 pub fn note(audit: &Option<Audit>, owner: &str, method: &str) {
@@ -404,10 +421,14 @@ fn read(dir: &Dir, id: &str, suffix: &str) -> Result<Value> {
 
 pub fn retrieve(path: &str, key: &str, by_request: bool, resume: bool) -> Result<Value> {
     let dir = private(path)?;
+    retrieve_from(&dir, key, by_request, resume)
+}
+
+fn retrieve_from(dir: &Dir, key: &str, by_request: bool, resume: bool) -> Result<Value> {
     let claim = if by_request {
-        read(&dir, &request_hash(key)?, "request")?
+        read(dir, &request_hash(key)?, "request")?
     } else {
-        read(&dir, key, "claim")?
+        read(dir, key, "claim")?
     };
     let id = claim["planId"].as_str().context("missing plan id")?;
     ensure!(
@@ -418,13 +439,13 @@ pub fn retrieve(path: &str, key: &str, by_request: bool, resume: bool) -> Result
         "invalid reservation"
     );
     if claim.get("steps").is_some() {
-        return workflow::lookup(&dir, &claim, resume);
+        return workflow::lookup(dir, &claim, resume);
     }
     if !dir.try_exists(name(id, "done"))? {
         ensure!(!resume, "completion unknown, do not repeat");
         return Ok(claim);
     }
-    outcome(&dir, id, resume)
+    outcome(dir, id, resume)
 }
 
 fn outcome(dir: &Dir, id: &str, resume: bool) -> Result<Value> {

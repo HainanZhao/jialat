@@ -26,21 +26,77 @@ pub fn bindings() -> BTreeMap<String, String> {
         .map(|(name, kind)| (name.into(), kind.into()))
         .collect()
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Effect {
+    Pure,
+    Read,
+    Change,
+    Run,
+    Contact,
+}
+
+impl Effect {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Pure => "pure",
+            Self::Read => "read",
+            Self::Change => "change",
+            Self::Run => "run",
+            Self::Contact => "contact",
+        }
+    }
+}
+
 pub struct Method {
     pub owner: &'static str,
     pub name: &'static str,
     pub args: Vec<(&'static str, Ty, Option<Expr>)>,
     pub result: Ty,
+    pub effect: Effect,
+    pub output_path: Option<(&'static str, usize)>,
 }
+
+impl Method {
+    pub fn isolated_read(&self) -> bool {
+        self.owner == "ReadDir" && self.effect == Effect::Read
+    }
+}
+
 pub static METHODS: LazyLock<Vec<Method>> = LazyLock::new(|| {
     use Ty::*;
     let mut methods = vec![];
     let mut add = |owner, name, args, result| {
+        let (effect, output_path) = match (owner, name) {
+            ("text" | "json", _) => (Effect::Pure, None),
+            (
+                "ReadDir",
+                "read" | "lines" | "tail" | "log" | "failures" | "search" | "list" | "files"
+                | "stat" | "exists" | "waitFile" | "waitText" | "instructions" | "projects",
+            )
+            | ("Git", "status" | "changed" | "branch" | "log" | "diff" | "plan")
+            | ("OS", "info" | "disk" | "memory" | "uptime" | "cpuTemperature")
+            | ("Cron", "plan")
+            | ("RetainedOutput", "read") => (Effect::Read, None),
+            ("WriteDir", "writeJson") => (Effect::Change, Some(("out.writeJson", 0))),
+            ("WriteDir", "create") => (Effect::Change, Some(("out.create", 0))),
+            ("WriteDir", "copy") => (Effect::Change, Some(("out.copy", 1))),
+            ("Git", "propose" | "withdraw" | "apply" | "undo") | ("Cron", "install") => {
+                (Effect::Change, None)
+            }
+            ("Tool", "run" | "capture") | ("Project", "test" | "verify") => (Effect::Run, None),
+            ("SSH", "info" | "disk" | "memory" | "uptime" | "cpuTemperature") => {
+                (Effect::Contact, None)
+            }
+            _ => panic!("missing effect for {owner}.{name}"),
+        };
         methods.push(Method {
             owner,
             name,
             args,
             result,
+            effect,
+            output_path,
         })
     };
     let rec = |n: &str| Record(n.into());
@@ -252,6 +308,20 @@ pub fn text_method(name: &str) -> Option<usize> {
 
 pub fn find(owner: &str, name: &str) -> Option<&'static Method> {
     METHODS.iter().find(|m| m.owner == owner && m.name == name)
+}
+
+pub fn by_permission(key: &str) -> Option<&'static Method> {
+    let (handle, name) = key.split_once('.')?;
+    let (_, owner) = HANDLES.iter().find(|(alias, _)| *alias == handle)?;
+    find(owner, name)
+}
+
+pub fn isolated_read(key: &str) -> bool {
+    by_permission(key).is_some_and(Method::isolated_read)
+}
+
+pub fn effect(key: &str) -> Effect {
+    by_permission(key).map_or(Effect::Contact, |spec| spec.effect)
 }
 
 // Describe every record a signature can return, so a caller never has to

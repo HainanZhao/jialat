@@ -30,7 +30,7 @@ $j = ".\target\release\jialat.exe"
 
 ## Command contract
 
-- `schema FILE` emits JSON Schema 2020-12 documents for the input object and the logical task result. It includes defaults, required fields, variant tags, nested arrays, the source hash and required permissions. Handles stay outside the input schema. The output schema describes values before compact rendering and array previews. Use `--require-permissions` and `--allow` for policy checks without execution.
+- `schema FILE` emits JSON Schema 2020-12 documents for the input object and the CLI result. It includes defaults, required fields, variant tags, nested arrays, the source hash and required permissions. Handles stay outside the input schema. Pass the same rendering flag to `schema` and execution to describe previews, compact tables or exact JSON. Use `--require-permissions` and `--allow` for policy checks without execution.
 - `inspect FILE` checks all declarations without opening a workspace or initializing Cranelift. It reports the entry point, inputs, inferred result and errors, named handles, method requirements and numeric functions called.
 - `jialat file.jlt` executes a top-level script, a named task or a standalone function. Use `--args JSON` for named parameters. The explicit form `jialat run FILE` accepts the same options, any filename and `-` for stdin.
 - `eval EXPR` evaluates one task expression with the conventional handles listed by `jialat tools`. Fallible calls propagate implicitly in eval. Top-level scripts also propagate failures. In named tasks use `try`.
@@ -100,6 +100,8 @@ The first command creates `reports/large.json`. The second returns metadata and 
 | `status: failed`, `next: reconcile` | Check the phase, call counts and provider completion if present. Earlier effects can persist. |
 | `status: unknown`, `next: reconcile` | The job may still be running, interrupted or awaiting confirmation. Check the affected system. A missing or unreadable receipt also gives no proof of completion. |
 
+A script can finish successfully and produce an answer larger than the output budget. The CLI reports an output error and the receipt records `status: completed` with `answerState: outputLimit`. Its effects may already have been committed.
+
 **What approval covers.** `plan` checks the same program, argument types, required grants and budgets as `run`. It reads host configuration and fingerprints the runtime, script, argument bytes, host options, directory paths, selected environment and configured programs. Unix directory identities participate in approval. The effects map covers reachable methods, including helper calls, branches, Git and cron changes, external programs and provider calls. Planning never executes a task statement or calls the provider. Operation-specific approvals such as `--approve-edit` still apply.
 
 This is a static plan. By default, file contents and external state can change. Dynamic paths, loop counts and the behavior of external programs are outside that prediction. Protect the runner, executable paths, bindings, environment, directories and their parents against replacement. An ID checks for a mismatch. The host makes the authorization decision. A host that only wants to pin an invocation can omit the journal and supply `--approve-plan` on its own. Such invocations can be repeated. Ordinary direct execution remains available.
@@ -110,7 +112,7 @@ This is a static plan. By default, file contents and external state can change. 
 
 The plan's `targets` map lists possible destinations by method. It follows literal strings, immutable parameters and defaults through helper calls. It includes untaken branches. A computed name, including a mutable local, sets `dynamic` to true even if other names are known. A list describes possible paths and does not predict how many times a method will execute.
 
-Direct scripts and `eval` also preflight known changes before the first tool call. Authorization rejects invalid names. An existing destination is a runtime conflict, even in a conditional branch. The runner reports `OUTPUT_EXISTS` and `beforeStep: true` before the script can catch it. Workflows check all pending steps before reserving the request or continuing. Two pending steps cannot claim the same name after Unicode lowercasing, even on a case-sensitive filesystem. Completed steps are skipped on resume. A conflict before one step says nothing about earlier steps. Check the receipt before continuing.
+Authorization checks known destination names and required grants. In a direct script, a live destination conflict occurs when the script reaches the write and can be handled with `catch`. Approved runs and workflows also check that known destinations are absent before executing. A preflight conflict reports `OUTPUT_EXISTS` and `beforeStep: true`. Two pending workflow steps cannot claim the same name after Unicode lowercasing, even on a case-sensitive filesystem. On resume, a conflict in a pending step leaves earlier receipts intact.
 
 The host still chooses when to require a separate approval. Direct invocation permits computed names within the granted output directory. Use `plan` and `--approve-plan` to bind a review to an invocation, then add `--require-static-writes` on both commands to rule out destinations the checker cannot resolve.
 
@@ -131,7 +133,7 @@ The plan names `latency.json` and `reviewed.json`. After reviewing the source, o
 jialat copy.jlt --root examples --write-root reports --allow-create --allow repo.read,out.copy --pin-reads --require-static-writes --approve-plan "$PLAN_ID"
 ```
 
-- `--pin-reads` authorizes the planner to read and screen every possible `repo.read` input, including typed `repo.json<T>` reads. It binds their contents to the plan without printing the contents. The runner takes a fresh snapshot, checks approval and serves reads from those verified bytes in memory. Per step, at most 32 distinct files, the tool call allowance and 16 MiB total apply. Dynamic names, redacted results and other repository methods are refused. This option is incompatible with `--isolated`, since snapshot collection precedes OS isolation. Use stable inputs across workflow steps and resumptions.
+- `--pin-reads` authorizes the planner to read and screen every possible `repo.read` input, including typed `repo.json<T>` reads. It binds their contents to the plan without printing the contents. The runner takes a fresh snapshot, checks approval and serves reads from those verified bytes in memory. Per step, at most 32 distinct files, the tool call allowance and 16 MiB total apply. Dynamic names, redacted results and other repository methods are refused. This option is incompatible with `--isolated`, since snapshot collection precedes OS isolation. A pending step needs its approved inputs until it finishes.
 - `--require-static-writes` rejects unresolved destinations and external programs or providers whose effects JIALAT cannot predict. The runtime checks each requested filename against the approved set. Filesystem-specific aliases, repeated writes within one step and competing writers can still cause a conflict. The runtime uses exclusive creation and earlier effects persist.
 - Git previews include proposal paths, reference changes and commit preconditions where known. Applying a proposal generates a fresh branch name, so strict static mode refuses it. Cron previews validate the host-approved schedule. Git state and the live crontab are checked only during execution. Their separate grants and approvals still apply.
 
@@ -156,14 +158,14 @@ jialat workflow run examples/ready.jlt examples/report.jlt --journal journal --r
 jialat receipt --request-id collect-42 --journal journal
 ```
 
-The receipt now reports `paused`, one completed step and `nextStep` 2. Another process can finish the report with the same runner, workspace, files and approved options.
+The receipt now reports `paused`, one completed step and `nextStep` 2. Another process can finish the report with the same runner, workspace and approved options.
 
 ```sh
 jialat workflow resume examples/ready.jlt examples/report.jlt --journal journal --request-id collect-42 --root examples --write-root reports --allow repo.waitText,repo.files,out.writeJson --args '[{"path":"latency.json","marker":"120.0"},{}]' --approve-plan "$PLAN_ID"
 jialat resume --request-id collect-42 --journal journal
 ```
 
-`workflow resume` runs only untouched steps. Plain `resume` retrieves the final saved answer without executing a task. The sample returns `[]` and creates `reports/large.json` once. Check a specific step's call counts with `jialat receipt STEP_PLAN_ID --journal journal`, using that step's ID from the plan.
+`workflow resume` runs untouched steps. Supply the same ordered arguments and file slots. It uses receipts for completed slots and rechecks the source and any pinned inputs for pending ones. A completed slot's source or inputs can be consumed before you resume. Plain `resume` retrieves the final saved answer without executing a task. The sample returns `[]` and creates `reports/large.json` once. Check a specific step's call counts with `jialat receipt STEP_PLAN_ID --journal journal`, using that step's ID from the plan.
 
 - **Step contract.** Each intermediate task must return a boolean. Return `true` only after checking its effects, including tool exit codes and completeness. A false result or error stops the workflow. The last task can return any supported result. Only that result is eligible for answer storage. Progress survives expiry and `--retain-seconds 0`.
 - **Inputs.** Omit `--args` for empty objects or supply one JSON object per step in an array. Each task checks its own object. Steps share host options. There is no implicit transfer of results or local variables. Use explicitly granted files for handoff and validate their contents in the consuming task.
@@ -882,9 +884,11 @@ The answer includes `stream`, `first`, `text`, `more` and nullable `next`. Pages
 
 One private record holds both screened streams so a later read can check them together again. The two references bind the stream name and a digest of the full record. A read requires the original account, workspace identity, store, session, scope, policy version and privacy mode. Expired, foreign or changed records give the same unavailable error. Records expire after eight hours. The store prunes expired records on use and limits encoded records to 16 MiB per session and 64 MiB per store. Use one store per account. Other processes under the same user can read or change these files. Do not enable storage where that is unacceptable.
 
-### Compact output
+### Output formats
 
 `--compact` changes only stdout for script execution or `eval`. A flat array of like-shaped records can become a JSON object with `columns` and `rows`. When adjacent rows share fields, `groups` holds ordered objects with `fields` and `rows`. Reconstruct each row by combining its group's fields with the values paired with the columns. The renderer keeps standard JSON if packing would increase the byte size. Token savings depend on the data and tokenizer.
+
+Use `--exact` when another program needs the complete JSON value. It keeps the byte budget and reports an error if the answer exceeds it. Return a search projection such as `.summary` or `.hits.count()` when using this mode. Inspect the wire shape with `jialat schema FILE --exact` or `jialat schema FILE --compact`.
 
 Up to 1,024 rows are considered before preview truncation. Search keeps the count, binary exclusion count and truncation flag outside the packed hits. A preview always describes its own truncation. `writeJson` still writes all the original records.
 

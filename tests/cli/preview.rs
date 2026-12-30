@@ -174,7 +174,25 @@ return out.create(name,"B")"#;
 }
 
 #[test]
-fn direct_runs_preflight_output_targets_before_any_effect() {
+fn direct_runs_can_handle_live_output_conflicts() {
+    let out = Workspace::new();
+    out.write("taken.txt", "preserved");
+    let flags = ["run", "-", "--write-root", out.path(), "--allow-create"];
+    let script = r#"if false { out.create("taken.txt", "ignored") }
+return out.create("taken.txt", "first") catch error => out.create("fallback.txt", "fallback")"#;
+    invoke(&flags, script, true);
+    assert_eq!(
+        std::fs::read_to_string(out.0.join("taken.txt")).unwrap(),
+        "preserved"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.0.join("fallback.txt")).unwrap(),
+        "fallback"
+    );
+}
+
+#[test]
+fn literal_output_names_are_validated_and_approved_plans_check_conflicts() {
     let out = Workspace::new();
     out.write("later.json", "preserved");
     let flags = ["--write-root", out.path(), "--allow-create"];
@@ -185,20 +203,34 @@ task save(name:string) needs out:WriteDir {
   try out.create("early.txt", "first")
   return try publish(out, name)
 }"#;
-    for (path, phase) in [("later.json", "execute"), ("../invalid.json", "authorize")] {
-        let input = json!({"name":path}).to_string();
-        let err = invoke(
-            &[&["run", "-", "--args", &input][..], &flags].concat(),
-            src,
-            false,
-        );
-        assert!(!out.0.join("early.txt").exists(), "{err}");
-        assert_eq!(err["phase"], phase, "{err}");
-    }
-    let expr = r#"[out.create("early.txt","first"),out.writeJson("later.json",1)]"#;
-    let err = invoke(&[&["eval", expr][..], &flags].concat(), "", false);
+    let invalid = invoke(
+        &[
+            &["run", "-", "--args", r#"{"name":"../invalid.json"}"#][..],
+            &flags,
+        ]
+        .concat(),
+        src,
+        false,
+    );
+    assert_eq!(invalid["phase"], "authorize", "{invalid}");
+    let err = invoke(
+        &[
+            &[
+                "plan",
+                "-",
+                "--args",
+                r#"{"name":"later.json"}"#,
+                "--allow",
+                "out.create",
+            ][..],
+            &flags,
+        ]
+        .concat(),
+        src,
+        false,
+    );
     assert!(!out.0.join("early.txt").exists(), "{err}");
-    assert_eq!(err["phase"], "execute", "{err}");
+    assert_eq!(err["phase"], "authorize", "{err}");
     assert_eq!(err["code"], "OUTPUT_EXISTS");
     assert_eq!(err["beforeStep"], true);
     assert_eq!(
@@ -221,11 +253,22 @@ fn preflight_precedes_program_launch_and_git_validation() {
     ];
     let client = env!("CARGO_BIN_EXE_jialat");
     let error = invoke(
-        &[&base[..], &["--tool", client]].concat(),
+        &[
+            &[
+                "plan",
+                "-",
+                "--write-root",
+                out.path(),
+                "--max-processes",
+                "0",
+            ],
+            &["--allow", "tool.run,out.writeJson", "--tool", client][..],
+        ]
+        .concat(),
         "let run = tool.run()\nif false { out.writeJson(\"later.json\",1) }\nreturn run.exitCode",
         false,
     );
-    assert_eq!(error["phase"], "execute", "{error}");
+    assert_eq!(error["phase"], "authorize", "{error}");
     assert_eq!(error["code"], "OUTPUT_EXISTS");
     assert!(error["error"].as_str().unwrap().contains("already exists"));
 

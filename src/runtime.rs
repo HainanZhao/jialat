@@ -22,6 +22,7 @@ pub struct Grants {
     pub audit: Option<crate::control::Audit>,
     pub budget: Option<crate::control::workflow::Budget>,
     pub answer_only: bool,
+    pub exact_output: bool,
     pub max_steps: usize,
     pub calls_left: usize,
     pub wait_ms: u64,
@@ -229,11 +230,20 @@ impl Data {
         trace.value(&v)?;
         Ok(v)
     }
-    fn output(self, compact: bool, ty: &Ty, records: &crate::syntax::Records) -> Result<Value> {
+    fn output(
+        self,
+        compact: bool,
+        exact: bool,
+        ty: &Ty,
+        records: &crate::syntax::Records,
+    ) -> Result<Value> {
         let mut value = self.preview(compact)?;
         // Each leaf was checked with its own origin before layout. Check
         // the assembled structure for sensitive field names and pairs too.
         Trace::Source.value(&value)?;
+        if exact {
+            return Ok(value);
+        }
         if (matches!(
             ty,
             Ty::Record(_) | Ty::Output(_) | Ty::Optional(_) | Ty::List(_) | Ty::Map(..)
@@ -1852,7 +1862,7 @@ pub(crate) fn prepare<'a>(
             host.interpret(entry, inputs)
         };
         jit = host.jit;
-        let answer = value?.output(compact, &result, &program.records)?;
+        let answer = value?.output(compact, host.grants.exact_output, &result, &program.records)?;
         Trace::Source.value(&answer)?;
         if let Some(budget) = &host.grants.budget {
             budget.update(host.remaining, host.grants.calls_left);

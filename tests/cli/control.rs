@@ -4,6 +4,48 @@ use std::fs;
 
 #[cfg(any(unix, windows))]
 #[test]
+fn output_budget_does_not_turn_completed_effects_into_failed_execution() {
+    let log = journal();
+    let out = Workspace::new();
+    let script = r#"out.create("report.txt", "done")
+        return 12345"#;
+    let flags = [
+        "-",
+        "--allow",
+        "out.create",
+        "--allow-create",
+        "--write-root",
+        out.path(),
+        "--journal",
+        log.path(),
+        "--request-id",
+        "short-answer",
+        "--max-output-bytes",
+        "1",
+    ];
+    let plan = invoke(&[&["plan"][..], &flags].concat(), script, true);
+    let id = plan["planId"].as_str().unwrap();
+    let exec = [&["run"][..], &flags, &["--approve-plan", id]].concat();
+    assert_eq!(invoke(&exec, script, false)["phase"], "output");
+    assert_eq!(fs::read(out.0.join("report.txt")).unwrap(), b"done");
+    let receipt = run(&[
+        "receipt",
+        "--request-id",
+        "short-answer",
+        "--journal",
+        log.path(),
+    ]);
+    assert_eq!(receipt["status"], "completed");
+    assert_eq!(receipt["next"], "done");
+    assert_eq!(receipt["answerState"], "outputLimit");
+    assert_eq!(receipt["calls"]["out.create"], 1);
+    fs::remove_file(out.0.join("report.txt")).unwrap();
+    invoke(&exec, script, false);
+    assert!(!out.0.join("report.txt").exists());
+}
+
+#[cfg(any(unix, windows))]
+#[test]
 fn journal_deadline_covers_cache_contention_after_a_write() {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
@@ -303,7 +345,7 @@ fn reservations_survive_interruption_failure_and_competing_runs() {
     assert_eq!(invoke(&args, script, false)["phase"], "output");
     assert_eq!(
         run(&["receipt", id, "--journal", log.path()])["status"],
-        "failed"
+        "completed"
     );
     invoke(&args, script, false);
 }

@@ -1,18 +1,11 @@
 // A plain-language summary for the person who approves a script. It is built
 // from the checked permissions only. Text written by the script never appears,
 // so a comment or a string cannot describe the script as something it is not.
-use crate::permissions::Policy;
+use crate::{catalog, permissions::Policy};
 use anyhow::{Context, Result};
 use std::fmt::Write;
 
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Read,
-    Change,
-    Run,
-    Contact,
-}
-use Kind::*;
+use catalog::Effect::{self as Kind, *};
 
 const KINDS: [(Kind, &str, &str); 4] = [
     (Read, "READ", ""),
@@ -21,55 +14,47 @@ const KINDS: [(Kind, &str, &str); 4] = [
     (Contact, "CONTACT", "contact another system"),
 ];
 
-fn describe(permission: &str) -> Option<(Kind, &'static str)> {
+fn describe(permission: &str) -> Option<&'static str> {
     Some(match permission {
-        "repo.read" | "repo.lines" | "repo.tail" => (Read, "the contents of files in the workspace"),
-        "repo.log" | "repo.failures" => (Read, "log files in the workspace"),
-        "repo.search" => (Read, "matching lines from files in the workspace"),
-        "repo.files" | "repo.list" => (Read, "file names and sizes in the workspace"),
-        "repo.stat" | "repo.exists" => (Read, "whether a file exists, and its size"),
-        "repo.waitFile" => (Read, "whether a file has appeared, by waiting for it"),
-        "repo.waitText" => (Read, "whether a file contains a text, by waiting for it"),
-        "repo.instructions" => (Read, "agent instruction files in the workspace"),
-        "repo.projects" => (Read, "project manifests in the workspace"),
-        "out.writeJson" => (Change, "create new JSON files in the output folder"),
-        "out.create" => (Change, "create new text files in the output folder"),
-        "out.copy" => (Change, "copy workspace files into the output folder"),
-        "git.status" | "git.changed" => (Read, "which files changed in Git"),
-        "git.branch" => (Read, "the current Git branch name"),
-        "git.log" => (Read, "Git commit subjects"),
-        "git.diff" => (Read, "the contents of Git changes"),
-        "git.plan" => (Read, "committed files, to preview an edit without making it"),
-        "git.propose" => (
-            Change,
-            "save the one edit you approve as a separate Git commit, leaving your files and branch alone",
-        ),
-        "git.withdraw" => (Change, "remove the one proposed edit you name"),
-        "git.apply" => (Change, "promote the approved proposal to a new local branch without checking it out"),
-        "git.undo" => (Change, "remove the approved JIALAT branch if unchanged and not checked out"),
-        "tool.run" => (Run, "the one program you configure. It can do anything you can"),
-        "tool.capture" => (Run, "the configured program and save screened output in the private result store"),
-        "output.read" => (Read, "the saved output stream you authorize, without running the program"),
-        "project.test" => (Run, "your test program. It can do anything you can"),
-        "project.verify" => (Run, "your test program on a proposed edit. It can do anything you can"),
+        "repo.read" | "repo.lines" | "repo.tail" => "the contents of files in the workspace",
+        "repo.log" | "repo.failures" => "log files in the workspace",
+        "repo.search" => "matching lines from files in the workspace",
+        "repo.files" | "repo.list" => "file names and sizes in the workspace",
+        "repo.stat" | "repo.exists" => "whether a file exists, and its size",
+        "repo.waitFile" => "whether a file has appeared, by waiting for it",
+        "repo.waitText" => "whether a file contains a text, by waiting for it",
+        "repo.instructions" => "agent instruction files in the workspace",
+        "repo.projects" => "project manifests in the workspace",
+        "out.writeJson" => "create new JSON files in the output folder",
+        "out.create" => "create new text files in the output folder",
+        "out.copy" => "copy workspace files into the output folder",
+        "git.status" | "git.changed" => "which files changed in Git",
+        "git.branch" => "the current Git branch name",
+        "git.log" => "Git commit subjects",
+        "git.diff" => "the contents of Git changes",
+        "git.plan" => "committed files, to preview an edit without making it",
+        "git.propose" => "save the one edit you approve as a separate Git commit, leaving your files and branch alone",
+        "git.withdraw" => "remove the one proposed edit you name",
+        "git.apply" => "promote the approved proposal to a new local branch without checking it out",
+        "git.undo" => "remove the approved JIALAT branch if unchanged and not checked out",
+        "tool.run" => "the one program you configure. It can do anything you can",
+        "tool.capture" => "the configured program and save screened output in the private result store",
+        "output.read" => "the saved output stream you authorize, without running the program",
+        "project.test" => "your test program. It can do anything you can",
+        "project.verify" => "your test program on a proposed edit. It can do anything you can",
         "os.info" | "os.disk" | "os.memory" | "os.uptime" | "os.cpuTemperature" => {
-            (Read, "basic facts about this computer")
+            "basic facts about this computer"
         }
-        "cron.plan" => (Read, "a schedule, to preview it without installing it"),
-        "cron.install" => (Change, "install the one scheduled job you approve"),
+        "cron.plan" => "a schedule, to preview it without installing it",
+        "cron.install" => "install the one scheduled job you approve",
         "remote.info" | "remote.disk" | "remote.memory" | "remote.uptime"
-        | "remote.cpuTemperature" => (Contact, "the SSH host you configure, for basic system facts"),
+        | "remote.cpuTemperature" => "the SSH host you configure, for basic system facts",
         _ => return None,
     })
 }
 
 pub fn effect(permission: &str) -> &'static str {
-    match describe(permission).map(|(kind, _)| kind) {
-        Some(Read) => "read",
-        Some(Change) => "change",
-        Some(Run) => "run",
-        Some(Contact) | None => "contact",
-    }
+    catalog::effect(permission).name()
 }
 
 /// `service` is the handle of the loaded module, if there is one.
@@ -89,9 +74,9 @@ pub fn text(
                 ),
             ),
             _ => {
-                let (kind, meaning) = describe(permission)
+                let meaning = describe(permission)
                     .with_context(|| format!("no description for permission '{permission}'"))?;
-                (kind, meaning.to_owned())
+                (catalog::effect(permission), meaning.to_owned())
             }
         };
         match lines.iter_mut().find(|(_, m, _)| *m == meaning) {

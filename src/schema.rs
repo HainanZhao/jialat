@@ -48,6 +48,63 @@ fn describe(ty: &Ty, pending: &mut BTreeSet<String>) -> Value {
     }
 }
 
+// Compact tables are transport values. Their columns and groups carry
+// scalar fields, and callers can reconstruct the typed rows in order.
+fn tables() -> [Value; 2] {
+    let scalar = json!({"type":["string","number","boolean","null"]});
+    let columns = json!({"type":"array","items":{"type":"string"},"uniqueItems":true});
+    let rows = json!({"type":"array","items":{"type":"array","items":scalar}});
+    let group = json!({"type":"object","required":["fields","rows"],"additionalProperties":false,
+        "properties":{"fields":{"type":"object","additionalProperties":scalar},"rows":rows}});
+    [
+        json!({"type":"object","required":["columns","rows"],"additionalProperties":false,
+            "properties":{"columns":columns,"rows":rows}}),
+        json!({"type":"object","required":["columns","groups"],"additionalProperties":false,
+            "properties":{"columns":columns,"groups":{"type":"array","items":group}}}),
+    ]
+}
+
+fn wire(ty: &Ty, pending: &mut BTreeSet<String>, compact: bool, top: bool) -> Value {
+    match ty {
+        Ty::Optional(inner) => {
+            json!({"anyOf":[wire(inner,pending,compact,top),{"type":"null"}]})
+        }
+        Ty::Output(fields) => {
+            let mut props = json!({});
+            for (name, ty) in fields {
+                props[name] = wire(ty, pending, compact, false);
+            }
+            object(props, fields.keys().cloned().collect())
+        }
+        Ty::List(_) | Ty::Array if top => {
+            let full = describe(ty, pending);
+            let items = if compact {
+                let [table, grouped] = tables();
+                json!({"oneOf":[full,table,grouped]})
+            } else {
+                full.clone()
+            };
+            let preview = json!({"type":"object","required":["total","truncated","items"],
+            "additionalProperties":false,"properties":{
+                "total":{"type":"integer","minimum":0},"truncated":{"const":true},"items":items
+            }});
+            let mut alternatives = vec![full, preview];
+            if compact {
+                alternatives.extend(tables());
+            }
+            json!({"oneOf":alternatives})
+        }
+        Ty::Hits if compact => {
+            let mut value = describe(ty, pending);
+            let [table, grouped] = tables();
+            let hits = &mut value["properties"]["hits"];
+            *hits = json!({"oneOf":[hits,table,grouped]});
+            value
+        }
+        _ => describe(ty, pending),
+    }
+}
+
 fn document(
     mut schema: Value,
     mut pending: BTreeSet<String>,
@@ -119,7 +176,7 @@ fn document(
     schema
 }
 
-pub fn task(entry: &Item, result: &Ty, records: &Records) -> Value {
+pub fn task(entry: &Item, result: &Ty, records: &Records, compact: bool, exact: bool) -> Value {
     let mut pending = BTreeSet::new();
     let mut props = json!({});
     let mut required = vec![];
@@ -133,6 +190,11 @@ pub fn task(entry: &Item, result: &Ty, records: &Records) -> Value {
     }
     let input = document(object(props, required), pending, records, true);
     let mut pending = BTreeSet::new();
-    let output = document(describe(result, &mut pending), pending, records, false);
+    let schema = if exact {
+        describe(result, &mut pending)
+    } else {
+        wire(result, &mut pending, compact, true)
+    };
+    let output = document(schema, pending, records, false);
     json!({"entry":entry.name,"inputSchema":input,"outputSchema":output})
 }

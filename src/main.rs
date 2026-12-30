@@ -94,6 +94,7 @@ tool.capture and output.read require explicit --allow, --tool-cwd DIR,
 --max-processes N caps external launches (default 128).
 --max-steps N limits loop iterations and helper calls (default 1000000).
 --compact renders repeated records as a table.
+--exact returns a complete JSON value or fails the output budget.
 --strict-privacy blocks all sensitive labels, including code declarations.
 --os enables local telemetry [--os-root DIR] [--temperature-file PATH].
 CPU temperature, SSH queries and cron operations are experimental.
@@ -263,7 +264,8 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
                         | "--allow"
                         | "--deadline-ms"
                         | "--max-memory-mib"
-                ),
+                )
+                || (cmd == "schema" && matches!(key.as_str(), "--compact" | "--exact")),
             "invalid {cmd} option {key}"
         );
         ensure!(
@@ -306,6 +308,7 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
             "--require-permissions"
             | "--os"
             | "--compact"
+            | "--exact"
             | "--allow-create"
             | "--isolated"
             | "--pin-reads"
@@ -331,6 +334,10 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
             "duplicate option {key}"
         );
     }
+    ensure!(
+        !(opts.contains_key("--exact") && opts.contains_key("--compact")),
+        "choose --exact or --compact"
+    );
     let isolated = opts.contains_key("--isolated");
     if opts.contains_key("--pin-reads") || opts.contains_key("--require-static-writes") {
         ensure!(
@@ -470,6 +477,11 @@ fn dispatch(
         check::check(&items)?
     };
     let required = permissions::required(entry, &contract)?;
+    let exact = opts.contains_key("--exact");
+    ensure!(
+        !exact || !result.contains_search(),
+        "--exact requires a value, project a search to its count, summary or selected hits"
+    );
     if opts.contains_key("checkpoint") {
         ensure!(
             result == syntax::Ty::Bool,
@@ -486,7 +498,7 @@ fn dispatch(
     *phase = "authorize";
     permissions::check_host(opts.get("--allow").map(String::as_str), &required)?;
     ensure!(
-        !isolated || required.iter().all(|k| k.starts_with("repo.")),
+        !isolated || required.iter().all(|key| catalog::isolated_read(key)),
         "isolation allows only repository reads"
     );
     if cmd == "ask" {
@@ -507,7 +519,13 @@ fn dispatch(
         return Ok(None);
     }
     if cmd == "schema" {
-        let mut schema = schema::task(entry, &result, &items.records);
+        let mut schema = schema::task(
+            entry,
+            &result,
+            &items.records,
+            opts.contains_key("--compact"),
+            exact,
+        );
         schema["sourceHash"] = json!(permissions::fingerprint(&src));
         schema["requiredPermissions"] = json!(required);
         if let Some(m) = extension {
@@ -563,6 +581,7 @@ fn dispatch(
         max_steps,
         calls_left: get("--max-calls").unwrap_or("10000").parse()?,
         answer_only: cmd == "ask",
+        exact_output: exact,
         ..Default::default()
     };
     if let Some(m) = extension.filter(|m| {
@@ -783,9 +802,10 @@ fn dispatch(
         } else {
             None
         };
-        // Workflow planning defers filesystem checks until it knows which
-        // steps have already completed. Always recheck at step execution.
-        if cmd != "plan" || !opts.contains_key("workflow") {
+        // Approved plans preflight their possible writes. Direct scripts
+        // handle conflicts when the relevant operation actually executes.
+        // A workflow checks its pending steps together before the first one.
+        if explicit_plan && (cmd != "plan" || !opts.contains_key("workflow")) {
             if let Some(dir) = &grants.output {
                 // A collision depends on the live filesystem after grants
                 // and approval have passed. Preserve the runtime I/O phase.
@@ -825,6 +845,7 @@ fn dispatch(
                 inline,
                 strict: privacy::strict(),
                 compact: opts.contains_key("--compact"),
+                exact,
                 calls: grants.calls_left,
                 steps: grants.max_steps,
             };
@@ -899,7 +920,14 @@ fn main() -> ExitCode {
             }
             phase = "output";
             ensure!(!answer_only || value.is_boolean(), "expected boolean");
-            let line = json::bounded(&value, session.bytes)?;
+            let line = match json::bounded(&value, session.bytes) {
+                Ok(line) => line,
+                Err(error) => {
+                    limits::checkpoint();
+                    session.output_limited()?;
+                    return Err(error);
+                }
+            };
             // Keep the watchdog active through locks, quota accounting
             // and publication. A reservation survives an interrupted save.
             limits::checkpoint();

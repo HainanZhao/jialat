@@ -1954,6 +1954,49 @@ fn ask_limits_effects_results_and_diagnostics() {
 }
 
 #[test]
+fn schema_describes_bounded_and_compact_array_results() {
+    let src = r#"task report() {
+        let rows: int[] = []
+        let i = 0
+        while i < 1100 { rows.push(i)
+            i += 1 }
+        return rows
+    }"#;
+    let value = invoke(&["run", "-"], src, true);
+    assert_eq!(value["total"], 1100);
+    assert_eq!(value["truncated"], true);
+    let schema = invoke(&["schema", "-"], src, true);
+    let variants = schema["outputSchema"]["oneOf"].as_array().unwrap();
+    assert_eq!(variants[0]["type"], "array");
+    assert_eq!(variants[1]["properties"]["truncated"]["const"], true);
+    assert_eq!(
+        variants[1]["properties"]["items"]["items"]["type"],
+        "integer"
+    );
+    let compact = invoke(&["schema", "-", "--compact"], src, true);
+    assert_eq!(
+        compact["outputSchema"]["oneOf"][2]["properties"]["columns"]["type"],
+        "array"
+    );
+    assert_eq!(
+        invoke(&["schema", "-", "--exact"], src, true)["outputSchema"]["type"],
+        "array"
+    );
+    assert_eq!(
+        invoke(
+            &["run", "-", "--exact", "--args", r#"{"n":2}"#],
+            "task collect(n: int) { return [n, n] }",
+            true
+        ),
+        json!([2, 2])
+    );
+    assert_eq!(
+        invoke(&["run", "-", "--exact"], src, false)["phase"],
+        "output"
+    );
+}
+
+#[test]
 fn schemas_include_only_reachable_types_and_separate_handles_from_inputs() {
     let src = r#"permissions { repo.read }
     type Choice = First(name: string) | Second(index: int)

@@ -83,7 +83,8 @@ fn check_pending(steps: &[Step], start: usize, opts: &Options) -> Result<()> {
     };
     let dir = Dir::open_ambient_dir(path, cap_std::ambient_authority())?;
     let mut owners = std::collections::BTreeMap::new();
-    for (index, step) in steps.iter().enumerate().skip(start) {
+    for (offset, step) in steps.iter().enumerate() {
+        let index = start + offset;
         let targets = step.plan["targets"]
             .as_object()
             .context("invalid step targets")?;
@@ -145,8 +146,32 @@ pub fn execute(
     opts.insert("--require-permissions".into(), String::new());
     let bytes = session.bytes;
     ensure!(bytes >= 4, "workflow gates need at least 4 output bytes");
+    let (previous, start, mut ids) = if action == "resume" {
+        let manifest = read(&root, &request, "request")?;
+        let recorded = manifest["steps"].as_array().context("invalid workflow")?;
+        ensure!(
+            recorded.len() == n && manifest["planId"].as_str() == approval.as_deref(),
+            "workflow differs from approved plan or missing --approve-plan"
+        );
+        let receipt = lookup(&root, &manifest, false)?;
+        ensure!(
+            receipt["status"] == "paused",
+            "workflow is not paused, check receipt before proceeding"
+        );
+        let completed = receipt["completed"]
+            .as_u64()
+            .context("missing checkpoint")? as usize;
+        ensure!(completed < n, "invalid workflow checkpoint");
+        let budget = (completed > 0)
+            .then(|| Budget::restore(&receipt["remaining"]))
+            .transpose()?;
+        let prefix = recorded[..completed].to_vec();
+        (Some((manifest, budget)), completed, prefix)
+    } else {
+        (None, 0, Vec::with_capacity(n))
+    };
     let mut steps = Vec::new();
-    for (i, (file, input)) in files.into_iter().zip(args).enumerate() {
+    for (i, (file, input)) in files.into_iter().zip(args).enumerate().skip(start) {
         let mut options = opts.clone();
         // These internal keys cannot be passed on the command line. Identical
         // scripts in two positions still have separate reservations.
@@ -159,6 +184,7 @@ pub fn execute(
         let plan = dispatch("plan", file.clone(), options.clone(), bytes, phase, session)
             .with_context(|| format!("workflow step {}", i + 1))?
             .context("missing step plan")?;
+        ids.push(plan["planId"].clone());
         steps.push(Step {
             file,
             opts: options,
@@ -166,7 +192,7 @@ pub fn execute(
         });
     }
     *phase = "workflow";
-    let ids = Value::Array(steps.iter().map(|s| s.plan["planId"].clone()).collect());
+    let ids = Value::Array(ids);
     let id = fingerprint(&ids)?;
     if action == "plan" {
         check_pending(&steps, 0, &opts)?;
@@ -184,35 +210,27 @@ pub fn execute(
         "workflow differs from approved plan or missing --approve-plan"
     );
     let manifest = json!({"planId":id,"steps":ids,"status":"unknown","next":"reconcile"});
-    let mut budget = Budget::restore(&steps[0].plan["limits"])?;
-    let start = if action == "run" {
-        check_pending(&steps, 0, &opts)?;
+    check_pending(&steps, start, &opts)?;
+    let budget = if let Some((recorded, budget)) = previous {
+        ensure!(
+            recorded == manifest,
+            "request belongs to a different workflow"
+        );
+        budget
+    } else {
+        let budget = Budget::restore(&steps[0].plan["limits"])?;
         publish(&root, &request, "request", &manifest)
             .context("request already reserved or journal unavailable, check receipt")?;
         publish(&root, &id, "claim", &manifest)
             .context("workflow already reserved or journal unavailable")?;
-        0
-    } else {
-        ensure!(
-            read(&root, &request, "request")? == manifest,
-            "request belongs to a different workflow"
-        );
-        let receipt = lookup(&root, &manifest, false)?;
-        ensure!(
-            receipt["status"] == "paused",
-            "workflow is not paused, check receipt before proceeding"
-        );
-        let completed = receipt["completed"]
-            .as_u64()
-            .context("missing checkpoint")? as usize;
-        if completed > 0 {
-            budget = Budget::restore(&receipt["remaining"])?;
-        }
-        check_pending(&steps, completed, &opts)?;
-        completed
+        Some(budget)
     };
-    session.budget = Some(budget);
-    for (i, mut step) in steps.into_iter().enumerate().skip(start) {
+    session.budget = Some(match budget {
+        Some(budget) => budget,
+        None => Budget::restore(&steps[0].plan["limits"])?,
+    });
+    for (offset, mut step) in steps.into_iter().enumerate() {
+        let i = start + offset;
         // Re-check bytes and grants again immediately before reservation.
         step.opts.insert(
             "--approve-plan".into(),

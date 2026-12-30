@@ -48,13 +48,16 @@ impl Client {
         let reader = BufReader::new(child.stdout.take().unwrap());
         Self(child, reader)
     }
-    fn rpc(&mut self, method: &str, params: Value) -> Value {
+    fn send(&mut self, method: &str, params: Value) {
         writeln!(
             self.0.stdin.as_mut().unwrap(),
             "{}",
             json!({"jsonrpc":"2.0","id":3,"method":method,"params":params})
         )
         .unwrap();
+    }
+    fn rpc(&mut self, method: &str, params: Value) -> Value {
+        self.send(method, params);
         let mut line = String::new();
         assert!(self.1.read_line(&mut line).unwrap() > 0);
         let response: Value = serde_json::from_str(&line).unwrap();
@@ -79,6 +82,84 @@ impl Drop for Client {
         self.0.stdin.take();
         let _ = self.0.wait();
     }
+}
+
+#[test]
+fn host_approved_publication_recovers_by_request_after_disconnect() {
+    let root = Workspace::new();
+    let out = Workspace::new();
+    let journal = Workspace::new();
+    fs::remove_dir(&journal.0).unwrap();
+    invoke(&["journal", "init", journal.path()], "", true);
+    root.write("source.txt", "approved report");
+    let flags = [
+        "--publish",
+        "report.json",
+        "--write-root",
+        out.path(),
+        "--journal",
+        journal.path(),
+        "--request-id",
+        "report-1",
+    ];
+    let mut client = Client::new(&root, &flags);
+    let tools = client.modern("tools/list", json!({}));
+    assert!(tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["name"] == "jialat_publish"));
+    let source = r#"return {text: repo.read("source.txt").text}"#;
+    let plan: Value =
+        serde_json::from_str(&client.call("jialat_plan", json!({"source":source}), true)).unwrap();
+    assert_eq!(plan["publication"]["path"], "report.json");
+    assert!(!out.0.join("report.json").exists());
+    client.call(
+        "jialat_publish",
+        json!({"planId":plan["planId"],"path":"other.json"}),
+        false,
+    );
+    assert!(!out.0.join("report.json").exists());
+    out.write("report.json", "previous");
+    client.call("jialat_publish", json!({"planId":plan["planId"]}), false);
+    assert_eq!(fs::read(out.0.join("report.json")).unwrap(), b"previous");
+    fs::remove_file(out.0.join("report.json")).unwrap();
+    client.send(
+        "tools/call",
+        json!({"name":"jialat_publish","arguments":{"planId":plan["planId"]},"_meta":{
+            "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities":{}}}),
+    );
+    // Close input and let the host finish without reading the reply.
+    drop(client);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(out.0.join("report.json")).unwrap()).unwrap(),
+        json!({"text":"approved report"})
+    );
+    fs::remove_file(out.0.join("report.json")).unwrap();
+    let mut resumed = Client::new(&root, &flags);
+    let receipt: Value =
+        serde_json::from_str(&resumed.call("jialat_receipt", json!({}), true)).unwrap();
+    assert_eq!(receipt["status"], "completed");
+    assert_eq!(receipt["calls"]["out.writeJson"], 1);
+    let answer = invoke(
+        &[
+            "resume",
+            "--request-id",
+            "report-1",
+            "--journal",
+            journal.path(),
+        ],
+        "",
+        true,
+    );
+    assert_eq!(answer["path"], "report.json");
+    assert_eq!(answer["requestId"], "report-1");
+    let plan: Value =
+        serde_json::from_str(&resumed.call("jialat_plan", json!({"source":source}), true)).unwrap();
+    resumed.call("jialat_publish", json!({"planId":plan["planId"]}), false);
+    assert!(!out.0.join("report.json").exists());
+    assert!(!out.0.join("other.json").exists());
 }
 
 #[cfg(target_os = "macos")]

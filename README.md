@@ -2,7 +2,7 @@
 
 **Just-In-Time Agent Language and Toolkit**
 
-**An execution layer for AI agents.** The agent writes a typed task. The host decides what it may do. JIALAT checks the task before the first tool call and can keep a receipt that survives the conversation.
+**A statically typed scripting language and toolkit for AI agents.** Run a `.jlt` file directly to work with files, process typed data or compile eligible loops with the built-in JIT. JIALAT checks the program before the first tool call. An agent host can also approve a run and keep a receipt that survives the conversation.
 
 > **0.2 is experimental.** Run trusted scripts only. Keep sensitive files outside granted folders. [Read-only OS isolation](runtime.md#isolate-a-read-only-task) is opt-in and platform dependent.
 

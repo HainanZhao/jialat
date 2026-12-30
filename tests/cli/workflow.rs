@@ -425,6 +425,45 @@ fn resume_skips_a_completed_write_even_if_its_artifact_has_been_consumed() {
 }
 
 #[test]
+fn resume_uses_the_checkpoint_without_reopening_consumed_inputs() {
+    let job = Job::new();
+    job.scripts.write(
+        "prepare.jlt",
+        r#"permissions { repo.read, out.copy }
+        out.copy(repo.read("queued.txt"), "first.txt")
+        return true"#,
+    );
+    job.scripts.write(
+        "finish.jlt",
+        r#"permissions { repo.read, out.copy }
+        return out.copy(repo.read("next.txt"), "last.txt")"#,
+    );
+    job.scripts.write("queued.txt", "ready");
+    job.scripts.write("next.txt", "next");
+    let scope = ["--root", job.scripts.path(), "--pin-reads"];
+    // The workflow helper supplies a default allow list. Replace it here
+    // because both steps use copy instead of create.
+    let call = |action, extra: &[&str], ok| {
+        let with_scope = [&scope[..], extra].concat();
+        let mut args = job.args(action, &with_scope);
+        args[5] = "repo.read,out.copy".into();
+        invoke(&args.iter().map(String::as_str).collect::<Vec<_>>(), "", ok)
+    };
+    let plan = call("plan", &[], true);
+    let id = plan["planId"].as_str().unwrap();
+    call("run", &["--approve-plan", id, "--one"], true);
+    fs::remove_file(job.scripts.0.join("queued.txt")).unwrap();
+    fs::remove_file(job.scripts.0.join("prepare.jlt")).unwrap();
+    job.scripts.write("next.txt", "changed");
+    call("resume", &["--approve-plan", id], false);
+    assert!(!job.out.0.join("last.txt").exists());
+    job.scripts.write("next.txt", "next");
+    assert_eq!(call("resume", &["--approve-plan", id], true), "last.txt");
+    assert_eq!(fs::read(job.out.0.join("last.txt")).unwrap(), b"next");
+    assert_eq!(job.receipt()["status"], "completed");
+}
+
+#[test]
 fn every_step_is_checked_before_the_first_effect() {
     let job = Job::new();
     let plan = job.call("plan", &[], true);

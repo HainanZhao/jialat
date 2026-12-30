@@ -64,6 +64,7 @@ pub struct Task {
     pub inline: bool,
     pub strict: bool,
     pub compact: bool,
+    pub exact: bool,
     pub calls: usize,
     pub steps: usize,
 }
@@ -85,7 +86,9 @@ fn checked_call(
         allowed.contains(&format!("repo.{method}")),
         "ungranted isolated operation"
     );
-    let spec = catalog::find("ReadDir", method).context("unknown isolated operation")?;
+    let spec = catalog::find("ReadDir", method)
+        .filter(|method| method.isolated_read())
+        .context("unknown isolated operation")?;
     ensure!(spec.args.len() == args.len(), "invalid isolated arguments");
     for ((_, ty, _), value) in spec.args.iter().zip(&args) {
         ensure!(
@@ -160,12 +163,13 @@ fn evaluate(task: Task, channel: Channel) -> Result<Value> {
     let (entry, result, contract) = check::check(&program)?;
     let methods = permissions::required(entry, &contract)?;
     ensure!(
-        methods.iter().all(|key| key.starts_with("repo.")),
+        methods.iter().all(|key| catalog::isolated_read(key)),
         "worker requires read-only methods"
     );
     let data = runtime::arguments(&program, entry, &task.args)?;
     let grants = Grants {
         broker: Some(channel),
+        exact_output: task.exact,
         max_steps: task.steps,
         calls_left: task.calls,
         ..Grants::default()
@@ -255,6 +259,7 @@ mod tests {
             inline: false,
             strict: false,
             compact: false,
+            exact: false,
             calls: 4,
             steps: 100,
         }

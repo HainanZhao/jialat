@@ -63,7 +63,7 @@ def host(command, root, env):
             process.terminate()
 
 
-def exercise_codex(process, thread):
+def exercise_codex(process, thread, report=None):
     def call(number, tool, args, reject=False):
         result = ask(process, number, "mcpServer/tool/call", {
             "threadId": thread, "server": "jialat", "tool": "jialat_" + tool, "arguments": args,
@@ -92,9 +92,21 @@ def exercise_codex(process, thread):
     if "repo.files" not in denied:
         raise RuntimeError("missing grant diagnostic")
     print("Codex planned and ran a typed read, refused replay and denied an ungranted method")
+    if report is not None:
+        planned = call(9, "plan", {"source": 'permissions {}\nreturn {count: 2}'})
+        if planned["publication"]["path"] != report.name or report.exists():
+            raise RuntimeError("unexpected publication plan")
+        published = call(10, "publish", {"planId": planned["planId"]})
+        receipt = call(11, "receipt", {})
+        if (published["status"] != "completed"
+                or receipt["status"] != "completed"
+                or receipt["calls"] != {"out.writeJson": 1}
+                or json.loads(report.read_text(encoding="utf-8")) != {"count": 2}):
+            raise RuntimeError("unexpected publication result")
+        print("Codex published an exact JSON result and retrieved its receipt")
 
 
-def check(binary, root):
+def check(binary, root, publish):
     env = dict(PATH="/usr/bin:/bin", HOME=str(root), CODEX_HOME=str(root / "codex"),
                CLAUDE_CONFIG_DIR=str(root / "claude"), CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
     for directory in ("codex", "claude", "workspace"):
@@ -104,11 +116,24 @@ def check(binary, root):
     codex = [*sandbox, shutil.which("codex")]
     claude = [*sandbox, shutil.which("claude")]
     server = ["jialat", "--", str(binary), "mcp", "--root", str(root / "workspace"),
-              "--allow", "repo.read", "--max-calls", "1"]
+              "--allow", "repo.read"]
 
     def run(command):
         return subprocess.run(command, cwd=root, env=env, capture_output=True,
                               timeout=30, check=True, text=True).stdout
+
+    expected = {"jialat_plan", "jialat_run", "jialat_discover"}
+    report = None
+    if publish:
+        output = root / "output"
+        output.mkdir()
+        journal = root / "journal"
+        run([str(binary), "journal", "init", str(journal)])
+        report = output / "report.json"
+        server += ["--publish", report.name, "--write-root", str(output),
+                   "--journal", str(journal), "--request-id", "smoke-report"]
+        expected.update({"jialat_publish", "jialat_receipt"})
+    server += ["--max-calls", "1"]
 
     run([*codex, "mcp", "add", "jialat", "--", sys.executable, "-I", "-B",
          str(Path(__file__).resolve()), "--pipe-client", str(root)])
@@ -127,11 +152,10 @@ def check(binary, root):
             response = ask(process, 3, "mcpServerStatus/list",
                            {"threadId": thread, "serverName": "jialat", "detail": "toolsAndAuthOnly"})
             server_info, = [s for s in response["data"] if s["name"] == "jialat"]
-            expected = {"jialat_plan", "jialat_run", "jialat_discover"}
             if server_info.get("toolsError") or set(server_info["tools"]) != expected:
-                raise RuntimeError("Codex could not discover the three JIALAT tools")
-            print("Codex discovered all three tools")
-            exercise_codex(process, thread)
+                raise RuntimeError("Codex could not discover the configured JIALAT tools")
+            print(f"Codex discovered all {len(expected)} tools")
+            exercise_codex(process, thread, report)
         finally:
             process.stdin.close()
             try:
@@ -150,8 +174,9 @@ if __name__ == "__main__":
         sys.exit(pipe_client(Path(sys.argv[2])))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--publish", action="store_true", help="also exercise fixed-result publication")
     args = parser.parse_args()
     if not all(shutil.which(name) for name in ("codex", "claude", "/usr/bin/sandbox-exec")):
         parser.error("requires macOS with sandbox-exec, Codex and Claude Code")
     with tempfile.TemporaryDirectory() as directory:
-        check(args.binary.resolve(strict=True), Path(directory).resolve())
+        check(args.binary.resolve(strict=True), Path(directory).resolve(), args.publish)

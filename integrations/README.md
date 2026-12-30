@@ -29,10 +29,20 @@ Named tasks accept an `args` object in `jialat_plan`. For example, the following
 
 The server retains up to eight distinct pending plans in memory per connection. Replanning the same invocation refreshes the existing entry. Disconnecting discards the cache. Requests are sequential, limited to 64 KiB per line and 128 runner launches per connection. A plan and a run each cost one launch. Check `isError` before using a result. Execution requires a supported isolation backend. On Windows, the experimental runner starts its own AppContainer worker. The host keeps the workspace open without delete sharing until disconnect.
 
-The host's allow list is the authority. A client that can request a plan can also submit its ID. Require client-side human confirmation for `jialat_run` if needed. This server offers no shell, writes, extra grants, or journal access. For changes use the [host-controlled CLI workflow](../runtime.md#approve-and-recover-a-task). Calling a remote provider from JIALAT is a separate [module feature](../runtime.md#call-an-mcp-tool).
+The host's allow list is the authority. A client that can request a plan can also submit its ID. Require client-side human confirmation where the deployment calls for it. Use the [host-controlled CLI workflow](../runtime.md#approve-and-recover-a-task) for scripts that need write handles or external programs. Calling a remote provider from JIALAT uses the [module feature](../runtime.md#call-an-mcp-tool).
+
+## Publish a result
+
+A host can authorize one JSON report by choosing the output filename and request ID at startup. Use separate trusted directories for the workspace, reports and the private journal. Start with an existing reports directory and create a journal with `jialat journal init /path/to/journal`.
+
+```sh
+jialat mcp --root /path/to/workspace --allow repo.read --publish report.json --write-root /path/to/reports --journal /path/to/journal --request-id build-42
+```
+
+The plan lists the host's publication target. Call `jialat_publish` with the reviewed `planId` to evaluate the script in the isolated worker and publish its complete screened JSON result. An existing destination causes a conflict. The host reserves the request before publishing and records the outcome before responding. After a disconnect, reconnect with the same options and call `jialat_receipt` with `{}`. The CLI also accepts `jialat receipt --request-id build-42 --journal /path/to/journal`. Assign a fresh host request ID for each independent publication.
 
 ## Check client compatibility
 
-On a Mac with both clients and `sandbox-exec`, run `python3 -B tools/check_mcp_hosts.py target/release/jialat` from the checkout. The check gives both clients disposable settings and denies them network access. Codex uses its local app-server tool API to discover methods, plan and run a typed read, and check replay and permission refusals. Claude Code connects directly and reports its connection status. No model turn runs.
+On a Mac with both clients and `sandbox-exec`, run `python3 -B tools/check_mcp_hosts.py target/release/jialat` from the checkout. The check gives both clients disposable settings and denies them network access. Codex uses its local app-server tool API to discover methods, plan and run a typed read, and check replay and permission refusals. Add `--publish` to exercise fixed-result publication and receipt lookup. Claude Code connects directly and reports its connection status. No model turn runs.
 
 macOS can refuse a second sandbox inside an already sandboxed client. Discovery and planning may succeed while execution fails with `macOS isolation unavailable`. The runner refuses to execute in that case. The Codex check uses private pipes to an independently started MCP host so the client and runner can each enforce their own sandbox. A separate macOS test verifies the nested failure. Linux and macOS tests exercise the stdio server directly.

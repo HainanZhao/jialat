@@ -1,5 +1,6 @@
-//! Stdio host for read-only agents. Every script runs in a fresh CLI child.
+//! Stdio host for isolated scripts. Every script runs in a fresh CLI child.
 //! The client supplies source and typed inputs. Only the host constructs argv.
+use crate::control::publication::Publication;
 use crate::{catalog, mcp, privacy, process};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
@@ -53,7 +54,7 @@ fn policy(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn tools() -> Value {
+fn tools(publish: bool) -> Value {
     let mut list = vec![];
     for (name, description, fields, required) in [
         (
@@ -82,6 +83,15 @@ fn tools() -> Value {
         list.push(json!({"name":name,"description":description,"inputSchema":{
             "type":"object","properties":props,"required":required,"additionalProperties":false}}));
     }
+    if publish {
+        list.push(json!({"name":"jialat_publish",
+            "description":"Evaluate a plan and publish its complete JSON answer to the one host-approved file.",
+            "inputSchema":{"type":"object","properties":{"planId":{"type":"string"}},
+                "required":["planId"],"additionalProperties":false}}));
+        list.push(json!({"name":"jialat_receipt",
+            "description":"Read the receipt for this host-approved publication. No script runs.",
+            "inputSchema":{"type":"object","properties":{},"additionalProperties":false}}));
+    }
     json!({"tools":list})
 }
 
@@ -92,6 +102,7 @@ struct Host<'a> {
     policy: &'a [String],
     index: Value,
     pending: VecDeque<(String, Vec<u8>)>,
+    publication: Option<Publication>,
 }
 
 impl Host<'_> {
@@ -100,6 +111,17 @@ impl Host<'_> {
         let empty = json!({});
         let args = params.get("arguments").unwrap_or(&empty);
         let fields = args.as_object().context("expected arguments")?;
+        if name == "jialat_receipt" {
+            ensure!(fields.is_empty(), "receipt takes no arguments");
+            let publication = self
+                .publication
+                .as_ref()
+                .context("publication unavailable")?;
+            return match publication.receipt() {
+                Ok(receipt) => Ok((false, receipt.to_string())),
+                Err(_) => Ok((true, "No readable publication receipt".into())),
+            };
+        }
         if name == "jialat_discover" {
             if fields.is_empty() {
                 return Ok((false, self.index.to_string()));
@@ -116,7 +138,18 @@ impl Host<'_> {
             return Ok((false, catalog::discover(Some(query))?.to_string()));
         }
         let plan = name == "jialat_plan";
-        ensure!(plan || name == "jialat_run", "unknown tool");
+        let publish = name == "jialat_publish";
+        ensure!(plan || publish || name == "jialat_run", "unknown tool");
+        if publish {
+            let publication = self
+                .publication
+                .as_ref()
+                .context("publication unavailable")?;
+            if let Err(error) = publication.available() {
+                privacy::text(&error.to_string())?;
+                return Ok((true, error.to_string()));
+            }
+        }
         let exe = std::env::current_exe()?;
         let mut cmd = process::command(exe.to_str().context("expected UTF-8 path")?);
         #[cfg(windows)]
@@ -131,6 +164,11 @@ impl Host<'_> {
             "--allow",
             self.allow,
         ]);
+        if self.publication.is_some() {
+            // A publication profile checks the same exact mode during plan
+            // and execution. Agent choices cannot turn a preview into a file.
+            cmd.arg("--exact");
+        }
         cmd.args(self.policy);
         let input = if plan {
             ensure!(
@@ -199,6 +237,23 @@ impl Host<'_> {
             data.as_object_mut()
                 .unwrap()
                 .retain(|key, _| !key.ends_with("Hash"));
+            if let Some(publication) = &self.publication {
+                data["publication"] = publication.target();
+            }
+        }
+        if publish && !failed {
+            let id = args["planId"].as_str().context("missing planId")?;
+            let publication = self
+                .publication
+                .as_ref()
+                .context("publication unavailable")?;
+            return match publication.publish(id, &data) {
+                Ok(answer) => Ok((false, answer.to_string())),
+                Err(_) => Ok((
+                    true,
+                    "Publication unconfirmed. Check jialat_receipt.".into(),
+                )),
+            };
         }
         Ok((failed, data.to_string()))
     }
@@ -255,7 +310,7 @@ impl Host<'_> {
                        "serverInfo":info})
             }
             Some("ping") => json!({}),
-            Some("tools/list") => tools(),
+            Some("tools/list") => tools(self.publication.is_some()),
             Some("tools/call") => {
                 let (failed, text) = match self.call(params) {
                     Ok(pair) => pair,
@@ -290,6 +345,17 @@ pub fn serve(args: &[String]) -> Result<()> {
         a == "--root" && b == "--allow" && !root.starts_with("--"),
         "expected --root DIR --allow LIST"
     );
+    let (publication, options) = match options {
+        [flag, file, write, output, store, journal, request, id, rest @ ..]
+            if flag == "--publish"
+                && write == "--write-root"
+                && store == "--journal"
+                && request == "--request-id" =>
+        {
+            (Some((file, output, journal, id)), rest)
+        }
+        _ => (None, options),
+    };
     policy(options)?;
     ensure!(
         cfg!(any(target_os = "linux", target_os = "macos", windows)),
@@ -307,10 +373,13 @@ pub fn serve(args: &[String]) -> Result<()> {
         cap_std::fs::Dir::from_std_file(crate::control::windows::open_directory(&canonical)?);
     if allow != "none" {
         ensure!(
-            allow.split(',').all(|key| key.starts_with("repo.")),
+            allow.split(',').all(catalog::isolated_read),
             "MCP requires explicit repo methods"
         );
     }
+    let publication = publication
+        .map(|(file, output, journal, id)| Publication::open(root, file, output, journal, id))
+        .transpose()?;
     let mut host = Host {
         root,
         workspace,
@@ -318,6 +387,7 @@ pub fn serve(args: &[String]) -> Result<()> {
         policy: options,
         index: catalog::granted(allow)?,
         pending: VecDeque::new(),
+        publication,
     };
     let mut initialized = false;
     let mut input = io::stdin().lock();

@@ -2,7 +2,7 @@
 //! to discover a path, and never drop an unresolved alternative.
 use super::Options;
 use crate::{
-    adapters, explain, git,
+    adapters, catalog, explain, git,
     permissions::Policy,
     runtime::{Data, Grants},
     syntax::{Arguments, Expr, Item},
@@ -54,11 +54,11 @@ impl Targets {
         Ok(())
     }
     pub fn method(&mut self, owner: &Item, kind: &str, op: &str, args: &[Expr]) -> Result<()> {
+        if let Some((key, index)) = catalog::find(kind, op).and_then(|method| method.output_path) {
+            return self.add(key, Path::of(owner, &args[index]));
+        }
         let (key, index) = match (kind, op) {
             ("ReadDir", "read") => ("repo.read", 0),
-            ("WriteDir", "writeJson") => ("out.writeJson", 0),
-            ("WriteDir", "create") => ("out.create", 0),
-            ("WriteDir", "copy") => ("out.copy", 1),
             ("Cron", "install") => ("cron.install", 0),
             ("Git", "propose") => {
                 if let Expr::List(extra) = &args[3] {
