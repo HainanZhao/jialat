@@ -58,6 +58,23 @@ python3 -B -m bench.agents.trials /path/to/after/jialat \
 
 Read one JSON line with a `message` field. Send that string to the session. Reply with `{"source":"..."}` and a newline. Repeat until the process exits. Only the session messages and submitted source count toward the transcript. Never share the record, environment, fixtures or repository with the session. Use a new private path outside the work tree for real records. Never score a synthetic probe as a model trial.
 
+For on-demand discovery, add `--progressive` to **both** languages in a fresh comparison. The first message carries the public contract, granted names, limits and request syntax. A reply such as `{"source":"?repo.read"}` requests a signature and relevant result types. Python uses its own displayed names, for example `?client.read`. Send `?guide` or `?tools` for the same language guide or full catalog as the default mode. Up to four exact help requests are available across the trial, including retries. Every other reply counts as a program. A lookup uses no execution attempt and grants no authority. The scorer counts each request and reply, including repeats, and rejects missing or altered help responses and mixed modes.
+
+Measure the 15 public opening prompts without starting a session or worker. Use Python with `tiktoken==0.14.0`.
+
+```sh
+python3 -B -m bench.agents.trials.measure target/release/jialat
+```
+
+| Total prompt tokens, o200k_base | JIALAT | Python |
+| --- | ---: | ---: |
+| Full guide and catalog up front | 19,528 | 17,782 |
+| Progressive opening only | 2,966 | 3,007 |
+| Opening plus a full catalog request | 6,663 | 4,448 |
+| Opening plus both full requests | 20,148 | 18,443 |
+
+These counts use the current paired guides and the public tasks with Python 3.9.6. The last two rows charge both sides of each help exchange. Reading both pages costs more than sending everything initially. Source, execution feedback and retries still require separate trial measurements.
+
 - Each attempt gets a preflight check and, if accepted, fresh visible and hidden workspaces. The runner stops on success or after three attempts. Visible diagnostics are bounded. A failed hidden case gets a fixed message. The private record contains first and retry outcomes, fixture hashes, process statuses, elapsed milliseconds and counts of recorded peer calls. It includes all visible messages unless a privacy refusal requires withholding the transcript. Token scoring rejects missing transcripts.
 - The CLI creates the record exclusively with mode 0600. An empty file after interruption reserves that trial. Exclude infrastructure failures from scoring and investigate before retrying an effect. Supply one build at a time to the [paired scorer](#scoring).
 - On macOS the [Python worker](trials/worker.py) starts with isolated imports, no site packages, an empty environment and closed inherited descriptors except standard streams. It loads the fixed client and common standard library modules before applying a deny-by-default macOS sandbox. It checks that directory listing fails before the host sends source. Compilation and each execution use fresh workers. Imports requiring new file access can fail. Unsupported systems or failed sandbox startup abort the trial. No in-process fallback executes submissions.

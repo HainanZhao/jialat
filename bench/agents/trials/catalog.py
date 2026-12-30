@@ -74,7 +74,7 @@ def legacy_fields(binary, op, flags):
     return fields
 
 
-def prompt(binary, case, language):
+def _sections(binary, case, language):
     public = contract(case)
     if language not in ("python", "jialat"):
         raise ValueError("unsupported language")
@@ -88,27 +88,46 @@ def prompt(binary, case, language):
     def tools(*flags):
         return parse(subprocess.check_output([binary, "tools", *flags], env=ENV, timeout=10))
 
-    catalog, fields = [], {}
+    def shapes(fields):
+        lines = []
+        for name, shape in sorted(fields.items()):
+            line = f"{name} = {shape}"
+            if language == "python":
+                for old, new in (("FileInfo", "File"), ("LogPage", "Page"), ("LogLine", "Line")):
+                    line = line.replace(old, new)
+            lines.append(line)
+        return lines
+
+    catalog, fields, pages = [], {}, {}
     for op in case.grants:
         handle, name = op.split(".")
         flags = ["--module", MODULE] if handle == "issues" else []
         data = tools(op, *flags)
+        definitions = {}
         if op not in ("repo.read", "repo.search") or language == "jialat":
-            fields.update(data["types"] if "types" in data else legacy_fields(binary, op, flags))
+            definitions = data["types"] if "types" in data else legacy_fields(binary, op, flags)
         elif op == "repo.search":
-            fields["Hit"] = data.get("types", {}).get("Hit", "{ path: string, line: int, column: int, text: string }")
+            definitions["Hit"] = data.get("types", {}).get("Hit", "{ path: string, line: int, column: int, text: string }")
+        fields.update(definitions)
+        start = len(catalog)
         if language == "python":
+            names = ["client." + method for method in PYTHON[op]]
             for method in PYTHON[op]:
                 sig = str(inspect.signature(getattr(Surface, method)))
                 sig = sig.replace("self, ", "").replace("(self)", "()")
                 catalog.append("client." + method + sig.replace("bench.agents.harness.client.", "")
                                .replace("bench.agents.trials.surface.", "").replace("typing.", ""))
         else:
+            names = [op]
             catalog.append(op + (data["methods"][op] if flags else data[handle][name]))
+        for key, signature in zip(names, catalog[start:]):
+            related = {} if key in ("client.count", "client.search") else definitions
+            pages["?" + key] = "\n".join([signature, *shapes(related)])
     if language == "jialat":
         builtins = tools()
         if "repo.read" in case.grants:
             catalog.append("repo.json" + builtins["repo"]["json"])
+            pages["?repo.json"] = catalog[-1]
         for handle in ("text", "json"):
             catalog.extend(f"{handle}.{k}{v}" for k, v in builtins[handle].items())
     if language == "python":
@@ -117,13 +136,23 @@ def prompt(binary, case, language):
             catalog.append("Use typing.Optional[T] for nullable values. Declare optional keys in a TypedDict with total=False.")
         if fields:
             catalog.append("Records are dictionaries. T[] means a list and T? permits None.")
-    for name, shape in sorted(fields.items()):
-        line = f"{name} = {shape}"
-        if language == "python":
-            for old, new in (("FileInfo", "File"), ("LogPage", "Page"), ("LogLine", "Line")):
-                line = line.replace(old, new)
-        catalog.append(line)
-    return "\n".join([guide.strip(), public, "Available methods and result types.",
-                      *catalog, "Submit raw source only. Three attempts, 30 seconds per execution, "
-                      f"tool call limit {call_limit(case.task)}, 4096 output bytes. "
-                      "The second fixture is private."])
+    limits = (f"Three attempts, 30 seconds per execution, tool call limit {call_limit(case.task)}, "
+              "4096 output bytes. The second fixture is private.")
+    pages["?guide"] = guide.strip()
+    pages["?tools"] = "\n".join(["Available methods and result types.", *catalog, *shapes(fields)])
+    return public, limits, pages
+
+
+def prompt(binary, case, language):
+    public, limits, pages = _sections(binary, case, language)
+    return "\n".join([pages["?guide"], public, pages["?tools"], "Submit raw source only. " + limits])
+
+
+def progressive(binary, case, language):
+    public, limits, pages = _sections(binary, case, language)
+    names = " ".join(q[1:] for q in pages if q not in ("?tools", "?guide"))
+    intro = "Submit JIALAT source." if language == "jialat" else "Submit Python def solve(client, inputs)."
+    message = "\n".join([intro, public, "Granted methods " + (names or "none"), limits,
+                         "Up to four help requests per trial. Send ?guide, ?tools or ? followed "
+                         "immediately by a listed method name. Other replies count as source."])
+    return message, pages

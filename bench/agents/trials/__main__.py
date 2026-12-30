@@ -34,7 +34,8 @@ def run(args):
     # Reserve a private destination before the first effect. Never overwrite a trial.
     fd = os.open(args.record, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as output:
-        record = trial(args.binary, args.task, args.language, args.trial, exchange, settings=settings)
+        record = trial(args.binary, args.task, args.language, args.trial, exchange,
+                       settings=settings, progressive=args.progressive)
         if record["binary"] != replay["binaries"][args.build]:
             raise Unavailable("binary changed")
         record["build"] = args.build
@@ -48,6 +49,7 @@ def main():
     parser.add_argument("--replay", type=Path, required=True)
     parser.add_argument("--record", type=Path, required=True)
     parser.add_argument("--language", choices=("jialat","python"), required=True)
+    parser.add_argument("--progressive", action="store_true", help="load guide and signatures on demand")
     parser.add_argument("--task", choices=TASKS, required=True)
     parser.add_argument("--trial", type=int, choices=(1,2,3), required=True)
     parser.add_argument("--model", required=True)

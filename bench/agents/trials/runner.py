@@ -16,7 +16,7 @@ from ..harness.oracle import Result, correct, parse
 from ..harness.replay import LOCK, digest, verify
 from ..observe import phase
 from . import sandbox
-from .catalog import contract, prompt
+from .catalog import contract, progressive as discovery_prompt, prompt
 from .helpers import call_limit
 
 
@@ -167,8 +167,8 @@ def evaluate(binary, task, language, source):
     return dict(check="accepted", runs=runs), feedback, True
 
 
-def trial(binary, task, language, number, submit, *, settings):
-    """submit receives the next visible message and returns one complete script."""
+def trial(binary, task, language, number, submit, *, settings, progressive=False):
+    """Submit a whole script, or request one bounded help page in progressive mode."""
     if task not in TASKS or language not in ("jialat", "python") or number not in (1, 2, 3):
         raise ValueError("invalid trial identifier")
     if (type(settings) is not dict or set(settings) != {"model", "sampling"}
@@ -188,13 +188,20 @@ def trial(binary, task, language, number, submit, *, settings):
     if not screen(binary, encode(settings).decode()):
         raise ValueError("sensitive trial metadata")
     case = fixture(task, False)
-    message = prompt(binary, case, language)
+    message, pages = (discovery_prompt(binary, case, language) if progressive else
+                      (prompt(binary, case, language), {}))
+    lookups = []
     contract_hash = digest(contract(case).encode())
     prompt_hash = digest(message.encode())
     messages, attempts = [], []
     complete = True
     for _ in range(3):
         source = submit(message)
+        while type(source) is str and source in pages and len(lookups) < 4:
+            lookups.append(len(messages) + 1)
+            messages.extend((message, source))
+            message = pages[source]
+            source = submit(message)
         if type(source) is not str:
             raise ValueError("expected one complete source string")
         attempt, feedback, retain = evaluate(binary, task, language, source)
@@ -214,6 +221,9 @@ def trial(binary, task, language, number, submit, *, settings):
                   lock=digest(encode(lock)), fixtures=lock["fixtures"][task],
                   contractHash=contract_hash, promptHash=prompt_hash,
                   python=platform.python_version(), settings=settings)
+    if progressive:
+        record["discovery"] = dict(mode="progressive", lookups=lookups,
+                                   pages={key:digest(page.encode()) for key,page in pages.items()})
     if complete:
         record["messages"] = messages
     else:

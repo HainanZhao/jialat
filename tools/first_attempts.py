@@ -103,6 +103,41 @@ def score_trial(row, record, token_count):
         row["successfulTokens" if solved else "failedTokens"] += cost
 
 
+def check_discovery(record):
+    if "discovery" not in record:
+        return None
+    info = record["discovery"]
+    if not isinstance(info, dict) or info.get("mode") != "progressive":
+        raise ValueError("invalid discovery mode")
+    pages, lookups = info.get("pages"), info.get("lookups")
+    if (not isinstance(pages, dict) or not {"?guide", "?tools"} <= pages.keys()
+            or not all(isinstance(key, str) and key.startswith("?") and isinstance(pin, str)
+                       and re.fullmatch("[0-9a-f]{64}", pin) for key, pin in pages.items())
+            or not isinstance(lookups, list) or len(lookups) > 4
+            or not all(type(pos) is int and pos > 0 and pos % 2 for pos in lookups)
+            or sorted(set(lookups)) != lookups or "promptHash" not in record):
+        raise ValueError("invalid discovery evidence")
+    if record.get("transcriptWithheld") is True and "messages" not in record:
+        return pages
+    messages = record.get("messages")
+    retries = record.get("retries")
+    if (not isinstance(retries, list) or not isinstance(messages, list)
+            or len(messages) != 2 * (1 + len(retries) + len(lookups))
+            or not all(isinstance(message, str) for message in messages)):
+        raise ValueError("incomplete discovery transcript")
+    seen = []
+    for index in range(1, len(messages), 2):
+        key = messages[index]
+        if key not in pages or len(seen) == 4:
+            continue
+        if index + 1 >= len(messages) or hashlib.sha256(messages[index+1].encode()).hexdigest() != pages[key]:
+            raise ValueError("missing or changed help response")
+        seen.append(index)
+    if lookups != seen:
+        raise ValueError("missing or changed help request")
+    return pages
+
+
 def check_prompts(pair):
     # Older scorer records have no prompt identities. Once present, the
     # public task must match across every language in the pair.
@@ -150,6 +185,8 @@ def summarize(records, *, four_way=False, token_count=None):
             for row in stats.values():
                 row.update(tokens=0, successfulTokens=0, failedTokens=0)
         pairs = 0
+        progressive = None
+        catalogs = {}
         for number in range(1, count + 1):
             task = f"{prefix}{number:02}"
             for trial in range(1, 4):
@@ -161,10 +198,22 @@ def summarize(records, *, four_way=False, token_count=None):
                 check_prompts(pair)
                 pairs += 1
                 for record in pair:
+                    if record["language"] in LANGUAGES:
+                        pages = check_discovery(record)
+                        if progressive is None:
+                            progressive = pages is not None
+                        if progressive != (pages is not None):
+                            raise ValueError("mixed discovery modes in one comparison")
+                        if pages is not None:
+                            key = (task, record["language"])
+                            if catalogs.setdefault(key, pages) != pages:
+                                raise ValueError("help changed across trials")
                     score_trial(stats[record["language"]], record, token_count)
         if pairs:
             complete = pairs == count * 3 and not any(r["unreportedTrials"] for r in stats.values())
             report[split] = dict(pairs=pairs, complete=complete, **stats)
+            if progressive:
+                report[split]["discovery"] = "progressive"
     if remaining or not report:
         raise ValueError("unknown task, invalid trial or empty input")
     return report
