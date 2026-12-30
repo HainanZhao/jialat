@@ -18,7 +18,9 @@ use std::{
     sync::Mutex,
 };
 use windows_sys::Win32::{
-    Foundation::{LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0},
+    Foundation::{
+        LocalFree, SetHandleInformation, GENERIC_ALL, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
+    },
     Security::{
         Authorization::ConvertSidToStringSidW,
         EqualSid, FreeSid, GetTokenInformation, IsValidSid,
@@ -30,13 +32,17 @@ use windows_sys::Win32::{
         Com::CoTaskMemFree,
         JobObjects::*,
         Pipes::CreatePipe,
+        StationsAndDesktops::*,
         Threading::*,
         WindowsProgramming::{
             PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT,
             PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
         },
     },
-    UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
+    UI::{
+        Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
+        WindowsAndMessaging::CWF_CREATE_ONLY,
+    },
 };
 
 fn check(ok: i32) -> io::Result<()> {
@@ -228,8 +234,69 @@ impl Drop for Worker {
     }
 }
 
-fn launch(command: &str) -> Result<(Worker, File, File)> {
+struct Display {
+    station: HWINSTA,
+    desktop: HDESK,
+    name: Vec<u16>,
+}
+
+impl Drop for Display {
+    fn drop(&mut self) {
+        // SAFETY: the station was exclusively created. Close its desktop first.
+        unsafe {
+            if !self.desktop.is_null() {
+                CloseDesktop(self.desktop);
+            }
+            CloseWindowStation(self.station);
+        }
+    }
+}
+
+fn private_display(profile: &Profile, sid: &Sid) -> Result<Display> {
+    // Station selection is process-wide. The CLI has no GUI threads.
+    static SELECT: Mutex<()> = Mutex::new(());
+    let _lock = SELECT.lock().unwrap();
+    let mut name = profile.0.clone();
+    name.pop();
+    name.extend(wide(OsStr::new("\\Default")));
+    control::windows::private_display(&sid.text()?, |station_acl, desktop_acl| {
+        // SAFETY: names are terminated and descriptors live through creation.
+        // No fallible return between selecting the station and restoring it.
+        unsafe {
+            let original = GetProcessWindowStation();
+            check(i32::from(!original.is_null()))?;
+            let station = CreateWindowStationW(
+                profile.0.as_ptr(),
+                CWF_CREATE_ONLY,
+                GENERIC_ALL,
+                station_acl,
+            );
+            check(i32::from(!station.is_null())).context("cannot create worker station")?;
+            let mut display = Display {
+                station,
+                desktop: null_mut(),
+                name,
+            };
+            check(SetProcessWindowStation(station)).context("cannot select worker station")?;
+            display.desktop = CreateDesktopW(
+                windows_sys::core::w!("Default"),
+                null(),
+                null(),
+                0,
+                GENERIC_ALL | DESKTOP_CREATEWINDOW,
+                desktop_acl,
+            );
+            let created = check(i32::from(!display.desktop.is_null()));
+            check(SetProcessWindowStation(original)).context("cannot restore caller station")?;
+            created.context("cannot create worker desktop")?;
+            Ok(display)
+        }
+    })
+}
+
+fn launch(command: &str) -> Result<(Worker, File, File, Display)> {
     let (profile, sid, image) = stage()?;
+    let mut display = private_display(&profile, &sid)?;
     let job = job()?;
     let (input, writer) = pipe()?;
     let (reader, output) = pipe()?;
@@ -315,6 +382,7 @@ fn launch(command: &str) -> Result<(Worker, File, File)> {
         startup.lpAttributeList = list;
         startup.StartupInfo.cb = size_of_val(&startup) as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        startup.StartupInfo.lpDesktop = display.name.as_mut_ptr();
         startup.StartupInfo.hStdInput = handles[0];
         startup.StartupInfo.hStdOutput = handles[1];
         startup.StartupInfo.hStdError = handles[2];
@@ -340,7 +408,7 @@ fn launch(command: &str) -> Result<(Worker, File, File)> {
             _profile: profile,
         };
         verify(worker.process.as_raw_handle(), Some(&sid))?;
-        Ok((worker, reader, writer))
+        Ok((worker, reader, writer, display))
     }
 }
 
@@ -441,7 +509,7 @@ pub fn execute(
     complete: bool,
     phase: &mut &'static str,
 ) -> Result<Value> {
-    let (worker, mut rx, tx) = launch("jialat.exe --internal-isolated-worker")?;
+    let (worker, mut rx, tx, _display) = launch("jialat.exe --internal-isolated-worker")?;
     let handle = worker.process.try_clone()?;
     *ACTIVE.lock().unwrap() = Some(worker);
     let mut ready = [0; 4];
@@ -480,6 +548,23 @@ pub fn execute(
 mod tests {
     use super::*;
 
+    fn station_name() -> String {
+        let mut name = [0u16; 256];
+        let mut len = 0;
+        // SAFETY: the process owns its current station. The output length is in bytes.
+        unsafe {
+            check(GetUserObjectInformationW(
+                GetProcessWindowStation(),
+                UOI_NAME,
+                name.as_mut_ptr().cast(),
+                size_of_val(&name) as u32,
+                &mut len,
+            ))
+            .unwrap();
+        }
+        String::from_utf16(&name[..len as usize / 2 - 1]).unwrap()
+    }
+
     #[test]
     fn profile_launch_has_no_ambient_environment() {
         let block = environment_block().unwrap();
@@ -496,6 +581,15 @@ mod tests {
         // pass it a test path over the explicit inherited input handle.
         if std::env::current_exe().unwrap().file_name().unwrap() == "jialat.exe" {
             verify_access().unwrap();
+            assert_eq!(
+                station_name(),
+                std::env::current_dir()
+                    .unwrap()
+                    .file_name()
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+            );
             let (outside, port): (PathBuf, u16) = serde_json::from_reader(io::stdin()).unwrap();
             assert!(File::open(outside.join("data")).is_err());
             assert!(File::create(outside.join("outside-write")).is_err());
@@ -517,9 +611,11 @@ mod tests {
         control::windows::create_dir(&folder, None).unwrap();
         fs::write(folder.join("data"), "private").unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let (worker, mut reader, mut writer) =
+        let caller = station_name();
+        let (worker, mut reader, mut writer, _display) =
             launch("jialat.exe --exact isolate::windows::tests::native_boundary --nocapture")
                 .unwrap();
+        assert_eq!(station_name(), caller);
         writer
             .write_all(
                 &serde_json::to_vec(&(&folder, listener.local_addr().unwrap().port())).unwrap(),

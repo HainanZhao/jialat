@@ -86,7 +86,7 @@ fn user() -> Result<Box<[usize]>> {
     Ok(buffer)
 }
 
-fn descriptor(worker: Option<&str>) -> Result<Local> {
+fn user_descriptor(make_rule: impl FnOnce(&str) -> Result<String>) -> Result<Local> {
     let token = user()?;
     let mut sid = null_mut();
     let mut descriptor = null_mut();
@@ -103,23 +103,7 @@ fn descriptor(worker: Option<&str>) -> Result<Local> {
             len += 1;
         }
         let id = String::from_utf16(std::slice::from_raw_parts(sid, len))?;
-        let rule = if worker == Some(ALL_PACKAGES) {
-            // Non-inheritable read access to the empty probe file only.
-            format!("O:{id}D:P(A;;FA;;;{id})(A;;GR;;;{ALL_PACKAGES})")
-        } else if let Some(package) = worker {
-            ensure!(
-                package.starts_with("S-1-15-2-")
-                    && package[9..]
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || b == b'-'),
-                "invalid AppContainer SID"
-            );
-            // Only a freshly created staging directory receives inheritable
-            // read/execute access for this one worker. Never modify existing ACLs.
-            format!("O:{id}D:P(A;OICI;FA;;;{id})(A;OICI;GRGX;;;{package})")
-        } else {
-            format!("O:{id}D:P(A;;FA;;;{id})")
-        };
+        let rule = make_rule(&id)?;
         let sddl: Vec<_> = rule.encode_utf16().chain([0]).collect();
         check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl.as_ptr(),
@@ -129,6 +113,54 @@ fn descriptor(worker: Option<&str>) -> Result<Local> {
         ))?;
     }
     Ok(Local(descriptor))
+}
+
+fn validate_package(package: &str) -> Result<()> {
+    ensure!(
+        package.starts_with("S-1-15-2-")
+            && package[9..]
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'-')
+            && package != ALL_PACKAGES,
+        "invalid AppContainer SID"
+    );
+    Ok(())
+}
+
+fn descriptor(worker: Option<&str>) -> Result<Local> {
+    user_descriptor(|id| {
+        let rule = if worker == Some(ALL_PACKAGES) {
+            // Non-inheritable read access to the empty probe file only.
+            format!("O:{id}D:P(A;;FA;;;{id})(A;;GR;;;{ALL_PACKAGES})")
+        } else if let Some(package) = worker {
+            validate_package(package)?;
+            // Only a freshly created staging directory receives inheritable
+            // read/execute access for this one worker. Never modify existing ACLs.
+            format!("O:{id}D:P(A;OICI;FA;;;{id})(A;OICI;GRGX;;;{package})")
+        } else {
+            format!("O:{id}D:P(A;;FA;;;{id})")
+        };
+        Ok(rule)
+    })
+}
+
+pub(crate) fn private_display<T>(
+    worker: &str,
+    create: impl FnOnce(&SECURITY_ATTRIBUTES, &SECURITY_ATTRIBUTES) -> Result<T>,
+) -> Result<T> {
+    validate_package(worker)?;
+    // A low mandatory label permits USER32 initialization on these two new
+    // objects only. Never grant a package access to the caller's desktop.
+    let descriptor = |rights: u32| {
+        user_descriptor(|id| {
+            Ok(format!(
+                "O:{id}D:P(A;;GA;;;{id})(A;;{rights:#x};;;{worker})S:(ML;;NW;;;LW)"
+            ))
+        })
+    };
+    let station = descriptor(0x20327)?;
+    let desktop = descriptor(0x201ff)?;
+    create(&attributes(&station), &attributes(&desktop))
 }
 
 fn attributes(d: &Local) -> SECURITY_ATTRIBUTES {
