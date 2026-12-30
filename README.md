@@ -184,9 +184,9 @@ The branch and retained-output workflows are experimental. Agents can use [struc
 ## Safety
 
 - **Partial results are not passed off as complete.** Counting an incomplete search fails, and so does reading command output that was cut off.
-- **External calls are not repeated.** If an MCP call fails after it was sent, the script stops, even inside a `catch`.
+- **Uncertain MCP calls stop the script.** If a call fails after dispatch, the script stops, even inside a `catch`. Check the provider before retrying.
 - **Privacy checks depend on the input.** Source files skip password checks by default. See the [privacy guide](runtime.md#privacy) for supported extensions and strict mode.
-- **The host stays in control.** An agent with its own shell access can still act outside JIALAT, and programs you grant run with your OS permissions. Use OS isolation for untrusted code.
+- **The host stays in control.** An agent with its own shell access can still act outside JIALAT, and programs you grant run with your OS permissions. The experimental [read-only sandbox](runtime.md#isolate-a-read-only-task) applies after validation on supported macOS and Linux hosts. Keep untrusted workloads outside this release's scope.
 
 ## Benchmarks
 

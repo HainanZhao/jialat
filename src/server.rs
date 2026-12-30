@@ -157,6 +157,18 @@ impl Host<'_> {
         let output = process::capture_input(cmd, Some(input.clone()), 35000, 8192)?;
         ensure!(!output.timeout && output.complete, "incomplete response");
         let failed = output.code != 0;
+        // sandbox_init can write native diagnostics directly to stderr
+        // before the runner's JSON. Return only the known, fixed error.
+        #[cfg(target_os = "macos")]
+        if !plan && output.code == 1 && output.stdout.is_empty() {
+            let diagnostic = json!({"phase":"isolate","error":"macOS isolation unavailable"});
+            if output
+                .stderr
+                .ends_with(format!("{diagnostic}\n").as_bytes())
+            {
+                return Ok((true, diagnostic.to_string()));
+            }
+        }
         let mut data = crate::json::parse(if failed {
             &output.stderr
         } else {

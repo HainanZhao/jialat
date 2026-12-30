@@ -33,4 +33,6 @@ The host's allow list is the authority. A client that can request a plan can als
 
 ## Check client compatibility
 
-On a Mac with both clients and `sandbox-exec`, run `python3 -B tools/check_mcp_hosts.py target/release/jialat` from the checkout. It registers the binary in disposable settings, disables network access and checks that Codex discovers all three tools and Claude Code reports a connection. It makes no inference requests. The separate Rust integration tests exercise planning, execution, rejected grants and malformed input on Linux and macOS.
+On a Mac with both clients and `sandbox-exec`, run `python3 -B tools/check_mcp_hosts.py target/release/jialat` from the checkout. The check gives both clients disposable settings and denies them network access. Codex uses its local app-server tool API to discover methods, plan and run a typed read, and check replay and permission refusals. Claude Code connects directly and reports its connection status. No model turn runs.
+
+macOS can refuse a second sandbox inside an already sandboxed client. Discovery and planning may succeed while execution fails with `macOS isolation unavailable`. The runner refuses to execute in that case. The Codex check uses private pipes to an independently started MCP host so the client and runner can each enforce their own sandbox. A separate macOS test verifies the nested failure. Linux and macOS tests exercise the stdio server directly.

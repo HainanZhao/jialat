@@ -34,7 +34,10 @@ struct Client(Child, BufReader<ChildStdout>);
 
 impl Client {
     fn new(root: &Workspace, flags: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_jialat"))
+        Self::launch(Command::new(env!("CARGO_BIN_EXE_jialat")), root, flags)
+    }
+    fn launch(mut command: Command, root: &Workspace, flags: &[&str]) -> Self {
+        let mut child = command
             .args(["mcp", "--root", root.path(), "--allow", "repo.read"])
             .args(flags)
             .env("PATH", "")
@@ -76,6 +79,29 @@ impl Drop for Client {
         self.0.stdin.take();
         let _ = self.0.wait();
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn nested_sandbox_fails_closed_with_a_structured_error() {
+    let root = Workspace::new();
+    let mut cmd = Command::new("/usr/bin/sandbox-exec");
+    cmd.args([
+        "-p",
+        "(version 1)(allow default)(deny network*)",
+        env!("CARGO_BIN_EXE_jialat"),
+    ]);
+    let mut client = Client::launch(cmd, &root, &[]);
+    let plan: Value =
+        serde_json::from_str(&client.call("jialat_plan", json!({"source":"return 42"}), true))
+            .unwrap();
+    let key = json!({"planId":plan["planId"]});
+    let failed = client.call("jialat_run", key.clone(), false);
+    assert_eq!(
+        serde_json::from_str::<Value>(&failed).unwrap_or_else(|_| panic!("{failed}")),
+        json!({"phase":"isolate","error":"macOS isolation unavailable"})
+    );
+    assert!(client.call("jialat_run", key, false).contains("consumed"));
 }
 
 #[test]
