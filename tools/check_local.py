@@ -76,6 +76,17 @@ def check(binary, node, root):
     require(script("cleanup", *read)[0]["path"] == "artifact.bin", "file listing")
     require(script("oversized", *read, "--allow", "repo.files", ask=True), "boolean question")
     require(script("workspace", *read)["todos"] == 1, "workspace search")
+    require(script("audit", *read, "--allow", "repo.search") == {
+        "complete": True, "redactionVisits": 0, "skippedFileVisits": 0,
+        "visibleHits": 1, "visibleOver": 1,
+    }, "complete audit")
+    masked = repo / "src/contact.rs"
+    masked.write_bytes(b"// FIXME person@example.invalid\n")
+    require(script("audit", *read, "--allow", "repo.search") == {
+        "complete": False, "redactionVisits": 8, "skippedFileVisits": 0,
+        "visibleHits": 2, "visibleOver": 2,
+    }, "screened audit")
+    masked.unlink()
     report = script("report", *read, "--write-root", out, args={"minBytes": 1})
     require(report[0]["path"] == "job.log" and
             json.loads((out / "large.json").read_text()) == report, "published report")

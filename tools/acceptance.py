@@ -61,12 +61,26 @@ def recovery(binary, project, root, env):
     print("Workflow handoff, input pin and replay checks passed")
 
 
+def screened_audit(binary, project, root, env):
+    (root / "src" / "rules.rs").write_bytes(b"// TODO use a boundary\n")
+    (root / "src" / "contact.rs").write_bytes(b"// FIXME person@example.invalid\n")
+    result = subprocess.run(
+        [binary, "examples/audit.jlt", "--root", root, "--allow", "repo.search",
+         "--require-permissions"], cwd=project, env=env, capture_output=True, timeout=20,
+    )
+    expected = {"complete": False, "visibleHits": 2, "visibleOver": 2,
+                "redactionVisits": 8, "skippedFileVisits": 0}
+    if result.returncode or result.stderr or json.loads(result.stdout) != expected:
+        raise ValueError("packaged audit did not report the screened counts and exclusions")
+
+
 def main(binary, project=ROOT):
     env = dict(os.environ, PATH="")
     with TemporaryDirectory(prefix="jialat acceptance ") as temp:
         root = Path(temp)
         recovery(binary, project, root, env)
         (root / "src").mkdir()
+        screened_audit(binary, project, root, env)
         (root / "src" / "a file.ts").write_bytes(b"ERROR ERROR\r\nOK\r\n" * 50000)
         rng = random.Random(42)
         values = [rng.randrange(1024) / 4 for _ in range(1000000)]
