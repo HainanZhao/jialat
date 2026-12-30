@@ -192,6 +192,47 @@ fn empty_float_reduction_and_precision_are_distinct_from_integers() {
 }
 
 #[test]
+fn skip_preserves_order_types_and_the_original_input() {
+    let source = "task page(xs: int[], n: int) { return {page:xs.skip(n).take(2), all:xs} }";
+    for (n, expected) in [
+        (0, json!([3, 2])),
+        (1, json!([2, 1])),
+        (3, json!([])),
+        (i64::MAX, json!([])),
+    ] {
+        let args = json!({"xs":[3,2,1],"n":n}).to_string();
+        assert_eq!(
+            invoke(&["run", "-", "--args", &args], source, true),
+            json!({"page":expected,"all":[3,2,1]})
+        );
+    }
+    assert_eq!(run(&["eval", "[1.0,2.0].skip(1).sum()"]), json!(2.0));
+    let rows = r#"type Row = { name: string, ok: bool }
+        task select(rows: Row[]) { return rows.skip(1).take(1).map(r => r.name) }"#;
+    let args =
+        r#"{"rows":[{"name":"a","ok":true},{"name":"b","ok":false},{"name":"c","ok":true}]}"#;
+    assert_eq!(
+        invoke(&["run", "-", "--args", args], rows, true),
+        json!(["b"])
+    );
+    let ws = Workspace::new();
+    ws.write("lines.rs", "keep a\nignore\nkeep b\nkeep c\n");
+    let filtered =
+        r#"repo.read("lines.rs").text.lines().filter(s => s.startsWith("keep")).skip(1).take(1)"#;
+    assert_eq!(
+        run(&["eval", filtered, "--root", ws.path()]),
+        json!(["keep b"])
+    );
+    assert_eq!(
+        invoke(&["eval", "[1].skip(-1)"], "", false)["phase"],
+        "execute"
+    );
+    for expr in ["[1].skip(true)", "(1).skip(2)", "[1].skip(1.0)"] {
+        assert_eq!(invoke(&["eval", expr], "", false)["phase"], "check");
+    }
+}
+
+#[test]
 fn take_is_an_explicit_prefix_and_preserves_the_source() {
     let source = "task top(xs: int[], n: int) { return {first:xs.take(n), all:xs} }";
     for (n, expected) in [(0, json!([])), (1, json!([3])), (9, json!([3, 2]))] {

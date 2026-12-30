@@ -145,7 +145,7 @@ Use `throw` to raise an error. Functions declare escaping errors with `throws`. 
 
 External tool modules use ordinary method calls and the same `needs` bindings as built-ins. See [the extension contract](modules.md) and run `python3 tools/demo.py` for a Python demonstration of local and MCP providers.
 
-Use `items.count()` for array length and `items.take(n)` for up to `n` leading items. On integer and float64 arrays, `sum()` adds in order with a zero identity. Both `min()` and `max()` return null for empty input. Read typed JSON files with `try repo.json<T>(path)`. Typed JSON encoding uses `json.encode(value)` on serializable values and raises `EncodeError` for unrepresentable values such as nonfinite floats. The host can display a summary or table without changing the underlying return type. A rendered preview must never become the input to a later program operation.
+Use `items.count()` for array length, `items.take(n)` for up to `n` leading items and `items.skip(n)` for the remaining items. On integer and float64 arrays, `sum()` adds in order with a zero identity. Both `min()` and `max()` return null for empty input. Read typed JSON files with `try repo.json<T>(path)`. Typed JSON encoding uses `json.encode(value)` on serializable values and raises `EncodeError` for unrepresentable values such as nonfinite floats. The host can display a summary or table without changing the underlying return type. A rendered preview must never become the input to a later program operation.
 
 ## Agent contract
 

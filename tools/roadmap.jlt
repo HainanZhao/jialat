@@ -1,0 +1,7 @@
+permissions { repo.search }
+
+task openItems(offset: int = 0, limit: int = 5) {
+  let open = repo.search("^- \\[ \\] ", inFiles: "ROADMAP.md", regex: true)
+  let items = open.skip(offset).take(limit).map(hit => { line: hit.line, text: hit.text })
+  return { total: open.count(), offset, items }
+}

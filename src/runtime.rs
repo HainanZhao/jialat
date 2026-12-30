@@ -1520,30 +1520,30 @@ impl<'a> Host<'a> {
                 };
                 Value::Array(values).into()
             }
-            Take(x, n) => {
+            Take(x, n) | Skip(x, n) => {
                 let input = self.items(x)?;
                 let n = self.eval(n)?.int();
-                ensure!(n >= 0, "take expects a nonnegative count");
-                let len = input.len().min(usize::try_from(n).unwrap_or(usize::MAX));
-                if len == input.len() {
+                let skip = matches!(e, Skip(..));
+                let method = if skip { "skip" } else { "take" };
+                ensure!(n >= 0, "{method} expects a nonnegative count");
+                let len = input.len();
+                let split = len.min(usize::try_from(n).unwrap_or(usize::MAX));
+                let range = if skip { split..len } else { 0..split };
+                if range.len() == len {
                     input
                 } else {
                     match input {
-                        Data::Array(a) => Data::Array(Rc::new(a[..len].to_vec())),
-                        Data::Packed(xs) => {
-                            Value::Array((0..len).map(|i| xs.get(i)).collect()).into()
-                        }
-                        Data::Table(rows) => {
-                            Value::Array((0..len).map(|i| rows.object(i)).collect()).into()
-                        }
+                        Data::Array(a) => Data::Array(Rc::new(a[range].to_vec())),
+                        Data::Packed(xs) => Data::Packed(Rc::new(xs.slice(range))),
+                        Data::Table(rows) => Data::Table(Rc::new(rows.slice(range))),
                         Data::Selected(lines, t) => {
-                            Data::tagged(lines.prefix(len), t.select(0..len))
+                            Data::Selected(Rc::new(lines.slice(range.clone())), t.select(range))
                         }
                         Data::Tagged(v, t) => Data::tagged(
-                            Value::Array(v.as_array().unwrap()[..len].to_vec()),
-                            t.select(0..len),
+                            Value::Array(v.as_array().unwrap()[range.clone()].to_vec()),
+                            t.select(range),
                         ),
-                        Data::Val(v) => Value::Array(v.as_array().unwrap()[..len].to_vec()).into(),
+                        Data::Val(v) => Value::Array(v.as_array().unwrap()[range].to_vec()).into(),
                         _ => unreachable!("checked array"),
                     }
                 }

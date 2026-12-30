@@ -179,5 +179,5 @@ Run Rust formatting, warning-free Clippy, release integration tests with an empt
 - [ ] Accept inline code in Markdown that assigns a secret-like name from a call.
 - [x] Look up a type by name with `jialat tools Hit`.
 - [x] Honor repository-local Git exclusions when scanning the working checkout.
-- [ ] Skip the first items of an array, as `take` keeps them.
-- [ ] Resolve `..` in a path that stays inside the root.
+- [x] Page through open items with `jialat tools/roadmap.jlt --root . --args '{"offset":5,"limit":5}'`. Use [skip and take](runtime.md#array-operations) together.
+- [x] Resolve relative Markdown links inside the root in the pre-push script and report links that escape it.

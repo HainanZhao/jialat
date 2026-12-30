@@ -383,6 +383,7 @@ A callback takes one item. The checker infers its type from the array and checks
 | `rows.map(r => { service: r.service, seconds: r.ms / 1000 })` | One result per row, with inferred field names and types. Bare field names such as `{ service }` use the binding of that name. Quoted keys create a map. |
 | `rows.sortBy(r => r.ms, descending: true)` | Stable order by a number, string or named string choice. Keys run once per item. Equal keys keep their input order in either direction. Omit `descending` to sort ascending. |
 | `rows.take(3)` | Up to three items from the start. Zero gives an empty array. A negative count fails at execution. |
+| `rows.skip(3).take(2)` | Skip the first three items, then return up to two. Skipping past the end yields an empty array. Negative counts fail at execution. A search must be complete before slicing. |
 | `values.sum()` | Checked left-to-right sum of an `int[]` or `float64[]`. Empty input gives `0` or `0.0` respectively. |
 | `values.min()`, `values.max()` | Smallest or largest number of the same type, or `null` for empty input. |
 

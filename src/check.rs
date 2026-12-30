@@ -1122,7 +1122,7 @@ impl<'a> Checker<'a, '_> {
                 domain.get_or_init(|| *key == Ty::Int);
                 key.list()
             }
-            Take(x, n) => {
+            Take(x, n) | Skip(x, n) => {
                 let input = self.items(x)?;
                 input.element()?;
                 self.expect(n, &Ty::Int)?;

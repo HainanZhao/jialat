@@ -249,6 +249,7 @@ pub enum Expr {
     Null,
     Get(Box<Expr>, Box<Expr>),
     Take(Box<Expr>, Box<Expr>),
+    Skip(Box<Expr>, Box<Expr>),
     Map(Vec<(Expr, Expr)>),
     // The checker records the key domain for decoding the JSON object keys.
     Keys(Box<Expr>, std::sync::OnceLock<bool>),
@@ -1152,6 +1153,7 @@ impl<'a> Parser<'a> {
                         | "max"
                         | "get"
                         | "take"
+                        | "skip"
                         | "keys"
                         | "values"
                         | "map"
@@ -1221,13 +1223,13 @@ impl<'a> Parser<'a> {
                     } else {
                         Values(Box::new(e), Default::default())
                     }
-                } else if matches!(field.as_str(), "get" | "take") && self.eat("(") {
-                    let index = self.expr(0)?;
+                } else if matches!(field.as_str(), "get" | "take" | "skip") && self.eat("(") {
+                    let index = Box::new(self.expr(0)?);
                     self.want(")")?;
-                    if field == "take" {
-                        Take(Box::new(e), Box::new(index))
-                    } else {
-                        Get(Box::new(e), Box::new(index))
+                    match field.as_str() {
+                        "take" => Take(Box::new(e), index),
+                        "skip" => Skip(Box::new(e), index),
+                        _ => Get(Box::new(e), index),
                     }
                 } else if matches!(field.as_str(), "map" | "filter" | "sortBy") && self.eat("(") {
                     let name = self.ident()?;

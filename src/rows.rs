@@ -27,6 +27,9 @@ impl SelectedLines {
         }
         Self::new(self.source.clone(), indices)
     }
+    pub(crate) fn slice(&self, range: std::ops::Range<usize>) -> Self {
+        Self::new(self.source.clone(), self.indices[range].to_vec())
+    }
     pub(crate) fn len(&self) -> usize {
         self.indices.len()
     }
@@ -55,6 +58,14 @@ pub enum Column {
 }
 
 impl Column {
+    pub(crate) fn slice(&self, range: std::ops::Range<usize>) -> Self {
+        match self {
+            Self::Int(xs) => Self::Int(xs[range].to_vec()),
+            Self::Bool(xs) => Self::Bool(xs[range].to_vec()),
+            Self::Float(xs) => Self::Float(xs[range].to_vec()),
+            Self::Text(xs) => Self::Text(xs[range].to_vec()),
+        }
+    }
     pub fn new(ty: &Ty, capacity: usize) -> Option<Self> {
         Some(match ty {
             Ty::Int => Self::Int(Vec::with_capacity(capacity)),
@@ -116,6 +127,16 @@ pub struct Rows {
     columns: Vec<Column>,
 }
 impl Rows {
+    pub(crate) fn slice(&self, range: std::ops::Range<usize>) -> Self {
+        Self {
+            keys: self.keys.clone(),
+            columns: self
+                .columns
+                .iter()
+                .map(|c| c.slice(range.clone()))
+                .collect(),
+        }
+    }
     pub(crate) fn new(fields: &Fields, capacity: usize) -> Option<Self> {
         if fields.is_empty() {
             return None;

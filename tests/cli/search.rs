@@ -2,6 +2,32 @@ use super::{invoke, run, Workspace};
 use serde_json::json;
 
 #[test]
+fn prepush_checks_relative_links_and_reports_root_escapes() {
+    let ws = Workspace::new();
+    ws.write(
+        "README.md",
+        "[escape](../outside.md)\n[doc](./docs/page.md)",
+    );
+    ws.write(
+        "docs/page.md",
+        "[home](../README.md)\n[root](../)\n[missing](./missing.md)",
+    );
+    let report = run(&[
+        "tools/prepush.jlt",
+        "--root",
+        ws.path(),
+        "--require-permissions",
+    ]);
+    assert_eq!(
+        report,
+        json!({"ok":false,"paths":[],"broken":[
+            {"file":"README.md","link":"../outside.md"},
+            {"file":"docs/page.md","link":"./missing.md"}
+        ]})
+    );
+}
+
+#[test]
 fn workspace_scans_honor_repository_local_exclusions() {
     let ws = Workspace::new();
     ws.write(".git/info/exclude", "/drafts/\n/*.md\n");
@@ -153,6 +179,7 @@ fn invalid_utf8_keeps_the_preview_but_prevents_complete_answers() {
     for src in [
         r#"return repo.search("match").count()"#,
         r#"return repo.search("match").take(1)"#,
+        r#"return repo.search("match").skip(99)"#,
     ] {
         let err = go(src, false);
         assert!(err["error"].as_str().unwrap().contains("bad.py"));
