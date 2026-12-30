@@ -103,7 +103,10 @@ fn descriptor(worker: Option<&str>) -> Result<Local> {
             len += 1;
         }
         let id = String::from_utf16(std::slice::from_raw_parts(sid, len))?;
-        let rule = if let Some(package) = worker {
+        let rule = if worker == Some(ALL_PACKAGES) {
+            // Non-inheritable read access to the empty probe file only.
+            format!("O:{id}D:P(A;;FA;;;{id})(A;;GR;;;{ALL_PACKAGES})")
+        } else if let Some(package) = worker {
             ensure!(
                 package.starts_with("S-1-15-2-")
                     && package[9..]
@@ -288,8 +291,7 @@ pub(crate) fn directory_id(path: &Path, expected: Option<&Dir>) -> Result<(u32, 
     Ok(id)
 }
 
-fn open_member(path: &Path, create: u32) -> Result<File> {
-    let d = descriptor(None)?;
+fn member(path: &Path, create: u32, d: &Local) -> Result<File> {
     let path = wide(path)?;
     // SAFETY: pointers remain valid for CreateFileW. Transfer ownership of
     // a successful handle to File exactly once, including error paths.
@@ -298,7 +300,7 @@ fn open_member(path: &Path, create: u32) -> Result<File> {
             path.as_ptr(),
             GENERIC_READ | GENERIC_WRITE,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
-            &attributes(&d),
+            &attributes(d),
             create,
             FILE_FLAG_OPEN_REPARSE_POINT,
             null_mut(),
@@ -308,6 +310,20 @@ fn open_member(path: &Path, create: u32) -> Result<File> {
         }
         File::from_raw_handle(h)
     };
+    Ok(file)
+}
+
+// An empty sentinel with a protected ACL. Unlike the executable it grants
+// access to ALL APPLICATION PACKAGES, never to the worker's individual SID.
+const ALL_PACKAGES: &str = "S-1-15-2-1";
+pub(crate) fn package_probe(path: &Path) -> Result<()> {
+    let d = descriptor(Some(ALL_PACKAGES))?;
+    drop(member(path, CREATE_NEW, &d)?);
+    Ok(())
+}
+
+fn open_member(path: &Path, create: u32) -> Result<File> {
+    let file = member(path, create, &descriptor(None)?)?;
     verify(&file, false)?;
     Ok(file)
 }

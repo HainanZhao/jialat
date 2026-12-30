@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::{
     ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Read, Write},
     mem::{size_of, size_of_val},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
@@ -21,10 +21,10 @@ use windows_sys::Win32::{
     Foundation::{LocalFree, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0},
     Security::{
         Authorization::ConvertSidToStringSidW,
-        FreeSid, GetTokenInformation,
+        EqualSid, FreeSid, GetTokenInformation, IsValidSid,
         Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
-        TokenCapabilities, TokenIsAppContainer, TokenIsLessPrivilegedAppContainer, PSID,
-        SECURITY_CAPABILITIES, TOKEN_QUERY,
+        TokenAppContainerSid, TokenCapabilities, TokenIsAppContainer, PSID, SECURITY_CAPABILITIES,
+        TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
     },
     System::{
         Com::CoTaskMemFree,
@@ -126,8 +126,10 @@ impl Drop for Profile {
 }
 
 struct Image(PathBuf);
+const PROBE: &str = "package.probe";
 impl Drop for Image {
     fn drop(&mut self) {
+        let _ = fs::remove_file(self.0.join(PROBE));
         let _ = fs::remove_file(self.0.join("jialat.exe"));
         let _ = fs::remove_dir(&self.0);
     }
@@ -158,6 +160,7 @@ fn stage() -> Result<(Profile, Sid, Image)> {
     let path = std::env::temp_dir().join(label);
     control::windows::create_dir(&path, Some(&sid.text()?))?;
     let image = Image(path);
+    control::windows::package_probe(&image.0.join(PROBE))?;
     // Create a new file under the private DACL. Do not copy the caller's
     // security descriptor, change workspace ACLs or stage any user files.
     let mut output = OpenOptions::new()
@@ -336,32 +339,46 @@ fn launch(command: &str) -> Result<(Worker, File, File)> {
             _image: image,
             _profile: profile,
         };
-        verify(worker.process.as_raw_handle())?;
+        verify(worker.process.as_raw_handle(), Some(&sid))?;
         Ok((worker, reader, writer))
     }
 }
 
-fn verify(process: HANDLE) -> Result<()> {
+fn verify(process: HANDLE, expected: Option<&Sid>) -> Result<()> {
     let mut token = null_mut();
-    // SAFETY: token is an owned query handle. Both flags are DWORDs and
-    // the aligned capabilities buffer is checked before reading its count.
+    // SAFETY: token is an owned query handle. Windows returns the SID in
+    // the aligned package buffer, which lives through the comparison.
     unsafe {
         check(OpenProcessToken(process, TOKEN_QUERY, &mut token))?;
         let _token = OwnedHandle::from_raw_handle(token);
         let mut n = 0;
-        for kind in [TokenIsAppContainer, TokenIsLessPrivilegedAppContainer] {
-            let mut value = 0u32;
+        let mut value = 0u32;
+        check(GetTokenInformation(
+            token,
+            TokenIsAppContainer,
+            (&raw mut value).cast(),
+            4,
+            &mut n,
+        ))?;
+        ensure!(n == 4 && value == 1, "expected an AppContainer token");
+        if let Some(sid) = expected {
+            let mut package = [0usize; 32];
             check(GetTokenInformation(
                 token,
-                kind,
-                (&raw mut value).cast(),
-                4,
+                TokenAppContainerSid,
+                package.as_mut_ptr().cast(),
+                size_of_val(&package) as u32,
                 &mut n,
-            ))
-            .with_context(|| format!("cannot read isolation token flag {kind}"))?;
+            ))?;
             ensure!(
-                n == 4 && value == 1,
-                "Windows isolation token flag {kind} unavailable"
+                n as usize >= size_of::<TOKEN_APPCONTAINER_INFORMATION>(),
+                "missing AppContainer SID"
+            );
+            let actual =
+                (*package.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer;
+            ensure!(
+                !actual.is_null() && IsValidSid(actual) != 0 && EqualSid(actual, sid.0) != 0,
+                "unexpected AppContainer SID"
             );
         }
         let mut groups = [0usize; 32];
@@ -394,9 +411,25 @@ pub fn stop() {
     drop(worker);
 }
 
-pub fn worker() -> Result<()> {
+fn verify_access() -> Result<()> {
     // SAFETY: pseudo-handle for the current process, valid for this call.
-    verify(unsafe { GetCurrentProcess() })?;
+    verify(unsafe { GetCurrentProcess() }, None)?;
+    // The LPAC token class is not queryable on every Windows release.
+    // Test the effective exclusion of ALL APPLICATION PACKAGES directly.
+    let image = std::env::current_exe()?;
+    File::open(&image).context("cannot read worker image")?;
+    ensure!(
+        File::open(image.with_file_name(PROBE)).is_err_and(|e| e.raw_os_error() == Some(5)),
+        "Windows package group exclusion unavailable"
+    );
+    Ok(())
+}
+
+pub fn worker() -> Result<()> {
+    verify_access()?;
+    let mut output = io::stdout();
+    output.write_all(b"LPAC")?;
+    output.flush()?;
     broker::worker(Channel::new(io::stdin(), io::stdout()), io::stdout())
 }
 
@@ -408,9 +441,14 @@ pub fn execute(
     complete: bool,
     phase: &mut &'static str,
 ) -> Result<Value> {
-    let (worker, rx, tx) = launch("jialat.exe --internal-isolated-worker")?;
+    let (worker, mut rx, tx) = launch("jialat.exe --internal-isolated-worker")?;
     let handle = worker.process.try_clone()?;
     *ACTIVE.lock().unwrap() = Some(worker);
+    let mut ready = [0; 4];
+    if rx.read_exact(&mut ready).is_err() || &ready != b"LPAC" {
+        stop();
+        anyhow::bail!("Windows worker did not confirm isolation");
+    }
     *phase = "execute";
     let result = broker::serve(
         Channel::new(rx, tx),
@@ -441,7 +479,6 @@ pub fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
 
     #[test]
     fn profile_launch_has_no_ambient_environment() {
@@ -458,7 +495,7 @@ mod tests {
         // The staged executable is this test harness. Only the broker can
         // pass it a test path over the explicit inherited input handle.
         if std::env::current_exe().unwrap().file_name().unwrap() == "jialat.exe" {
-            verify(unsafe { GetCurrentProcess() }).unwrap();
+            verify_access().unwrap();
             let (outside, port): (PathBuf, u16) = serde_json::from_reader(io::stdin()).unwrap();
             assert!(File::open(outside.join("data")).is_err());
             assert!(File::create(outside.join("outside-write")).is_err());
