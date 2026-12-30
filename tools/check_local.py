@@ -84,10 +84,10 @@ def check(binary, node, root):
     result = script("build", *read)
     require(result["exitCode"] == 7 and result["failures"][0]["line"] == 2, "failure evidence")
     cursor = script("log", *read, args={"path": "job.log"})["next"]
-    with (repo / "job.log").open("a") as f:
-        f.write("done\n")
+    with (repo / "job.log").open("ab") as f:
+        f.write(b"done  \r\n")
     page = script("log", *read, args={"path": "job.log", "after": cursor})
-    require(page["lines"] == [{"line": 3, "text": "done\n"}], "incremental log")
+    require(page["lines"] == [{"line": 3, "text": "done  "}], "incremental log")
     require(script("health", "--os", "--os-root", repo)["availableBytes"] > 0, "disk")
     require(not script("cron", "--cron-program", "/bin/echo")["installed"], "cron preview")
     run = script("diagnostics", "--tool", sys.executable, "--tool-args",

@@ -921,9 +921,9 @@ No existing checkout or schedule is modified. The Issues check starts the packag
 
 On a native 64-bit build host with Rust 1.101.0 and Python 3.9 or newer, run
 `python3 -B tools/package.py`. It builds the locked release with local build
-paths remapped, packages the executable, runtime guide, runnable examples and optional local checks,
+paths remapped, packages the executable, runtime and agent guides, runnable examples and optional local checks,
 then verifies the archive, inspects every script and runs the extracted executable
-with an empty PATH. It also installs from a temporary local mirror into an isolated
+with an empty PATH. It checks that changed inputs stop an approved workflow before the first write, then resumes a checkpoint after a worker consumes the output. It also installs from a temporary local mirror into an isolated
 directory and checks both `jialat` and `jlt`, offline reinstallation, JIT execution,
 child launch and timeout. This requires `sh`, `curl`, `tar` and a SHA-256 utility on
 macOS and Linux, or Windows PowerShell on Windows.
