@@ -1,13 +1,57 @@
 //! Stdio host for read-only agents. Every script runs in a fresh CLI child.
-//! The client supplies source, never a path, grant, or command line.
-use crate::{catalog, permissions, privacy, process};
+//! The client supplies source and typed inputs. Only the host constructs argv.
+use crate::{catalog, mcp, privacy, process, retained};
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Read, Write};
 
 const FRAME: u64 = 65536;
-const VERSION: &str = "2025-11-25";
+const LEGACY: &str = "2025-11-25";
+const VERSIONS: [&str; 5] = [
+    mcp::VERSION,
+    LEGACY,
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
+
+// Private pipe framing. User source and arguments never appear in argv or
+// scratch files. The workspace identity is supplied only by the parent.
+pub fn input() -> Result<(String, String, String)> {
+    let mut bytes = Vec::new();
+    io::stdin().take(2 * FRAME + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= 2 * FRAME, "MCP input too large");
+    let mut data = crate::json::parse(&bytes)?;
+    let Some(Value::String(source)) = data.get_mut("source").map(Value::take) else {
+        anyhow::bail!("missing source")
+    };
+    ensure!(data["args"].is_object(), "expected argument object");
+    Ok((source, data["args"].to_string(), data["root"].to_string()))
+}
+
+fn policy(args: &[String]) -> Result<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut iter = args.iter();
+    while let Some(key) = iter.next() {
+        ensure!(seen.insert(key), "duplicate MCP host option");
+        let (low, high) = match key.as_str() {
+            "--strict-privacy" | "--require-permissions" => continue,
+            "--max-calls" => (0, 10_000),
+            "--max-steps" => (1, 1_000_000),
+            "--deadline-ms" => (1, 30_000),
+            "--max-memory-mib" => (1, 256),
+            "--max-output-bytes" => (1, 4096),
+            _ => anyhow::bail!("unsupported MCP host option"),
+        };
+        let value = iter.next().context("missing MCP limit")?.parse::<u64>()?;
+        ensure!(
+            (low..=high).contains(&value),
+            "MCP {key} must be {low} to {high}"
+        );
+    }
+    Ok(())
+}
 
 fn tools() -> Value {
     let mut list = vec![];
@@ -20,8 +64,8 @@ fn tools() -> Value {
         ),
         (
             "jialat_plan",
-            "Check JIALAT source without executing it. Review effects and limits.",
-            vec!["source"],
+            "Check source and optional task arguments. Review effects, targets and limits.",
+            vec!["source", "args"],
             vec!["source"],
         ),
         (
@@ -33,7 +77,7 @@ fn tools() -> Value {
     ] {
         let mut props = json!({});
         for key in fields {
-            props[key] = json!({"type":"string"});
+            props[key] = json!({"type":if key=="args" {"object"} else {"string"}});
         }
         list.push(json!({"name":name,"description":description,"inputSchema":{
             "type":"object","properties":props,"required":required,"additionalProperties":false}}));
@@ -43,9 +87,11 @@ fn tools() -> Value {
 
 struct Host<'a> {
     root: &'a str,
+    workspace: std::fs::File,
     allow: &'a str,
+    policy: &'a [String],
     index: Value,
-    pending: VecDeque<(String, String)>,
+    pending: VecDeque<(String, Vec<u8>)>,
 }
 
 impl Host<'_> {
@@ -71,24 +117,33 @@ impl Host<'_> {
         }
         let plan = name == "jialat_plan";
         ensure!(plan || name == "jialat_run", "unknown tool");
-        ensure!(fields.len() == 1, "unexpected arguments");
         let exe = std::env::current_exe()?;
         let mut cmd = process::command(exe.to_str().context("expected UTF-8 path")?);
         cmd.args([
             if plan { "plan" } else { "run" },
             "-",
             "--isolated",
+            "--mcp-request",
             "--root",
             self.root,
             "--allow",
             self.allow,
         ]);
-        let source = if plan {
-            args["source"]
-                .as_str()
-                .context("expected source")?
-                .to_owned()
+        cmd.args(self.policy);
+        let input = if plan {
+            ensure!(
+                fields
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "source" | "args")),
+                "unexpected plan arguments"
+            );
+            let source = args["source"].as_str().context("expected source")?;
+            let values = args.get("args").unwrap_or(&empty);
+            ensure!(values.is_object(), "expected argument object");
+            let root = retained::identity(&self.workspace.metadata()?, false)?;
+            serde_json::to_vec(&json!({"source":source,"args":values,"root":root}))?
         } else {
+            ensure!(fields.len() == 1, "unexpected run arguments");
             let id = args["planId"].as_str().context("missing planId")?;
             let Some(at) = self.pending.iter().position(|(saved, _)| saved == id) else {
                 return Ok((
@@ -99,7 +154,7 @@ impl Host<'_> {
             cmd.args(["--approve-plan", id]);
             self.pending.remove(at).unwrap().1
         };
-        let output = process::capture_input(cmd, Some(source.as_bytes().to_vec()), 35000, 8192)?;
+        let output = process::capture_input(cmd, Some(input.clone()), 35000, 8192)?;
         ensure!(!output.timeout && output.complete, "incomplete response");
         let failed = output.code != 0;
         let mut data = crate::json::parse(if failed {
@@ -116,7 +171,7 @@ impl Host<'_> {
             if self.pending.len() == 8 {
                 self.pending.pop_front();
             }
-            self.pending.push_back((id, source));
+            self.pending.push_back((id, input));
             // CLI hosts see all fingerprints. The agent needs one handle.
             data.as_object_mut()
                 .unwrap()
@@ -129,24 +184,54 @@ impl Host<'_> {
         let id = request.get("id")?;
         let error =
             |code, msg: &str| json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":msg}});
-        if !(id.is_i64() || id.is_string()) || request["jsonrpc"] != "2.0" {
+        if !(id.is_i64()
+            || id.is_u64()
+            || id
+                .as_str()
+                .is_some_and(|s| s.len() <= 256 && privacy::text(s).is_ok()))
+            || request["jsonrpc"] != "2.0"
+        {
             return Some(
                 json!({"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Invalid request"}}),
             );
         }
         let params = &request["params"];
-        let result = match request["method"].as_str() {
-            Some("initialize") if !*initialized => {
+        let method = request["method"].as_str();
+        let meta = &params["_meta"];
+        let version = meta.get("io.modelcontextprotocol/protocolVersion");
+        let modern = version.is_some() || !*initialized && method != Some("initialize");
+        if modern {
+            let Some(v) = version.and_then(Value::as_str) else {
+                return Some(error(-32602, "Missing protocol version"));
+            };
+            if v != mcp::VERSION {
+                let mut reply = error(-32022, "Unsupported protocol version");
+                reply["error"]["data"] = json!({"supported":VERSIONS});
+                if v.len() == 10 && v.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
+                    reply["error"]["data"]["requested"] = json!(v);
+                }
+                return Some(reply);
+            }
+            if !meta["io.modelcontextprotocol/clientCapabilities"].is_object() {
+                return Some(error(-32602, "Missing client capabilities"));
+            }
+        }
+        let info = json!({"name":"jialat","version":env!("CARGO_PKG_VERSION")});
+        let mut result = match method {
+            Some("server/discover") if modern => {
+                json!({"supportedVersions":VERSIONS,"capabilities":{"tools":{}},
+                "_meta":{"io.modelcontextprotocol/serverInfo":info}})
+            }
+            Some("initialize") if !modern && !*initialized => {
                 *initialized = true;
                 let version = match params["protocolVersion"].as_str() {
                     Some(v @ ("2024-11-05" | "2025-03-26" | "2025-06-18")) => v,
-                    _ => VERSION,
+                    _ => LEGACY,
                 };
                 json!({"protocolVersion":version,"capabilities":{"tools":{}},
-                       "serverInfo":{"name":"jialat","version":env!("CARGO_PKG_VERSION")}})
+                       "serverInfo":info})
             }
             Some("ping") => json!({}),
-            _ if !*initialized => return Some(error(-32600, "Initialize first")),
             Some("tools/list") => tools(),
             Some("tools/call") => {
                 let (failed, text) = match self.call(params) {
@@ -163,37 +248,48 @@ impl Host<'_> {
             }
             _ => return Some(error(-32601, "Method not found")),
         };
+        if modern {
+            result["resultType"] = json!("complete");
+            if matches!(method, Some("server/discover" | "tools/list")) {
+                result["ttlMs"] = json!(0);
+                result["cacheScope"] = json!("private");
+            }
+        }
         Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
     }
 }
 
 pub fn serve(args: &[String]) -> Result<()> {
-    let [a, root, b, allow] = args else {
+    let [a, root, b, allow, options @ ..] = args else {
         anyhow::bail!("expected --root DIR --allow LIST")
     };
     ensure!(
         a == "--root" && b == "--allow" && !root.starts_with("--"),
         "expected --root DIR --allow LIST"
     );
+    policy(options)?;
+    ensure!(
+        cfg!(any(target_os = "linux", target_os = "macos")),
+        "MCP hosting requires OS isolation on macOS or Linux"
+    );
     privacy::path(root)?;
-    ensure!(std::path::Path::new(root).is_dir(), "expected workspace");
-    permissions::check_host(Some(allow), &Default::default())?;
-    let mut filter = "text,json".to_owned();
+    let canonical = std::fs::canonicalize(root)?;
+    let root = canonical.to_str().context("expected UTF-8 workspace")?;
+    privacy::path(root)?;
+    ensure!(canonical.is_dir(), "expected workspace");
+    let workspace = std::fs::File::open(root)?;
     if allow != "none" {
         ensure!(
             allow.split(',').all(|key| key.starts_with("repo.")),
             "MCP requires explicit repo methods"
         );
-        filter.push(',');
-        filter.push_str(allow);
-        if allow.split(',').any(|key| key == "repo.read") {
-            filter.push_str(",repo.json");
-        }
     }
     let mut host = Host {
         root,
+        workspace,
         allow,
-        index: catalog::index(Some(&filter))?,
+        policy: options,
+        index: catalog::granted(allow)?,
         pending: VecDeque::new(),
     };
     let mut initialized = false;

@@ -11,14 +11,26 @@ codex mcp add jialat -- /path/to/jialat mcp --root /path/to/workspace --allow re
 claude mcp add --scope local --transport stdio jialat -- /path/to/jialat mcp --root /path/to/workspace --allow repo.files,repo.read,repo.search
 ```
 
-Check with `codex mcp get jialat` or `claude mcp list`. Remove with `codex mcp remove jialat` or `claude mcp remove --scope local jialat`. The same command after `--` works with any compatible stdio MCP client.
+Check with `codex mcp get jialat` or `claude mcp list`. Remove with `codex mcp remove jialat` or `claude mcp remove --scope local jialat`. The same command after `--` works with compatible stdio MCP clients on macOS and Linux. The server accepts the legacy initialization handshake and the [2026-07-28 discovery protocol](https://modelcontextprotocol.io/specification/2026-07-28/server/discover) with per-request version and capability metadata.
+
+The host can append `--strict-privacy` and `--require-permissions` to require source screening and exact headers. Lower the defaults with `--max-calls` (10,000), `--max-steps` (1,000,000), `--deadline-ms` (30,000), `--max-memory-mib` (256) or `--max-output-bytes` (4,096). The server refuses higher ceilings, write grants and process grants at startup. Budgets apply to each child. The host keeps the registered directory open. If its path is replaced, new plans and executions fail until the host reconnects.
 
 ## Request flow
 
 1. Call `jialat_discover` with `{}` for names. Send `{"query":"repo.read"}` for its typed signature. In-memory text and JSON functions are always available.
-2. Call `jialat_plan` with `{"source":"return repo.read(\"build.log\").text.matchLines(\"^ERROR \").count()"}`. Check the effects, limits and plan ID.
+2. Call `jialat_plan` with `{"source":"permissions { repo.read }\nreturn repo.read(\"build.log\").text.matchLines(\"^ERROR \").count()"}`. Check the effects, targets, limits and plan ID.
 3. Call `jialat_run` with only `{"planId":"<reviewed ID>"}`. The server consumes that pending plan and passes the original source to a fresh [isolated runner](../runtime.md#isolate-a-read-only-task). The agent sends the source once.
 
-The server retains up to eight distinct pending plans in memory per connection. Replanning identical source refreshes the existing entry. Disconnecting discards the cache. Requests are sequential, limited to 64 KiB per line and 128 child launches per connection. A plan and a run each cost one launch. Check `isError` before using a result. Execution requires a supported macOS or Linux isolation backend.
+Named tasks accept an `args` object in `jialat_plan`. For example, the following request arguments bind the filename as typed input. The server sends source and inputs to the runner through a private pipe. Changing the arguments requires a new plan.
+
+```json
+{"source":"permissions { repo.read }\ntask size(path:string) needs repo:ReadDir { return try repo.read(path).text.length() }","args":{"path":"build.log"}}
+```
+
+The server retains up to eight distinct pending plans in memory per connection. Replanning the same invocation refreshes the existing entry. Disconnecting discards the cache. Requests are sequential, limited to 64 KiB per line and 128 child launches per connection. A plan and a run each cost one launch. Check `isError` before using a result. Execution requires a supported macOS or Linux isolation backend.
 
 The host's allow list is the authority. A client that can request a plan can also submit its ID. Require client-side human confirmation for `jialat_run` if needed. This server offers no shell, writes, extra grants, or journal access. For changes use the [host-controlled CLI workflow](../runtime.md#approve-and-recover-a-task). Calling a remote provider from JIALAT is a separate [module feature](../runtime.md#call-an-mcp-tool).
+
+## Check client compatibility
+
+On a Mac with both clients and `sandbox-exec`, run `python3 -B tools/check_mcp_hosts.py target/release/jialat` from the checkout. It registers the binary in disposable settings, disables network access and checks that Codex discovers all three tools and Claude Code reports a connection. It makes no inference requests. The separate Rust integration tests exercise planning, execution, rejected grants and malformed input on Linux and macOS.

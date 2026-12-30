@@ -3467,6 +3467,9 @@ mod search;
 mod control;
 #[path = "cli/preview.rs"]
 mod preview;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[path = "cli/server.rs"]
+mod server;
 #[cfg(unix)]
 #[path = "cli/workflow.rs"]
 mod workflow;

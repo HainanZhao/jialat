@@ -442,3 +442,23 @@ pub fn index(filter: Option<&str>) -> Result<Value> {
     }
     Ok(data)
 }
+
+pub fn granted(allow: &str) -> Result<Value> {
+    crate::permissions::check_host(Some(allow), &Default::default())?;
+    let mut filter = String::from("text,json");
+    if allow != "none" {
+        for name in allow.split(',') {
+            let name = if name.contains('.') {
+                name.to_owned()
+            } else {
+                format!("repo.{name}")
+            };
+            filter.push(',');
+            filter.push_str(&name);
+            if name == "repo.read" {
+                filter.push_str(",repo.json");
+            }
+        }
+    }
+    index(Some(&filter))
+}

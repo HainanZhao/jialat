@@ -16,6 +16,7 @@ SSH as experimental until their integration tests pass on disposable hosts.
 - [x] Bind host approval to an invocation and conservatively report reachable operations. Record attempt counts and recover completed answers by request ID on Unix.
 - [x] Check ordered workflows before execution. Preserve remaining budgets across checkpoints, skip completed steps and block uncertain or failed attempts.
 - [x] Add an opt-in, read-only OS isolation mode and a [stdio server](integrations/README.md) for Codex, Claude Code and other MCP clients.
+- [x] Pin the registered MCP workspace, bind typed arguments over stdio, support legacy and per-request discovery, and let the host lower isolation budgets.
 - [x] Preview concrete output, Git and cron destinations, mark dynamic and external targets, validate pending output names and optionally pin bounded repository reads.
 - [x] Expire saved answers independently, cap their total size and preserve reservations. Support metadata-only journals and explicit cleanup.
 - [ ] Validate journal ownership and durability on Windows. Define archival and rotation rules for long-lived receipt metadata.

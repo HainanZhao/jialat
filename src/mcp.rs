@@ -15,7 +15,7 @@ use std::{
     sync::Arc,
 };
 
-const VERSION: &str = "2026-07-28";
+pub(crate) const VERSION: &str = "2026-07-28";
 const MAX_FRAME: usize = 1024 * 1024;
 
 pub struct Binding {

@@ -348,6 +348,8 @@ The [CI example](https://github.com/HainanZhao/jialat/blob/main/bench/tasks/work
 
 ## Agent toolkit
 
+Use `jialat tools --index --allow repo.read,repo.files` to see only the given methods and pure text and JSON operations. The same index backs `jialat_discover` on the read-only MCP server. Pass `--allow none` for pure operations. The index describes a policy and grants no access.
+
 Start with `jialat tools --index` for names, `jialat tools repo.search` for a signature or `jialat tools Hit` for fields. Use `jialat tools --index --module modules/issues.json` to list a module's methods. Use `jialat tools` for all built-in signatures. Pass names as in `--allow`, such as `jialat tools git,repo.lines`, or a handle type such as `ReadDir`. Scripts and eval use the aliases in the first column. Named tasks declare handles explicitly with `needs`. With names, the `types` entry lists the fields of every record those signatures use. Pass optional arguments by position or by label, in signature order. Once one argument has a label, every later one needs it. No access is granted by discovery.
 
 | Alias | Type | Available operations | Host flags |

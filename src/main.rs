@@ -39,7 +39,8 @@ use std::{
 
 const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
   jialat tools --index [HANDLE,...]    list method names only
-  jialat mcp --root DIR --allow LIST   serve isolated reads over stdio
+  jialat tools --index --allow LIST    show only granted methods and pure operations
+  jialat mcp --root DIR --allow LIST [limits]   serve isolated reads over stdio
   jialat tools [HANDLE[.METHOD],...]   use a type name for its fields
   jialat plan FILE --allow LIST [--journal DIR] [run options]
   jialat workflow plan|run|resume FILE FILE ... --journal DIR --request-id NAME --allow LIST
@@ -205,6 +206,9 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
             };
             return Ok(Some(match rest {
                 [] if index => catalog::index(filter)?,
+                [flag, allow] if index && filter.is_none() && flag == "--allow" => {
+                    catalog::granted(allow)?
+                }
                 [] => catalog::discover(filter)?,
                 [flag, path] if flag == "--module" && index => {
                     let m = module::load(path)?;
@@ -285,6 +289,7 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
         );
         let value = match key.as_str() {
             "--one" if cmd == "workflow" => String::new(),
+            "--mcp-request" if matches!(cmd, "plan" | "run") => String::new(),
             "--min-bytes" | "--contains" if cmd == "wait" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
@@ -404,7 +409,20 @@ fn dispatch(
     let inline = cmd == "eval";
     let program_source = inline || source == "-" || privacy::is_source(&source);
     let mut src = String::new();
-    if source == "-" {
+    if opts.contains_key("--mcp-request") {
+        ensure!(
+            isolated
+                && source == "-"
+                && inputs.is_none()
+                && opts.contains_key("--root")
+                && (cmd == "plan" || opts.contains_key("--approve-plan")),
+            "invalid MCP child invocation"
+        );
+        let (program, arguments, identity) = server::input()?;
+        src = program;
+        inputs = Some(arguments);
+        opts.insert("registeredRoot".into(), identity);
+    } else if source == "-" {
         std::io::stdin().take(262145).read_to_string(&mut src)?;
     } else if inline {
         src = source

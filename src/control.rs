@@ -129,6 +129,14 @@ impl Plan {
             }
             #[cfg(not(unix))]
             let identity = ();
+            if key == "--root" {
+                if let Some(bound) = opts.get("registeredRoot") {
+                    ensure!(
+                        *bound == serde_json::to_string(&identity)?,
+                        "MCP workspace changed, reconnect the host"
+                    );
+                }
+            }
             resources.insert(key, digest(&serde_json::to_vec(&(path, identity))?));
         }
         for key in [

@@ -1,0 +1,190 @@
+use super::{invoke, json, Command, Stdio, Value, Workspace, Write};
+
+#[test]
+fn malformed_internal_input_fails_without_panicking_or_echoing_bytes() {
+    let ws = Workspace::new();
+    let args = [
+        "plan",
+        "-",
+        "--mcp-request",
+        "--isolated",
+        "--allow",
+        "none",
+        "--root",
+        ws.path(),
+    ];
+    for bad in [
+        "42",
+        "[]",
+        "null",
+        r#"{"source":1,"args":{},"root":[]}"#,
+        r#"{"source":"return 1","args":false}"#,
+    ] {
+        let err = invoke(&args, bad, false);
+        assert_eq!(err["phase"], "source");
+    }
+}
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    process::{Child, ChildStdout},
+};
+
+struct Client(Child, BufReader<ChildStdout>);
+
+impl Client {
+    fn new(root: &Workspace, flags: &[&str]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_jialat"))
+            .args(["mcp", "--root", root.path(), "--allow", "repo.read"])
+            .args(flags)
+            .env("PATH", "")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let reader = BufReader::new(child.stdout.take().unwrap());
+        Self(child, reader)
+    }
+    fn rpc(&mut self, method: &str, params: Value) -> Value {
+        writeln!(
+            self.0.stdin.as_mut().unwrap(),
+            "{}",
+            json!({"jsonrpc":"2.0","id":3,"method":method,"params":params})
+        )
+        .unwrap();
+        let mut line = String::new();
+        assert!(self.1.read_line(&mut line).unwrap() > 0);
+        let response: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(response["id"], 3);
+        response
+    }
+    fn modern(&mut self, method: &str, mut params: Value) -> Value {
+        params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+            "io.modelcontextprotocol/clientCapabilities":{}});
+        let reply = self.rpc(method, params);
+        assert_eq!(reply["result"]["resultType"], "complete", "{reply}");
+        reply["result"].clone()
+    }
+    fn call(&mut self, name: &str, args: Value, success: bool) -> String {
+        let result = self.modern("tools/call", json!({"name":name,"arguments":args}));
+        assert_eq!(result["isError"], !success, "{result}");
+        result["content"][0]["text"].as_str().unwrap().to_owned()
+    }
+}
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.0.stdin.take();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn per_request_discovery_never_turns_into_ambient_authority() {
+    let root = Workspace::new();
+    let mut client = Client::new(&root, &[]);
+    let discovery = client.modern("server/discover", json!({}));
+    assert!(discovery["ttlMs"].is_u64());
+    assert_eq!(discovery["cacheScope"], "private");
+    assert!(discovery["capabilities"]["tools"].is_object());
+    assert!(discovery["supportedVersions"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("2026-07-28")));
+    assert_eq!(client.rpc("tools/list", json!({}))["error"]["code"], -32602);
+    let meta = json!({"io.modelcontextprotocol/protocolVersion":"2099-01-01","io.modelcontextprotocol/clientCapabilities":{}});
+    assert_eq!(
+        client.rpc("tools/list", json!({"_meta":meta}))["error"]["code"],
+        -32022
+    );
+    let list = client.modern("tools/list", json!({}));
+    assert!(list["ttlMs"].is_u64());
+    assert_eq!(list["cacheScope"], "private");
+    assert_eq!(
+        list["tools"][1]["inputSchema"]["properties"]["args"]["type"],
+        "object"
+    );
+    let index: Value =
+        serde_json::from_str(&client.call("jialat_discover", json!({}), true)).unwrap();
+    assert_eq!(
+        index,
+        super::run(&["tools", "--index", "--allow", "repo.read"])
+    );
+    assert_eq!(index["repo"], "json read");
+    assert!(index.get("tool").is_none());
+}
+
+#[test]
+fn host_limits_and_input_types_survive_the_plan_run_boundary() {
+    let root = Workspace::new();
+    root.write("a", "ok");
+    root.write("b", "too long");
+    let mut client = Client::new(
+        &root,
+        &[
+            "--strict-privacy",
+            "--require-permissions",
+            "--max-output-bytes",
+            "4",
+            "--max-calls",
+            "1",
+        ],
+    );
+    let src="permissions { repo.read }\ntask load(file:string) needs repo:ReadDir { return try repo.read(file).text }";
+    for bad in [
+        json!({"source":src,"args":{"file":1}}),
+        json!({"source":src,"args":[]}),
+        json!({"source":"return 1"}),
+        json!({"source":src,"allow":"out.create"}),
+    ] {
+        client.call("jialat_plan", bad, false);
+    }
+    let mut plan = |file: &str| -> Value {
+        serde_json::from_str(&client.call(
+            "jialat_plan",
+            json!({"source":src,"args":{"file":file}}),
+            true,
+        ))
+        .unwrap()
+    };
+    let a = plan("a");
+    let b = plan("b");
+    assert_eq!(a["limits"]["calls"], 1);
+    assert_eq!(a["strictPrivacy"], true);
+    assert_ne!(a["planId"], b["planId"]);
+    assert_eq!(
+        client.call("jialat_run", json!({"planId":a["planId"]}), true),
+        "\"ok\""
+    );
+    let err = client.call("jialat_run", json!({"planId":b["planId"]}), false);
+    assert!(err.contains("4 bytes") && !err.contains("too long"));
+    client.call("jialat_run", json!({"planId":b["planId"]}), false);
+}
+
+#[test]
+fn replacing_the_registered_root_cannot_retarget_a_new_plan() {
+    let parent = Workspace::new();
+    let root = Workspace::new();
+    let mut client = Client::new(&root, &[]);
+    client.modern("server/discover", json!({}));
+    fs::rename(&root.0, parent.0.join("original")).unwrap();
+    root.write("sample", "other root");
+    client.call(
+        "jialat_plan",
+        json!({"source":"return repo.read(\"sample\").text"}),
+        false,
+    );
+}
+
+#[test]
+fn server_rejects_policy_expansion_at_startup() {
+    let root = Workspace::new();
+    let args = ["mcp", "--root", root.path(), "--allow", "repo.read"];
+    for extra in [
+        ["--max-calls", "10001"],
+        ["--deadline-ms", "30001"],
+        ["--max-processes", "1"],
+        ["--write-root", root.path()],
+    ] {
+        invoke(&[&args[..], &extra].concat(), "", false);
+    }
+}
