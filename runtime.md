@@ -205,13 +205,17 @@ so the worker can start without using the desktop APIs. The worker starts
 with explicit standard handles. A missing
 worker handshake stops the invocation before the host sends task data.
 
-The Windows host also opens a temporary IPv4 loopback listener and sends
-only its port to the worker. Before receiving task data the worker must
-observe an explicit Winsock access denial. A successful connection, a
-timeout or a refused port blocks execution. No application data travels
-over the socket. This tests a specific [AppContainer loopback restriction](https://learn.microsoft.com/en-us/windows/apps/develop/communication/interprocess-communication#loopback).
-The host must still enforce network policy. The launcher makes no firewall
-or exemption changes.
+The Windows host opens a temporary IPv4 loopback listener and sends only
+its port to the worker. Before receiving task data the worker must observe
+Winsock access denied, or fail during Winsock startup with [system error
+10107](https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2)
+and independently confirm access denied to the Winsock protocol catalog.
+The second case also requires that the host can open that same registry key.
+It verifies a restriction before socket creation and cannot test a live
+connection. A generic connection error never qualifies. The host checks
+that its listener saw no connection. No application data travels over the
+socket. The host must still enforce [network policy](https://learn.microsoft.com/en-us/windows/apps/develop/communication/interprocess-communication#loopback).
+The launcher makes no firewall or exemption changes.
 
 Windows uses private pipes. The launcher supplies only `SystemRoot` and the system-resolved `LOCALAPPDATA` folder for profile initialization. The task envelope is limited to 40 MiB, a request to 16 MiB and a repository reply to 128 MiB including JSON framing overhead. Larger transfers fail. The memory monitor adds the host and worker peak working sets, so a large input may exceed the budget earlier than on a single-process host. The internal worker requires no script launch grant. Temporary profile and executable cleanup is best effort. Abrupt termination can leave these behind.
 

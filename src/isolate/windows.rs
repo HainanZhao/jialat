@@ -19,9 +19,10 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{
-        LocalFree, SetHandleInformation, GENERIC_ALL, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
+        LocalFree, SetHandleInformation, ERROR_ACCESS_DENIED, GENERIC_ALL, HANDLE,
+        HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
     },
-    Networking::WinSock::{WSACleanup, WSAStartup, WSADATA, WSAEACCES},
+    Networking::WinSock::{WSACleanup, WSAStartup, WSADATA, WSAEACCES, WSASYSCALLFAILURE},
     Security::{
         Authorization::ConvertSidToStringSidW,
         EqualSid, FreeSid, GetTokenInformation, IsValidSid,
@@ -496,14 +497,39 @@ fn verify_access() -> Result<()> {
     Ok(())
 }
 
-fn probe_loopback(port: u16) -> io::Result<()> {
+fn catalog_access() -> u32 {
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE,
+    };
+    let key = windows_sys::core::w!(
+        r"SYSTEM\CurrentControlSet\Services\WinSock2\Parameters\Protocol_Catalog9"
+    );
+    let mut handle = null_mut();
+    // SAFETY: only request query access to this fixed system key. No
+    // registry data is read. Close the returned handle only on success.
+    unsafe {
+        let code = RegOpenKeyExW(HKEY_LOCAL_MACHINE, key, 0, KEY_QUERY_VALUE, &mut handle);
+        if code == 0 {
+            RegCloseKey(handle);
+        }
+        code
+    }
+}
+
+#[derive(Debug)]
+enum Probe {
+    Startup(i32),
+    Connection(i32),
+}
+
+fn probe_loopback(port: u16) -> Probe {
     // Check initialization explicitly. Rust's socket initialization assumes
     // Winsock is available, which need not hold inside a restricted process.
     let mut data = WSADATA::default();
     // SAFETY: the output is a complete WSADATA. Balance only our own startup.
     let status = unsafe { WSAStartup(0x0202, &mut data) };
     if status != 0 {
-        return Err(io::Error::from_raw_os_error(status));
+        return Probe::Startup(status);
     }
     let result = std::net::TcpStream::connect_timeout(
         &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
@@ -512,14 +538,18 @@ fn probe_loopback(port: u16) -> io::Result<()> {
     .map(drop);
     // SAFETY: one successful startup above, no socket retained.
     unsafe { WSACleanup() };
-    result
+    Probe::Connection(result.err().map_or(0, |e| e.raw_os_error().unwrap_or(-1)))
 }
 
-fn network_status(result: io::Result<()>) -> [u8; 4] {
+fn network_status(result: Probe, catalog: impl FnOnce() -> u32) -> [u8; 4] {
     match result {
-        Err(e) if e.raw_os_error() == Some(WSAEACCES) => *b"LPAC",
-        Ok(()) => *b"OPEN",
-        Err(_) => *b"FAIL",
+        Probe::Connection(WSAEACCES) | Probe::Startup(WSAEACCES) => *b"LPAC",
+        // A capability-free LPAC may be denied registry access before
+        // Winsock can create any sockets. Require independent ACL evidence
+        // and a readable host control. Never accept 10107 on connect.
+        Probe::Startup(WSASYSCALLFAILURE) if catalog() == ERROR_ACCESS_DENIED => *b"CAT!",
+        Probe::Connection(0) => *b"OPEN",
+        _ => *b"FAIL",
     }
 }
 
@@ -531,6 +561,7 @@ fn confirm(rx: &mut impl Read, tx: &mut impl Write, port: u16) -> Result<()> {
         .context("Windows worker did not confirm isolation")?;
     match &ready {
         b"LPAC" => Ok(()),
+        b"CAT!" if catalog_access() == 0 => Ok(()),
         b"OPEN" => anyhow::bail!("Windows network isolation unavailable, loopback permitted"),
         b"FAIL" => anyhow::bail!("Windows network isolation could not be verified"),
         _ => anyhow::bail!("Windows worker did not confirm isolation"),
@@ -541,11 +572,14 @@ pub fn worker() -> Result<()> {
     verify_access()?;
     let mut port = [0; 2];
     io::stdin().read_exact(&mut port)?;
-    let status = network_status(probe_loopback(u16::from_be_bytes(port)));
+    let status = network_status(probe_loopback(u16::from_be_bytes(port)), catalog_access);
     let mut output = io::stdout();
     output.write_all(&status)?;
     output.flush()?;
-    ensure!(&status == b"LPAC", "network isolation unconfirmed");
+    ensure!(
+        matches!(&status, b"LPAC" | b"CAT!"),
+        "network isolation unconfirmed"
+    );
     broker::worker(Channel::new(io::stdin(), io::stdout()), io::stdout())
 }
 
@@ -644,13 +678,24 @@ mod tests {
             assert_eq!(sent, 42001u16.to_be_bytes());
         }
         assert!(confirm(&mut &b"LPAC"[..], &mut Vec::new(), 42001).is_ok());
-        assert_eq!(network_status(Ok(())), *b"OPEN");
-        for (code, expected) in [(10013, b"LPAC"), (10060, b"FAIL"), (10061, b"FAIL")] {
-            assert_eq!(
-                network_status(Err(io::Error::from_raw_os_error(code))),
-                *expected
-            );
+        assert_eq!(catalog_access(), 0);
+        assert!(confirm(&mut &b"CAT!"[..], &mut Vec::new(), 42001).is_ok());
+        for (code, expected) in [
+            (0, b"OPEN"),
+            (10013, b"LPAC"),
+            (10060, b"FAIL"),
+            (10061, b"FAIL"),
+            (10107, b"FAIL"),
+        ] {
+            assert_eq!(network_status(Probe::Connection(code), || 5), *expected);
         }
+        // A generic error never grants admission. Require a separate
+        // access denial on the catalog before Winsock can initialize.
+        assert_eq!(network_status(Probe::Startup(10107), || 5), *b"CAT!");
+        for access in [0, 2, 3, 87] {
+            assert_eq!(network_status(Probe::Startup(10107), || access), *b"FAIL");
+        }
+        assert_eq!(network_status(Probe::Startup(10060), || 5), *b"FAIL");
     }
 
     #[test]
@@ -691,11 +736,12 @@ mod tests {
             assert!(File::create("inside-write").is_err());
             println!("file boundary checked");
             let connection = probe_loopback(port);
-            println!(
-                "network probe {:?}",
-                connection.as_ref().err().and_then(io::Error::raw_os_error)
-            );
-            assert_eq!(network_status(connection), *b"LPAC");
+            let access = catalog_access();
+            println!("network probe {connection:?}, catalog access {access}");
+            assert!(matches!(
+                &network_status(connection, || access),
+                b"LPAC" | b"CAT!"
+            ));
             println!("network boundary checked");
             assert!(std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--list")
@@ -709,6 +755,7 @@ mod tests {
         control::windows::create_dir(&folder, None).unwrap();
         fs::write(folder.join("data"), "private").unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert_eq!(catalog_access(), 0);
         let caller = station_name();
         let (worker, mut reader, mut writer, _display) =
             launch("jialat.exe --exact isolate::windows::tests::native_boundary --nocapture")
