@@ -1,13 +1,26 @@
+import errno
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import check_debian
 from bench.journal import check as journal
 
 
 class DebianTest(unittest.TestCase):
+    def test_short_write_at_capacity_still_requires_enospc(self):
+        path = MagicMock()
+        stream = path.open.return_value.__enter__.return_value
+        full = OSError(errno.ENOSPC, "no space")
+        stream.write.side_effect = [1048576, 1044480, full, full]
+        with patch.object(journal, "SIZE", 2 << 20), patch.object(
+                journal.os, "statvfs", create=True, return_value=SimpleNamespace(f_frsize=4096)):
+            journal.exhaust(path)
+        self.assertEqual([len(c.args[0]) for c in stream.write.call_args_list],
+                         [1048576, 1048576, 4096, 4096])
+
     def test_read_only_inputs_and_separate_storage_limit(self):
         def inspect(command, **kwargs):
             self.assertIn("--network=none", command)

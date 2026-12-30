@@ -35,9 +35,11 @@ def exhaust(path):
     total = 0
     with path.open("xb", buffering=0) as stream:
         for block in (bytes(1 << 20), bytes(os.statvfs(path).f_frsize)):
-            while total + len(block) <= SIZE:
+            while total < SIZE:
                 try:
-                    count = stream.write(block)
+                    # tmpfs can return a partial final block before ENOSPC.
+                    # Retry within the remaining cap to observe the error.
+                    count = stream.write(block[:SIZE - total])
                 except OSError as error:
                     if error.errno != errno.ENOSPC:
                         raise
