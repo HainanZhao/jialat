@@ -21,6 +21,7 @@ use windows_sys::Win32::{
     Foundation::{
         LocalFree, SetHandleInformation, GENERIC_ALL, HANDLE, HANDLE_FLAG_INHERIT, WAIT_OBJECT_0,
     },
+    Networking::WinSock::{WSACleanup, WSAStartup, WSADATA, WSAEACCES},
     Security::{
         Authorization::ConvertSidToStringSidW,
         EqualSid, FreeSid, GetTokenInformation, IsValidSid,
@@ -495,11 +496,56 @@ fn verify_access() -> Result<()> {
     Ok(())
 }
 
+fn probe_loopback(port: u16) -> io::Result<()> {
+    // Check initialization explicitly. Rust's socket initialization assumes
+    // Winsock is available, which need not hold inside a restricted process.
+    let mut data = WSADATA::default();
+    // SAFETY: the output is a complete WSADATA. Balance only our own startup.
+    let status = unsafe { WSAStartup(0x0202, &mut data) };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status));
+    }
+    let result = std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        std::time::Duration::from_secs(2),
+    )
+    .map(drop);
+    // SAFETY: one successful startup above, no socket retained.
+    unsafe { WSACleanup() };
+    result
+}
+
+fn network_status(result: io::Result<()>) -> [u8; 4] {
+    match result {
+        Err(e) if e.raw_os_error() == Some(WSAEACCES) => *b"LPAC",
+        Ok(()) => *b"OPEN",
+        Err(_) => *b"FAIL",
+    }
+}
+
+fn confirm(rx: &mut impl Read, tx: &mut impl Write, port: u16) -> Result<()> {
+    tx.write_all(&port.to_be_bytes())?;
+    tx.flush()?;
+    let mut ready = [0; 4];
+    rx.read_exact(&mut ready)
+        .context("Windows worker did not confirm isolation")?;
+    match &ready {
+        b"LPAC" => Ok(()),
+        b"OPEN" => anyhow::bail!("Windows network isolation unavailable, loopback permitted"),
+        b"FAIL" => anyhow::bail!("Windows network isolation could not be verified"),
+        _ => anyhow::bail!("Windows worker did not confirm isolation"),
+    }
+}
+
 pub fn worker() -> Result<()> {
     verify_access()?;
+    let mut port = [0; 2];
+    io::stdin().read_exact(&mut port)?;
+    let status = network_status(probe_loopback(u16::from_be_bytes(port)));
     let mut output = io::stdout();
-    output.write_all(b"LPAC")?;
+    output.write_all(&status)?;
     output.flush()?;
+    ensure!(&status == b"LPAC", "network isolation unconfirmed");
     broker::worker(Channel::new(io::stdin(), io::stdout()), io::stdout())
 }
 
@@ -511,14 +557,27 @@ pub fn execute(
     complete: bool,
     phase: &mut &'static str,
 ) -> Result<Value> {
-    let (worker, mut rx, tx, _display) = launch("jialat.exe --internal-isolated-worker")?;
+    // The listener is host-owned and never receives application data.
+    // Keep it open through the worker handshake so that a closed port
+    // cannot be mistaken for a sandbox refusal.
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    listener.set_nonblocking(true)?;
+    let port = listener.local_addr()?.port();
+    let (worker, mut rx, mut tx, _display) = launch("jialat.exe --internal-isolated-worker")?;
     let handle = worker.process.try_clone()?;
     *ACTIVE.lock().unwrap() = Some(worker);
-    let mut ready = [0; 4];
-    if rx.read_exact(&mut ready).is_err() || &ready != b"LPAC" {
+    if let Err(error) = confirm(&mut rx, &mut tx, port) {
         stop();
-        anyhow::bail!("Windows worker did not confirm isolation");
+        return Err(error);
     }
+    if !listener
+        .accept()
+        .is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock)
+    {
+        stop();
+        anyhow::bail!("Windows network isolation probe was not clear");
+    }
+    drop(listener);
     *phase = "execute";
     let result = broker::serve(
         Channel::new(rx, tx),
@@ -578,6 +637,23 @@ mod tests {
     }
 
     #[test]
+    fn worker_handshake_needs_explicit_network_denial() {
+        for response in [b"OPEN", b"FAIL", b"????", b"LP\0\0"] {
+            let mut sent = Vec::new();
+            assert!(confirm(&mut &response[..], &mut sent, 42001).is_err());
+            assert_eq!(sent, 42001u16.to_be_bytes());
+        }
+        assert!(confirm(&mut &b"LPAC"[..], &mut Vec::new(), 42001).is_ok());
+        assert_eq!(network_status(Ok(())), *b"OPEN");
+        for (code, expected) in [(10013, b"LPAC"), (10060, b"FAIL"), (10061, b"FAIL")] {
+            assert_eq!(
+                network_status(Err(io::Error::from_raw_os_error(code))),
+                *expected
+            );
+        }
+    }
+
+    #[test]
     fn native_boundary() {
         // The staged executable is this test harness. Only the broker can
         // pass it a test path over the explicit inherited input handle.
@@ -614,11 +690,12 @@ mod tests {
             assert!(File::create(outside.join("outside-write")).is_err());
             assert!(File::create("inside-write").is_err());
             println!("file boundary checked");
-            assert!(std::net::TcpStream::connect_timeout(
-                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
-                std::time::Duration::from_secs(2)
-            )
-            .is_err());
+            let connection = probe_loopback(port);
+            println!(
+                "network probe {:?}",
+                connection.as_ref().err().and_then(io::Error::raw_os_error)
+            );
+            assert_eq!(network_status(connection), *b"LPAC");
             println!("network boundary checked");
             assert!(std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--list")
@@ -658,9 +735,11 @@ mod tests {
         }
         let mut text = String::new();
         reader.read_to_string(&mut text).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let connected = listener.accept().is_ok();
         assert!(
-            code == 0 && text.contains("confirmed-lpac"),
-            "worker status {code:#x}: {text}"
+            !connected && code == 0 && text.contains("confirmed-lpac"),
+            "worker status {code:#x}, loopback connected {connected}: {text}"
         );
         assert!(!folder.join("outside-write").exists());
         let stage = worker._image.0.clone();
