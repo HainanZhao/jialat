@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{cell::RefCell, collections::BTreeMap, fs, io::Read, path::Path, rc::Rc};
 mod answers;
+pub mod preview;
 pub mod workflow;
 
 type Options = BTreeMap<String, String>;
@@ -59,7 +60,7 @@ impl Plan {
         inputs: &str,
         opts: &Options,
         required: &permissions::Policy,
-        module: Option<Value>,
+        targets: Value,
         grants: &crate::runtime::Grants,
         bytes: usize,
     ) -> Result<Self> {
@@ -162,13 +163,21 @@ impl Plan {
             }
         }
         let source = permissions::fingerprint(src);
+        if let Some(files) = &grants.pinned {
+            let hashes = files
+                .iter()
+                .map(|(p, s)| (p, digest(s.as_bytes())))
+                .collect::<Vec<_>>();
+            resources.insert("pinned", digest(&serde_json::to_vec(&hashes)?));
+        }
         let runtime = file_digest(&std::env::current_exe()?)?;
         let args = digest(inputs.as_bytes());
         let scope = digest(&serde_json::to_vec(&(
             std::env::current_dir()?,
             options,
             resources,
-            module,
+            crate::module::current().map(|m| m.info()),
+            &targets,
         ))?);
         let id = digest(&serde_json::to_vec(&(
             "plan-v1", &runtime, &source, &args, &scope, &effects,
@@ -178,7 +187,7 @@ impl Plan {
                 .and_then(|s| s.parse::<u64>().ok())
                 .unwrap_or(default)
         };
-        let report = json!({"planId":id,"sourceHash":source,"argsHash":args,"scopeHash":scope,"runtimeHash":runtime,
+        let report = json!({"planId":id,"sourceHash":source,"argsHash":args,"scopeHash":scope,"runtimeHash":runtime,"targets":targets,
             "effects":effects,"journaled":journal.is_some(),"retainSeconds":retention,"isolated":opts.contains_key("--isolated"),
             "strictPrivacy":privacy::strict(),"limits":{"calls":number("--max-calls",10000),
             "steps":number("--max-steps",1000000),"processes":number("--max-processes",128),

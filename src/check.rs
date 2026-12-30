@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub struct Contract {
+    pub targets: Option<crate::control::preview::Targets>,
     pub loops: Vec<Value>,
     pub interpreted: BTreeSet<String>,
     pub reductions: BTreeMap<usize, Item>,
@@ -445,6 +446,7 @@ fn known(records: &Records, t: &Ty) -> Result<()> {
 
 #[derive(Clone)]
 struct Summary {
+    targets: Option<crate::control::preview::Targets>,
     result: Ty,
     uses: BTreeMap<String, BTreeSet<String>>,
     errors: BTreeSet<&'static str>,
@@ -453,6 +455,7 @@ struct Summary {
 }
 #[derive(Default)]
 struct Analysis {
+    planning: bool,
     loops: Option<Vec<(usize, String, &'static str)>>,
     done: BTreeMap<String, Summary>,
     active: BTreeSet<String>,
@@ -714,6 +717,9 @@ impl<'a> Checker<'a, '_> {
         if pure {
             return Ok(spec.result.clone());
         }
+        if let Some(targets) = &mut self.info.targets {
+            targets.method(self.item, kind, op, args)?;
+        }
         self.info
             .uses
             .entry(name.into())
@@ -787,6 +793,9 @@ impl<'a> Checker<'a, '_> {
             .with_context(|| format!("unknown function '{n}'"))?;
         let summary = analyze(self.program, f, self.analysis)?;
         let indices = crate::syntax::positions(args, &f.params)?;
+        if let (Some(caller), Some(callee)) = (&mut self.info.targets, &summary.targets) {
+            caller.call(self.item, callee, f, args, &indices)?;
+        }
         for (i, (name, _)) in f.params.iter().enumerate() {
             ensure!(
                 indices.contains(&i) || f.defaults.contains_key(name),
@@ -1389,6 +1398,7 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
         "recursive call to '{}'",
         item.name
     );
+    let targets = analysis.planning.then(Default::default);
     let mut c = Checker {
         item,
         program,
@@ -1399,7 +1409,10 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
         slots: BTreeMap::new(),
         names: BTreeMap::new(),
         mutable: BTreeMap::new(),
-        info: Contract::default(),
+        info: Contract {
+            targets,
+            ..Default::default()
+        },
         inline: item.name == "$script" || (item.task && item.name == "$eval"),
     };
     let mut seen = BTreeSet::new();
@@ -1460,6 +1473,7 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
     }
     item.slots.get_or_init(|| c.slots);
     let summary = Summary {
+        targets: c.info.targets,
         result: ty,
         uses: c.info.uses,
         errors: c.info.errors,
@@ -1475,6 +1489,16 @@ pub fn check(program: &Program) -> Result<(&Item, Ty, Contract)> {
     analyze_program(program, false)
 }
 pub fn analyze_program(program: &Program, inspect: bool) -> Result<(&Item, Ty, Contract)> {
+    analyze_with_options(program, inspect, false)
+}
+pub fn planned(program: &Program) -> Result<(&Item, Ty, Contract)> {
+    analyze_with_options(program, false, true)
+}
+fn analyze_with_options(
+    program: &Program,
+    inspect: bool,
+    planning: bool,
+) -> Result<(&Item, Ty, Contract)> {
     let mut names = BTreeSet::new();
     let mut selected = None;
     for (_, kind) in crate::catalog::handles() {
@@ -1497,6 +1521,7 @@ pub fn analyze_program(program: &Program, inspect: bool) -> Result<(&Item, Ty, C
         }
     }
     let mut analysis = Analysis {
+        planning,
         loops: inspect.then(Vec::new),
         ..Default::default()
     };
@@ -1534,6 +1559,7 @@ pub fn analyze_program(program: &Program, inspect: bool) -> Result<(&Item, Ty, C
         entry,
         summary.result,
         Contract {
+            targets: summary.targets,
             loops,
             uses: summary.uses,
             errors: summary.errors,

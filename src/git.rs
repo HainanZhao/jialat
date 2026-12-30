@@ -1,4 +1,5 @@
 mod edit;
+pub(crate) use edit::receipt;
 pub use edit::Edit;
 mod snapshot;
 use crate::{process, toolkit};

@@ -65,9 +65,12 @@ pub fn log_file(root: &Dir, path: &str) -> Result<cap_std::fs::File> {
     Ok(dir.open(file)?)
 }
 pub fn document(root: &Dir, path: &str) -> Result<privacy::View> {
+    bounded_document(root, path, MAX_FILE)
+}
+pub(crate) fn bounded_document(root: &Dir, path: &str, limit: u64) -> Result<privacy::View> {
     let parts = checked_parts(path)?;
     let (file, parent) = parts.split_last().unwrap();
-    let raw = String::from_utf8(load(&directory(root, parent)?, file, MAX_FILE)?)?;
+    let raw = String::from_utf8(load(&directory(root, parent)?, file, limit.min(MAX_FILE))?)?;
     privacy::screen(path, raw)
 }
 
@@ -453,13 +456,22 @@ pub fn files(root: &Dir, pattern: &str, minimum: i64) -> Result<Value> {
     Ok(Value::Array(scan.out.rows))
 }
 
-pub fn write_json(root: &Dir, name: &str, value: &Value, sources: &privacy::Trace) -> Result<()> {
+pub(crate) fn output_name(name: &str, json: bool) -> Result<()> {
+    if json {
+        ensure!(
+            name.ends_with(".json") && name.len() > 5 && !name.contains(['/', '\\', ':', '\0']),
+            "expected a single .json filename"
+        );
+    }
     ensure!(
-        name.ends_with(".json") && name.len() > 5 && !name.contains(['/', '\\', ':', '\0']),
-        "expected a single .json filename"
+        checked_parts(name)?.len() == 1 && !name.ends_with([' ', '.']),
+        "expected one filename"
     );
+    Ok(())
+}
+pub fn write_json(root: &Dir, name: &str, value: &Value, sources: &privacy::Trace) -> Result<()> {
+    output_name(name, true)?;
     sources.value(value)?;
-    checked_parts(name)?;
     let bytes = serde_json::to_vec(value)?;
     if let Err(err) = privacy::text(std::str::from_utf8(&bytes)?) {
         let mut check = value.clone();
@@ -471,10 +483,7 @@ pub fn write_json(root: &Dir, name: &str, value: &Value, sources: &privacy::Trac
     write_bytes(root, name, &bytes)
 }
 pub fn create(root: &Dir, name: &str, bytes: &[u8], sources: &privacy::Trace) -> Result<()> {
-    ensure!(
-        checked_parts(name)?.len() == 1 && !name.ends_with([' ', '.']),
-        "expected one filename"
-    );
+    output_name(name, false)?;
 
     let text = std::str::from_utf8(bytes)?;
     sources.text(text)?;

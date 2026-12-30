@@ -113,7 +113,7 @@ fn position(source: &str, old: &str, replacement: &str) -> Result<usize> {
     Ok(at)
 }
 
-pub(super) fn receipt(value: &str) -> Result<(&str, &str)> {
+pub(crate) fn receipt(value: &str) -> Result<(&str, &str)> {
     let (id, commit) = value.split_once(':').context("expected proposal receipt")?;
     ensure!(id.len() == 64 && hex(id), "invalid proposal id");
     privacy::text(id)?;

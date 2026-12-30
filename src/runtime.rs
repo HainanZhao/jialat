@@ -15,6 +15,8 @@ use std::{collections::BTreeMap, path::Path, rc::Rc};
 
 #[derive(Default)]
 pub struct Grants {
+    pub output_paths: Option<std::collections::BTreeSet<String>>,
+    pub pinned: Option<BTreeMap<String, String>>,
     pub audit: Option<crate::control::Audit>,
     pub budget: Option<crate::control::workflow::Budget>,
     pub answer_only: bool,
@@ -909,6 +911,15 @@ impl<'a> Host<'a> {
         }
         let g = &self.grants;
         let root = || g.root.as_ref().unwrap();
+        let output = |path: &str| -> Result<&Dir> {
+            ensure!(
+                g.output_paths
+                    .as_ref()
+                    .is_none_or(|names| names.contains(path)),
+                "outside approved outputs"
+            );
+            g.output.as_ref().context("missing output directory")
+        };
         let mut trace = Trace::Plain;
         let result = match (self.entry.needs[name].as_str(), op) {
             ("ReadDir", "waitFile" | "waitText") => {
@@ -947,8 +958,17 @@ impl<'a> Host<'a> {
             )?,
             ("ReadDir", "read") => {
                 let path = args[0].text();
-                let view =
-                    toolkit::document(root(), path).with_context(|| format!("read '{path}'"))?;
+                let view = if let Some(files) = &g.pinned {
+                    privacy::View {
+                        text: files
+                            .get(path)
+                            .context("read outside approved snapshot")?
+                            .clone(),
+                        hidden: vec![],
+                    }
+                } else {
+                    toolkit::document(root(), path).with_context(|| format!("read '{path}'"))?
+                };
                 let mut doc = json!({"path":path,"redactions":view.hidden.len()});
                 doc["text"] = Value::String(view.text);
                 doc
@@ -982,7 +1002,7 @@ impl<'a> Host<'a> {
                 } else {
                     (args[0].text(), args[1].text(), args[1].trace())
                 };
-                toolkit::create(g.output.as_ref().unwrap(), path, text.as_bytes(), &origin)?;
+                toolkit::create(output(path)?, path, text.as_bytes(), &origin)?;
                 json!(path)
             }
             ("Git", "plan" | "propose") => {
@@ -1038,7 +1058,7 @@ impl<'a> Host<'a> {
                 let path = args[0].text().to_owned();
                 let origin = args[1].trace();
                 toolkit::write_json(
-                    g.output.as_ref().unwrap(),
+                    output(&path)?,
                     &path,
                     &args.into_iter().nth(1).unwrap().value(),
                     &origin,

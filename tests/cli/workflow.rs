@@ -62,6 +62,25 @@ impl Job {
 }
 
 #[test]
+fn static_preconditions_cover_all_pending_steps_and_skip_completed_outputs() {
+    let job = Job::new();
+    let opts = ["--require-static-writes"];
+    let plan = job.call("plan", &opts, true);
+    assert_eq!(
+        plan["steps"][1]["targets"]["out.create"]["paths"],
+        super::json!(["last.txt"])
+    );
+    let go = ["--approve-plan", plan["planId"].as_str().unwrap(), opts[0]];
+    job.out.write("last.txt", "other");
+    job.call("run", &go, false);
+    assert!(!job.out.0.join("first.txt").exists());
+    assert_eq!(fs::read_dir(&job.log.0).unwrap().count(), 0);
+    fs::remove_file(job.out.0.join("last.txt")).unwrap();
+    job.call("run", &[&go[..], &["--one"]].concat(), true);
+    assert_eq!(job.call("resume", &go, true), "last.txt");
+}
+
+#[test]
 fn resuming_does_not_reset_call_or_loop_budgets() {
     for (limit, expected) in [
         ("--max-calls", "call budget"),

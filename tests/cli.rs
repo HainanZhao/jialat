@@ -3465,6 +3465,8 @@ mod search;
 
 #[path = "cli/control.rs"]
 mod control;
+#[path = "cli/preview.rs"]
+mod preview;
 #[cfg(unix)]
 #[path = "cli/workflow.rs"]
 mod workflow;

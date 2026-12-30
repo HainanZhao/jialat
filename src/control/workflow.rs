@@ -77,6 +77,28 @@ struct Step {
     plan: Value,
 }
 
+fn check_pending(steps: &[Step], opts: &Options) -> Result<()> {
+    if !opts.contains_key("--require-static-writes") {
+        return Ok(());
+    }
+    let Some(path) = opts.get("--write-root") else {
+        return Ok(());
+    };
+    let dir = Dir::open_ambient_dir(path, cap_std::ambient_authority())?;
+    for step in steps {
+        let targets = step.plan["targets"]
+            .as_object()
+            .context("invalid step targets")?;
+        for target in targets.values().filter(|t| t["mustBeAbsent"] == true) {
+            let paths = target["paths"]
+                .as_array()
+                .context("invalid output targets")?;
+            super::preview::check_absent(&dir, paths.iter().filter_map(Value::as_str))?;
+        }
+    }
+    Ok(())
+}
+
 pub fn execute(
     action: &str,
     files: Vec<String>,
@@ -137,10 +159,11 @@ pub fn execute(
     let ids = Value::Array(steps.iter().map(|s| s.plan["planId"].clone()).collect());
     let id = fingerprint(&ids)?;
     if action == "plan" {
+        check_pending(&steps, &opts)?;
         session.bytes = 4096;
         let summary = steps
             .iter()
-            .map(|s| json!({"planId":s.plan["planId"],"effects":s.plan["effects"]}))
+            .map(|s| json!({"planId":s.plan["planId"],"effects":s.plan["effects"],"targets":s.plan["targets"]}))
             .collect::<Vec<_>>();
         let last = &steps[n - 1].plan;
         return Ok(json!({"planId":id,"steps":summary,"limits":last["limits"],
@@ -153,6 +176,7 @@ pub fn execute(
     let manifest = json!({"planId":id,"steps":ids,"status":"unknown","next":"reconcile"});
     let mut budget = Budget::restore(&steps[0].plan["limits"])?;
     let start = if action == "run" {
+        check_pending(&steps, &opts)?;
         publish(&root, &request, "request", &manifest)
             .context("request already reserved or journal unavailable, check receipt")?;
         publish(&root, &id, "claim", &manifest)
@@ -174,6 +198,7 @@ pub fn execute(
         if completed > 0 {
             budget = Budget::restore(&receipt["remaining"])?;
         }
+        check_pending(&steps[completed..], &opts)?;
         completed
     };
     session.budget = Some(budget);

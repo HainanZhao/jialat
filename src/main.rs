@@ -65,6 +65,8 @@ Pass - as FILE, EXPR or --args to read one input from stdin.
 --allow none permits only pure computation. --require-permissions requires an exact header.
 --reviewed sha256:HEX pins the source bytes returned by inspect.
 --approve-plan ID pins source, arguments, host options and the approved scope.
+--pin-reads binds approval to a bounded snapshot of static repo.read inputs.
+--require-static-writes refuses unknown destinations and checks new output names.
 --journal DIR reserves an approved invocation in a private Unix directory.
 --retain-seconds N saves eligible answers for up to 28800 seconds (0 for receipts only).
 --isolated requires --allow and confines execution to pure code and repository reads.
@@ -287,9 +289,13 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
                 .next()
                 .filter(|v| !v.starts_with("--"))
                 .context("missing wait value")?,
-            "--require-permissions" | "--os" | "--compact" | "--allow-create" | "--isolated" => {
-                String::new()
-            }
+            "--require-permissions"
+            | "--os"
+            | "--compact"
+            | "--allow-create"
+            | "--isolated"
+            | "--pin-reads"
+            | "--require-static-writes" => String::new(),
             "--approve-plan" | "--max-output-bytes" | "--journal" | "--request-id"
             | "--retain-seconds" | "--apply-edit" | "--undo-edit" | "--result-store"
             | "--result-session" | "--result-scope" | "--read-result" | "--module" | "--mcp"
@@ -312,6 +318,17 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
         );
     }
     let isolated = opts.contains_key("--isolated");
+    if opts.contains_key("--pin-reads") || opts.contains_key("--require-static-writes") {
+        ensure!(
+            matches!(cmd, "plan" | "workflow")
+                || (cmd == "run" && opts.contains_key("--approve-plan")),
+            "use plan and --approve-plan for preconditions"
+        );
+        ensure!(
+            !isolated || !opts.contains_key("--pin-reads"),
+            "input snapshots cannot be read before OS isolation"
+        );
+    }
     ensure!(
         !opts.contains_key("--retain-seconds") || opts.contains_key("--journal"),
         "--retain-seconds requires --journal"
@@ -419,6 +436,9 @@ fn dispatch(
     }
     let (entry, result, contract) = if cmd == "inspect" {
         check::analyze_program(&items, true)?
+    } else if cmd == "plan" || opts.contains_key("--approve-plan") || opts.contains_key("--journal")
+    {
+        check::planned(&items)?
     } else {
         check::check(&items)?
     };
@@ -711,15 +731,31 @@ fn dispatch(
             "plans require a file or stdin"
         );
         require("--allow")?;
+        let targets = contract
+            .targets
+            .as_ref()
+            .context("missing target analysis")?
+            .prepare(&opts, &required, &data, &mut grants)?;
         let plan = control::Plan::build(
             &src,
             inputs.as_deref().unwrap_or("{}"),
             &opts,
             &required,
-            extension.map(|m| m.info()),
+            targets,
             &grants,
             bytes,
         )?;
+        if cmd == "run" {
+            ensure!(
+                require("--approve-plan")? == plan.id,
+                "invocation differs from approved plan"
+            );
+        }
+        if cmd == "run" || !opts.contains_key("workflow") {
+            if let (Some(dir), Some(paths)) = (&grants.output, &grants.output_paths) {
+                control::preview::check_absent(dir, paths.iter())?;
+            }
+        }
         if cmd == "plan" {
             ensure!(
                 get("--approve-plan").is_none(),
@@ -727,10 +763,6 @@ fn dispatch(
             );
             return Ok(Some(plan.report));
         }
-        ensure!(
-            require("--approve-plan")? == plan.id,
-            "invocation differs from approved plan"
-        );
         if get("--journal").is_some() {
             session.reserve(plan, &required)?;
             grants.audit = session.audit.clone();

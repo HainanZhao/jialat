@@ -102,9 +102,36 @@ The first command creates `reports/large.json`. The second returns metadata and 
 
 **What approval covers.** `plan` checks the same program, argument types, required grants and budgets as `run`. It reads host configuration and fingerprints the runtime, script, argument bytes, host options, directory paths, selected environment and configured programs. Unix directory identities participate in approval. The effects map covers reachable methods, including helper calls, branches, Git and cron changes, external programs and provider calls. Planning never executes a task statement or calls the provider. Operation-specific approvals such as `--approve-edit` still apply.
 
-This is a static plan. File contents and external state can change. Dynamic paths, loop counts and the behavior of external programs are outside that prediction. Protect the runner, executable paths, bindings, environment, directories and their parents against replacement. An ID checks for a mismatch. The host makes the authorization decision. A host that only wants to pin an invocation can omit the journal and supply `--approve-plan` on its own. Such invocations can be repeated. Ordinary direct execution remains available.
+This is a static plan. By default, file contents and external state can change. Dynamic paths, loop counts and the behavior of external programs are outside that prediction. Protect the runner, executable paths, bindings, environment, directories and their parents against replacement. An ID checks for a mismatch. The host makes the authorization decision. A host that only wants to pin an invocation can omit the journal and supply `--approve-plan` on its own. Such invocations can be repeated. Ordinary direct execution remains available.
 
 **Recovery boundary.** A journaled run requires explicit `--allow` and `--approve-plan`. The host can supply a stable, non-secret `--request-id` of 1 to 256 bytes. Its reservation also blocks a revised plan under the same key. Without it the plan ID is the only key. JIALAT publishes a reservation before execution and completion before stdout. It never automatically replays a failed step. This prevents duplicate starts in one intact journal. A script can still deliberately perform multiple operations within that run.
+
+### Review destinations and pin inputs
+
+The plan's `targets` map lists possible destinations by method. It follows literal strings, immutable parameters and defaults through helper calls. It includes untaken branches. A computed name, including a mutable local, sets `dynamic` to true even if other names are known. A list describes possible paths and does not predict how many times a method will execute.
+
+For example, save this as `copy.jlt` and start with an empty `reports` directory.
+
+```jialat
+permissions { repo.read, out.copy }
+return out.copy(repo.read("latency.json"), "reviewed.json")
+```
+
+```sh
+jialat plan copy.jlt --root examples --write-root reports --allow-create --allow repo.read,out.copy --pin-reads --require-static-writes
+```
+
+The plan names `latency.json` and `reviewed.json`. After reviewing the source, options and destinations, set `PLAN_ID` to the approved ID and run the same invocation.
+
+```sh
+jialat copy.jlt --root examples --write-root reports --allow-create --allow repo.read,out.copy --pin-reads --require-static-writes --approve-plan "$PLAN_ID"
+```
+
+- `--pin-reads` authorizes the planner to read and screen every possible `repo.read` input, including typed `repo.json<T>` reads. It binds their contents to the plan without printing the contents. The runner takes a fresh snapshot, checks approval and serves reads from those verified bytes in memory. Per step, at most 32 distinct files, the tool call allowance and 16 MiB total apply. Dynamic names, redacted results and other repository methods are refused. This option is incompatible with `--isolated`, since snapshot collection precedes OS isolation. Use stable inputs across workflow steps and resumptions.
+- `--require-static-writes` rejects unresolved destinations and external programs or providers whose effects JIALAT cannot predict. It checks that known output names are absent before execution, including all pending workflow steps. The runtime still checks output names and uses exclusive creation. A competing writer can win after preflight. Multiple writes to the same name can still fail and earlier effects persist.
+- Git previews include proposal paths, reference changes and commit preconditions where known. Applying a proposal generates a fresh branch name, so strict static mode refuses it. Cron previews validate the host-approved schedule. Git state and the live crontab are checked only during execution. Their separate grants and approvals still apply.
+
+Plans are limited to 128 distinct target expressions per function and the normal 4,096-byte response limit. Split an oversized plan instead of relying on a partial list.
 
 ### Workflow checkpoints
 
