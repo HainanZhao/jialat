@@ -1,4 +1,4 @@
-//! Journal files have an explicit protected, single-user ACL at creation.
+//! Journal and command result files have protected single-user ACLs at creation.
 //! A directory handle without delete sharing pins the root during publication.
 use crate::{privacy, toolkit};
 use anyhow::{ensure, Result};
@@ -157,7 +157,7 @@ fn info(file: &File) -> Result<BY_HANDLE_FILE_INFORMATION> {
     Ok(details)
 }
 
-pub(super) fn verify(file: &File, directory: bool) -> Result<()> {
+pub(crate) fn verify(file: &File, directory: bool) -> Result<()> {
     let details = info(file)?;
     ensure!(
         (details.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0) == directory
@@ -242,7 +242,7 @@ fn path_of(file: &impl AsRawHandle) -> Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_wide(&path[..len])))
 }
 
-pub(super) fn private(path: &str) -> Result<Dir> {
+pub(crate) fn private(path: &str) -> Result<Dir> {
     let file = open_directory(Path::new(path))?;
     verify(&file, true)?;
     let canonical = path_of(&file)?;
@@ -257,7 +257,7 @@ pub(super) fn private(path: &str) -> Result<Dir> {
     Ok(Dir::from_std_file(file))
 }
 
-pub(super) fn directory_id(path: &Path, expected: Option<&Dir>) -> Result<(u32, u32, u32)> {
+pub(crate) fn directory_id(path: &Path, expected: Option<&Dir>) -> Result<(u32, u32, u32)> {
     let key = |f: &File| -> Result<_> {
         let m = info(f)?;
         Ok((m.dwVolumeSerialNumber, m.nFileIndexHigh, m.nFileIndexLow))
@@ -295,16 +295,16 @@ fn open_member(path: &Path, create: u32) -> Result<File> {
     verify(&file, false)?;
     Ok(file)
 }
-pub(super) fn lock_file(root: &Dir) -> Result<File> {
+pub(crate) fn lock_file(root: &Dir) -> Result<File> {
     open_member(
         &path_of(root)?.join(".jialat-receipt-cache.lock"),
         OPEN_ALWAYS,
     )
 }
 
-pub(super) fn publish(root: &Dir, target: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn publish(root: &Dir, target: &str, bytes: &[u8]) -> Result<()> {
     ensure!(
-        target.starts_with(".jialat-receipt-")
+        (target.starts_with(".jialat-receipt-") || target.starts_with(".jialat-result-"))
             && target
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'.')),

@@ -11,7 +11,7 @@ use std::{cell::RefCell, collections::BTreeMap, fs, io::Read, path::Path, rc::Rc
 mod answers;
 pub mod preview;
 #[cfg(windows)]
-mod windows;
+pub(crate) mod windows;
 pub mod workflow;
 
 type Options = BTreeMap<String, String>;

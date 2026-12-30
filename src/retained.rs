@@ -1,4 +1,6 @@
 //! Explicit host-scoped result storage. No store is opened for tool.run().
+#[cfg(windows)]
+use crate::control::windows;
 use crate::{privacy, process::Tool, toolkit};
 use anyhow::{ensure, Context, Result};
 use cap_std::fs::Dir;
@@ -81,13 +83,27 @@ impl Store {
             meta.is_dir(),
             "expected a private result directory without links"
         );
-        let root_id = identity(&meta, true)?;
         let path = std::fs::canonicalize(root)?;
         privacy::path(path.to_str().context("expected UTF-8 store path")?)?;
         let workspace = std::fs::canonicalize(workspace)?;
         let workspace_meta = workspace.metadata()?;
         ensure!(workspace_meta.is_dir(), "expected workspace directory");
-        let workspace_id = identity(&workspace_meta, false)?;
+        #[cfg(not(windows))]
+        let (dir, root_id, workspace_id) = {
+            let root_id = identity(&meta, true)?;
+            let dir = Dir::open_ambient_dir(&path, cap_std::ambient_authority())?;
+            ensure!(
+                identity(&dir.try_clone()?.into_std_file().metadata()?, true)? == root_id,
+                "result store changed"
+            );
+            (dir, root_id, identity(&workspace_meta, false)?)
+        };
+        #[cfg(windows)]
+        let (dir, root_id, workspace_id) = {
+            let dir = windows::private(root)?;
+            let root_id = windows::directory_id(&path, Some(&dir))?;
+            (dir, root_id, windows::directory_id(&workspace, None)?)
+        };
         let session = format!("{:x}", Sha256::digest(session));
         let binding = serde_json::to_vec(&(
             "v1",
@@ -99,17 +115,13 @@ impl Store {
             privacy::strict(),
         ))?;
         let store = Self {
-            dir: Dir::open_ambient_dir(&path, cap_std::ambient_authority())?,
+            dir,
             path,
             session,
             binding: format!("{:x}", Sha256::digest(binding)),
             reference: reference.map(str::to_owned),
             launched: Cell::new(false),
         };
-        ensure!(
-            identity(&store.dir.try_clone()?.into_std_file().metadata()?, true)? == root_id,
-            "result store changed"
-        );
         store.separate(&workspace)?;
         Ok(store)
     }
@@ -121,6 +133,15 @@ impl Store {
         );
         Ok(())
     }
+    #[cfg(windows)]
+    fn lock(&self) -> Result<std::fs::File> {
+        windows::directory_id(&self.path, Some(&self.dir))?;
+        windows::verify(&self.dir.try_clone()?.into_std_file(), true)?;
+        let file = windows::lock_file(&self.dir)?;
+        fs2::FileExt::lock_exclusive(&file)?;
+        Ok(file)
+    }
+    #[cfg(not(windows))]
     fn lock(&self) -> Result<std::fs::File> {
         // A capability directory can be O_PATH on Linux, which supports
         // metadata but not flock. Open a readable handle and verify that
@@ -187,7 +208,11 @@ impl Store {
         );
         privacy::text(&refs.0)?;
         privacy::text(&refs.1)?;
-        toolkit::write_bytes(&self.dir, &format!("{PREFIX}{}-{id}", self.session), &bytes)?;
+        let name = format!("{PREFIX}{}-{id}", self.session);
+        #[cfg(windows)]
+        windows::publish(&self.dir, &name, &bytes)?;
+        #[cfg(not(windows))]
+        toolkit::write_bytes(&self.dir, &name, &bytes)?;
         Ok(refs)
     }
     fn load(&self) -> Result<(String, String)> {
@@ -208,7 +233,10 @@ impl Store {
         ensure!(self.dir.symlink_metadata(&name)?.is_file(), "not a file");
         let file = self.dir.open(name)?.into_std();
         let meta = file.metadata()?;
+        #[cfg(not(windows))]
         identity(&meta, true)?;
+        #[cfg(windows)]
+        windows::verify(&file, false)?;
         ensure!(
             meta.is_file() && meta.len() <= RECORD_BYTES,
             "invalid record"

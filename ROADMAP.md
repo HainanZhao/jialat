@@ -13,14 +13,15 @@ SSH as experimental until their integration tests pass on disposable hosts.
 ### Agent execution and recovery
 
 - [x] Discover methods by group, then load a signature or type on demand. Ship a [short agent guide](integrations/agent.md).
-- [x] Bind host approval to an invocation and conservatively report reachable operations. Record attempt counts and recover completed answers by request ID on Unix.
+- [x] Bind host approval to an invocation and conservatively report reachable operations. Record attempt counts and recover completed answers by request ID on Linux, macOS and Windows.
 - [x] Check ordered workflows before execution. Preserve remaining budgets across checkpoints, skip completed steps and block uncertain or failed attempts.
 - [x] Add an opt-in, read-only OS isolation mode and a [stdio server](integrations/README.md) for Codex, Claude Code and other MCP clients.
 - [x] Pin the registered MCP workspace, bind typed arguments over stdio, support legacy and per-request discovery, and let the host lower isolation budgets.
 - [x] Preview concrete output, Git and cron destinations, mark dynamic and external targets, validate pending output names and optionally pin bounded repository reads.
 - [x] Expire saved answers independently, cap their total size and preserve reservations. Support metadata-only journals and explicit cleanup.
 - [x] Create owner-only journals with a single CLI command and document rotation that preserves outstanding requests.
-- [ ] Validate the experimental Windows ACL checks and write-through publication on native runners, including interruption and storage failures.
+- [x] Test protected Windows journal creation, recovery, concurrent starts and process interruption on native runners.
+- [ ] Exercise durability and quota handling under disk failures on disposable volumes.
 - [ ] Test containment under a wider kernel matrix and implement a Windows backend before offering isolation on all hosts.
 - [ ] Complete the [prepared CLI comparison](bench/competition/README.md) when a verified Husk release and task programs are available. Measure discovery and recovery in independent whole-agent trials.
 
@@ -127,8 +128,8 @@ Nested arrays, bounds checks and nullable lookup are implemented. Extend type ch
 - [x] Workspace discovery, instructions, ranged text, JSON key lookup, regex, read-only Git operations, fixed program execution and grouped JSON output.
 - [x] Enforce method restrictions and source review pins. Block protected credential paths and detected sensitive data before projection or output.
 - [x] Run changed.jlt with a restricted project runner. Skip empty targets and handle spaces, Unicode and leading dashes. Stop timed-out tool process groups on Unix.
-- [x] Capture complete screened command output in an opt-in private Unix store and page it without replay.
-- [ ] Verify equivalent Windows store permissions. Add cancellation and project formatting. Keep external programs explicit.
+- [x] Capture complete screened command output in an opt-in private store and page it without replay. Use the journal's owner-only ACL checks on Windows.
+- [ ] Add cancellation and project formatting. Keep external programs explicit.
 
 ## 0.6 · Editing and recovery
 

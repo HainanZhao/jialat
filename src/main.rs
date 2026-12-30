@@ -81,7 +81,7 @@ for git.propose. Use --withdraw-edit RECEIPT for git.withdraw.
 --undo-edit RECEIPT removes an unchanged, inactive JIALAT branch with git.undo.
 --tool PATH [--tool-args JSON_ARRAY] [--tool-env NAMES] [--tool-cwd DIR] [--timeout-ms N] grants a fixed program.
 tool.capture and output.read require explicit --allow, --tool-cwd DIR,
-  --result-store DIR --result-session ID --result-scope ID (experimental, Unix).
+  --result-store DIR --result-session ID --result-scope ID (experimental).
   output.read also requires --read-result REF and no program grant.
 --test-program PATH --project-root DIR [--test-args JSON_ARRAY] [--test-env NAMES] [--test-files GLOB] grants tests.
 --test-proposal RECEIPT grants project.verify with --allow project.verify,

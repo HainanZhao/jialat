@@ -17,7 +17,7 @@ fn result_grants_are_checked_before_an_earlier_write() {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 #[test]
 fn retention_requires_a_supported_private_store() {
     let ws = Workspace::new();
@@ -47,6 +47,80 @@ fn retention_requires_a_supported_private_store() {
         .as_str()
         .unwrap()
         .contains("ownership checks"));
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn owner_only_command_store_pages_without_another_launch() {
+    let ws = Workspace::new();
+    let store = Workspace::new();
+    fs::remove_dir(&store.0).unwrap();
+    super::run(&["journal", "init", store.path()]);
+    let grants = [
+        "--tool-cwd",
+        ws.path(),
+        "--result-store",
+        store.path(),
+        "--result-session",
+        "run-1",
+        "--result-scope",
+        "version",
+    ];
+    let command = [
+        "eval",
+        "tool.capture()",
+        "--allow",
+        "tool.capture",
+        "--tool",
+        env!("CARGO_BIN_EXE_jialat"),
+        "--tool-args",
+        r#"["--version"]"#,
+    ];
+    let capture = super::run(&[&command[..], &grants].concat());
+    assert_eq!(capture["retention"], "saved", "{capture}");
+    let reference = capture["stdoutRef"].as_str().unwrap();
+    let read = [
+        "eval",
+        "output.read(1,1)",
+        "--allow",
+        "output.read",
+        "--max-processes",
+        "0",
+        "--read-result",
+        reference,
+    ];
+    let page = super::run(&[&read[..], &grants].concat());
+    assert_eq!(
+        page["text"],
+        format!("jialat {}\n", env!("CARGO_PKG_VERSION"))
+    );
+    let mut wrong = grants;
+    wrong[5] = "run-2";
+    invoke(&[&read[..], &wrong].concat(), "", false);
+    let unsafe_dir = Workspace::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&unsafe_dir.0, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    wrong[3] = unsafe_dir.path();
+    assert_eq!(
+        invoke(&[&command[..], &wrong].concat(), "", false)["phase"],
+        "authorize"
+    );
+    let saved = fs::read_dir(&store.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".jialat-result-")
+        })
+        .unwrap();
+    fs::write(saved, "altered").unwrap();
+    let err = invoke(&[&read[..], &grants].concat(), "", false);
+    assert!(!err.to_string().contains("altered"));
 }
 
 #[cfg(unix)]

@@ -174,7 +174,7 @@ The last command returns `55.0`, the total milliseconds over the limit. On Windo
 | Propose a Git edit without touching your branch, index or files | [propose.jlt](examples/propose.jlt) | [Git edits](runtime.md#propose-a-git-edit) |
 | Test that proposal in a temporary copy | [verify.jlt](examples/verify.jlt) | [Verify a proposal](runtime.md#test-a-proposed-commit) |
 | Promote an approved draft to a new local branch and undo it | `git.apply()` | [Guarded branches](runtime.md#promote-or-undo-a-proposal) |
-| Read more of a build log without running the build again | `output.read(51, 20)` | [Retained output on Unix](runtime.md#read-saved-command-output) |
+| Read more of a build log without running the build again | `output.read(51, 20)` | [Retained output](runtime.md#read-saved-command-output) |
 | Call an approved MCP tool and keep only the fields you need | [issues.jlt](examples/issues.jlt) | [MCP tools](runtime.md#call-an-mcp-tool) |
 
 See all [examples](examples).
