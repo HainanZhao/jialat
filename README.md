@@ -70,7 +70,7 @@ It cannot change or create files, run your programs or tests or contact another 
 
 It also gives you the options that allow exactly this version of the script. If one character changes, the approval no longer applies.
 
-**Which files could the agent change?** A [plan](runtime.md#review-destinations-and-pin-inputs) shows known destinations and flags paths that depend on live data. With `--require-static-writes`, a report job stops before its first write if a later output name is already taken. With `--pin-reads`, a change to the input file invalidates approval. The runner uses the same screened bytes it verified.
+**Which files could the agent change?** A [plan](runtime.md#review-destinations-and-pin-inputs) shows known destinations and flags paths that depend on live data. Even a direct script stops before its first tool call if a later known output name is taken. Add `--require-static-writes` to refuse unresolved destinations. With `--pin-reads`, a changed input invalidates approval and the runner uses the same screened bytes it verified.
 
 ### 4. Your agent fills its context with long scripts and longer logs
 

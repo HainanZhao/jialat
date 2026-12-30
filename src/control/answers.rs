@@ -90,12 +90,14 @@ pub(super) fn prune(root: &Dir) -> Result<Value> {
 }
 
 pub(super) fn save(root: &Dir, id: &str, ttl: u64, value: &Value, line: &str) -> Result<Outcome> {
-    let _lock = lock(root)?;
-    let now = retained::now()?;
-    let (used, _) = sweep(root, now)?;
+    // Metadata-only steps do not use the answer store. A blocked cache
+    // must not prevent these steps from committing their checkpoints.
     if ttl == 0 {
         return Ok(Outcome::Omitted("disabled"));
     }
+    let _lock = lock(root)?;
+    let now = retained::now()?;
+    let (used, _) = sweep(root, now)?;
     if privacy::external_value(value).is_err() {
         return Ok(Outcome::Omitted("withheld"));
     }

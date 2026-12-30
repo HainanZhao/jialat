@@ -2,6 +2,82 @@ use super::{invoke, run, Workspace};
 #[cfg(any(unix, windows))]
 use std::fs;
 
+#[cfg(any(unix, windows))]
+#[test]
+fn journal_deadline_covers_cache_contention_after_a_write() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    for ttl in ["60", "0"] {
+        let log = journal();
+        let ws = Workspace::new();
+        ws.write("job.jlt", r#"return out.create("once", "sent")"#);
+        let source = ws.0.join("job.jlt");
+        let flags = [
+            source.to_str().unwrap(),
+            "--write-root",
+            ws.path(),
+            "--allow-create",
+            "--allow",
+            "out.create",
+            "--journal",
+            log.path(),
+            "--deadline-ms",
+            "1500",
+            "--retain-seconds",
+            ttl,
+        ];
+        let plan = run(&[&["plan"][..], &flags].concat());
+        let id = plan["planId"].as_str().unwrap();
+        let execute = [&["run"][..], &flags, &["--approve-plan", id]].concat();
+        run(&["prune", "--journal", log.path()]);
+        #[cfg(unix)]
+        let lock = fs::File::open(&log.0).unwrap();
+        #[cfg(windows)]
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(log.0.join(".jialat-receipt-cache.lock"))
+            .unwrap();
+        fs2::FileExt::lock_exclusive(&lock).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_jialat"))
+            .args(&execute)
+            .env("PATH", "")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if child.try_wait().unwrap().is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("runner waited for the cache lock past its deadline");
+        }
+        let result = child.wait_with_output().unwrap();
+        drop(lock);
+        assert_eq!(fs::read(ws.0.join("once")).unwrap(), b"sent");
+        let receipt = run(&["receipt", id, "--journal", log.path()]);
+        if ttl == "0" {
+            assert!(result.status.success() && result.stderr.is_empty());
+            assert_eq!(receipt["status"], "completed");
+            assert_eq!(receipt["answerState"], "disabled");
+        } else {
+            assert_eq!(result.status.code(), Some(1));
+            assert!(result.stdout.is_empty());
+            let error: super::Value = serde_json::from_slice(&result.stderr).unwrap();
+            assert_eq!(error["phase"], "limit");
+            assert_eq!(error["error"], "run deadline exceeded");
+            assert_eq!(receipt["status"], "unknown");
+            assert_eq!(receipt["next"], "reconcile");
+        }
+        fs::remove_file(ws.0.join("once")).unwrap();
+        invoke(&execute, "", false);
+        assert!(!ws.0.join("once").exists());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn cache_failure_cannot_hide_completion_or_enable_another_attempt() {

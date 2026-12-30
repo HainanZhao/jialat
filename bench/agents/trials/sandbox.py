@@ -188,6 +188,7 @@ def execute(host, source, inputs=None, *, inspect=False, seconds=30, memory_mib=
     deadline = time.monotonic() + min(seconds, 30)
     info = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidinfo
     stop, reason = threading.Event(), []
+    unavailable = None
     with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-u", WORKER],
                           env={}, cwd="/", close_fds=True, start_new_session=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -199,6 +200,10 @@ def execute(host, source, inputs=None, *, inspect=False, seconds=30, memory_mib=
             channel = Channel(proc, deadline)
             try:
                 result = exchange(channel, host, source, inputs or {}, inspect, limit)
+            except Unavailable as error:
+                # A monitor kill can close the pipe before the worker's
+                # ready frame. Wait for the monitor's authoritative reason.
+                unavailable = error
             except Error as e:
                 # Only the trusted host can issue an operation refusal.
                 result = Result(1, b"", encode(e.diagnostic))
@@ -212,8 +217,10 @@ def execute(host, source, inputs=None, *, inspect=False, seconds=30, memory_mib=
                 proc.kill()
             proc.wait()
             watcher.join()
+    if reason and reason[0] == "memory observation failed":
+        raise Unavailable(reason[0])
+    if unavailable is not None:
+        raise unavailable
     if reason:
-        if reason[0] == "memory observation failed":
-            raise Unavailable(reason[0])
         return failure(reason[0], -1)
     return result

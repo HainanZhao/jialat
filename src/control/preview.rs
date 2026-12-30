@@ -39,6 +39,11 @@ impl Path {
 #[derive(Default, Clone)]
 pub struct Targets(BTreeSet<(&'static str, Path)>);
 
+pub struct Preview {
+    pub report: Value,
+    pub outputs: BTreeSet<String>,
+}
+
 impl Targets {
     fn add(&mut self, key: &'static str, path: Path) -> Result<()> {
         self.0.insert((key, path));
@@ -110,10 +115,11 @@ impl Targets {
         required: &Policy,
         data: &[Data],
         grants: &mut Grants,
-    ) -> Result<Value> {
+    ) -> Result<Preview> {
         let pin = opts.contains_key("--pin-reads");
         let strict = opts.contains_key("--require-static-writes");
         let mut report = json!({});
+        let mut outputs = BTreeSet::new();
         for key in required {
             let kind = explain::effect(key);
             if pin && key.starts_with("repo.") {
@@ -148,14 +154,9 @@ impl Targets {
                 "out.create" | "out.copy" | "out.writeJson" => {
                     for path in &paths {
                         toolkit::output_name(path, key == "out.writeJson")?;
+                        outputs.insert((*path).to_owned());
                     }
                     target["mustBeAbsent"] = json!(true);
-                    if strict {
-                        grants
-                            .output_paths
-                            .get_or_insert_with(BTreeSet::new)
-                            .extend(paths.iter().map(|s| s.to_string()));
-                    }
                 }
                 "repo.read" => {
                     for path in &paths {
@@ -241,16 +242,25 @@ impl Targets {
             );
             report[key] = target;
         }
-        Ok(report)
+        if strict && grants.output.is_some() {
+            grants.output_paths = Some(outputs.clone());
+        }
+        Ok(Preview { report, outputs })
     }
 }
 
+#[derive(Debug)]
+pub(crate) struct OutputExists;
+impl std::fmt::Display for OutputExists {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("planned output already exists")
+    }
+}
+impl std::error::Error for OutputExists {}
+
 pub(crate) fn check_absent(root: &Dir, paths: impl Iterator<Item = impl AsRef<str>>) -> Result<()> {
     for path in paths {
-        ensure!(
-            !toolkit::exists(root, path.as_ref())?,
-            "planned output already exists"
-        );
+        ensure!(!toolkit::exists(root, path.as_ref())?, OutputExists);
     }
     Ok(())
 }

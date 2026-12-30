@@ -174,6 +174,87 @@ return out.create(name,"B")"#;
 }
 
 #[test]
+fn direct_runs_preflight_output_targets_before_any_effect() {
+    let out = Workspace::new();
+    out.write("later.json", "preserved");
+    let flags = ["--write-root", out.path(), "--allow-create"];
+    let src = r#"function publish(dir:WriteDir, name:string): string throws IOError {
+  return try dir.create(name, "second")
+}
+task save(name:string) needs out:WriteDir {
+  try out.create("early.txt", "first")
+  return try publish(out, name)
+}"#;
+    for (path, phase) in [("later.json", "execute"), ("../invalid.json", "authorize")] {
+        let input = json!({"name":path}).to_string();
+        let err = invoke(
+            &[&["run", "-", "--args", &input][..], &flags].concat(),
+            src,
+            false,
+        );
+        assert!(!out.0.join("early.txt").exists(), "{err}");
+        assert_eq!(err["phase"], phase, "{err}");
+    }
+    let expr = r#"[out.create("early.txt","first"),out.writeJson("later.json",1)]"#;
+    let err = invoke(&[&["eval", expr][..], &flags].concat(), "", false);
+    assert!(!out.0.join("early.txt").exists(), "{err}");
+    assert_eq!(err["phase"], "execute", "{err}");
+    assert_eq!(err["code"], "OUTPUT_EXISTS");
+    assert_eq!(err["beforeStep"], true);
+    assert_eq!(
+        std::fs::read_to_string(out.0.join("later.json")).unwrap(),
+        "preserved"
+    );
+}
+
+#[test]
+fn preflight_precedes_program_launch_and_git_validation() {
+    let out = Workspace::new();
+    out.write("later.json", "preserved");
+    let base = [
+        "run",
+        "-",
+        "--write-root",
+        out.path(),
+        "--max-processes",
+        "0",
+    ];
+    let client = env!("CARGO_BIN_EXE_jialat");
+    let error = invoke(
+        &[&base[..], &["--tool", client]].concat(),
+        "let run = tool.run()\nif false { out.writeJson(\"later.json\",1) }\nreturn run.exitCode",
+        false,
+    );
+    assert_eq!(error["phase"], "execute", "{error}");
+    assert_eq!(error["code"], "OUTPUT_EXISTS");
+    assert!(error["error"].as_str().unwrap().contains("already exists"));
+
+    let root = Workspace::new();
+    root.write(".git/marker", "only a fixture");
+    let error = invoke(
+        &[
+            &base[..],
+            &[
+                "--allow",
+                "out.writeJson,git.withdraw",
+                "--git-client",
+                client,
+                "--git-root",
+                root.path(),
+                "--withdraw-edit",
+                "malformed",
+            ],
+        ]
+        .concat(),
+        "out.writeJson(\"early.json\",1)\nreturn git.withdraw()",
+        false,
+    );
+    assert_eq!(error["phase"], "authorize", "{error}");
+    assert!(error["error"].as_str().unwrap().contains("receipt"));
+    assert!(!out.0.join("early.json").exists());
+}
+
+#[test]
 fn stale_destination_prevents_an_earlier_write() {
     let out = Workspace::new();
     let opts = [

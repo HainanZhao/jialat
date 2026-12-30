@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 import acceptance
+import build_record
 import notices
 import smoke_install
 
@@ -34,6 +35,14 @@ FILES = (
     "examples/ready.jlt", "examples/remote.jlt",
     "examples/report.jlt", "examples/review.jlt", "examples/verify.jlt", "examples/workspace.jlt",
 )
+
+INPUTS = (*FILES, "Cargo.toml", "Cargo.lock", "tools/package.py", "tools/build_record.py",
+          "tools/notices.py", "tools/acceptance.py", "tools/smoke_install.py",
+          "install.sh", "install.ps1")
+
+
+def inputs():
+    return build_record.snapshot(ROOT, INPUTS, release_tag(), os.environ.get("GITHUB_SHA"))
 
 
 def release_tag():
@@ -74,7 +83,7 @@ def build():
     data = binary.read_bytes()
     if any(os.fsencode(path) in data for path, _ in paths):
         raise ValueError("native binary contains a local build path")
-    return binary, data
+    return binary, data, triple if static else build_record.toolchain()[1]
 
 
 def candidate_name(binary):
@@ -153,7 +162,8 @@ def unpack(path, digest, executable, expected, destination):
 
 
 def main():
-    binary, data = build()
+    source = inputs()
+    binary, data, triple = build()
     payload = {name: (ROOT / name).read_bytes() for name in FILES}
     payload[notices.FILENAME] = notices.render(notices.locked_packages())
     payload[binary.name] = data
@@ -174,9 +184,18 @@ def main():
                                timeout=15, check=True)
         acceptance.main(Path(clean) / binary.name, Path(clean))
         smoke_install.check(package, checksum, package.name.split('-')[1])
+        if source != inputs():
+            raise ValueError("source changed during packaging")
+        record = build_record.write(package, data, source, triple)
+        pin = build_record.digest(record.read_bytes())
+        evidence = build_record.verify(package, pin)
+        if evidence["archiveSha256"] != digest or evidence["runnerSha256"] != build_record.digest(data):
+            raise ValueError("package differs from tested build")
         package.replace(dist / package.name)
         checksum.replace(dist / checksum.name)
+        record.replace(dist / record.name)
         print("Checked unsigned candidate", package.name)
+        print("Build record SHA-256", pin)
 
 
 if __name__ == "__main__":

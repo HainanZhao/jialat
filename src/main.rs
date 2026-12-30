@@ -748,53 +748,68 @@ fn dispatch(
             _ => unreachable!(),
         }
     }
-    if cmd == "plan"
+    let explicit_plan = cmd == "plan"
         || opts.contains_key("--approve-plan")
         || opts.contains_key("--journal")
-        || opts.contains_key("--request-id")
-    {
+        || opts.contains_key("--request-id");
+    if explicit_plan {
         ensure!(
             matches!(cmd, "run" | "plan"),
             "plans require a file or stdin"
         );
         require("--allow")?;
-        let targets = contract
+    }
+    if explicit_plan || required.iter().any(|key| explain::effect(key) != "read") {
+        let preview = contract
             .targets
-            .as_ref()
-            .context("missing target analysis")?
             .prepare(&opts, &required, &data, &mut grants)?;
-        let plan = control::Plan::build(
-            &src,
-            inputs.as_deref().unwrap_or("{}"),
-            &opts,
-            &required,
-            targets,
-            &grants,
-            bytes,
-        )?;
-        if cmd == "run" {
-            ensure!(
-                require("--approve-plan")? == plan.id,
-                "invocation differs from approved plan"
-            );
-        }
-        if cmd == "run" || !opts.contains_key("workflow") {
-            if let (Some(dir), Some(paths)) = (&grants.output, &grants.output_paths) {
-                control::preview::check_absent(dir, paths.iter())?;
+        let plan = if explicit_plan {
+            let plan = control::Plan::build(
+                &src,
+                inputs.as_deref().unwrap_or("{}"),
+                &opts,
+                &required,
+                preview.report,
+                &grants,
+                bytes,
+            )?;
+            if cmd == "run" {
+                ensure!(
+                    require("--approve-plan")? == plan.id,
+                    "invocation differs from approved plan"
+                );
+            }
+            Some(plan)
+        } else {
+            None
+        };
+        // Workflow planning defers filesystem checks until it knows which
+        // steps have already completed. Always recheck at step execution.
+        if cmd != "plan" || !opts.contains_key("workflow") {
+            if let Some(dir) = &grants.output {
+                // A collision depends on the live filesystem after grants
+                // and approval have passed. Preserve the runtime I/O phase.
+                if cmd != "plan" {
+                    *phase = "execute";
+                }
+                control::preview::check_absent(dir, preview.outputs.iter())?;
+                *phase = "authorize";
             }
         }
-        if cmd == "plan" {
-            ensure!(
-                get("--approve-plan").is_none(),
-                "cannot approve while planning"
-            );
-            return Ok(Some(plan.report));
-        }
-        if get("--journal").is_some() {
-            session.reserve(plan, &required)?;
-            grants.audit = session.audit.clone();
-            if let Some(budget) = &session.budget {
-                budget.apply(&mut grants);
+        if let Some(plan) = plan {
+            if cmd == "plan" {
+                ensure!(
+                    get("--approve-plan").is_none(),
+                    "cannot approve while planning"
+                );
+                return Ok(Some(plan.report));
+            }
+            if get("--journal").is_some() {
+                session.reserve(plan, &required)?;
+                grants.audit = session.audit.clone();
+                if let Some(budget) = &session.budget {
+                    budget.apply(&mut grants);
+                }
             }
         }
     }
@@ -841,18 +856,24 @@ fn main() -> ExitCode {
             phase = "output";
             ensure!(!answer_only || value.is_boolean(), "expected boolean");
             let line = json::bounded(&value, session.bytes)?;
-            limits::finish();
+            // Keep the watchdog active through locks, quota accounting
+            // and publication. A reservation survives an interrupted save.
+            limits::checkpoint();
             session.complete(&value, &line)?;
+            limits::finish();
             writeln!(std::io::stdout().lock(), "{line}")?;
         }
         Ok(ExitCode::SUCCESS)
     });
+    if outcome.is_err() {
+        limits::checkpoint();
+        session.failed(phase);
+    }
     limits::finish();
     let error = match outcome {
         Ok(code) => return code,
         Err(error) => error,
     };
-    session.failed(phase);
     if answer_only || wait_only {
         let operation = if wait_only { "wait" } else { "ask" };
         eprintln!("{}", json!({"phase":operation,"error":"no answer"}));

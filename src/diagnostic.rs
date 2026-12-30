@@ -102,6 +102,11 @@ pub fn type_limit() -> Error {
 }
 
 pub fn enrich(out: &mut Value, phase: &str, err: &Error) {
+    if err.is::<crate::control::preview::OutputExists>() {
+        out["code"] = json!("OUTPUT_EXISTS");
+        out["beforeStep"] = json!(true);
+        return;
+    }
     let code = match phase {
         "parse" => "SYNTAX_ERROR",
         "check" => "CHECK_FAILED",

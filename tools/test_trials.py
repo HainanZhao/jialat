@@ -120,6 +120,17 @@ class WorkerTests(unittest.TestCase):
             with self.assertRaisesRegex(sandbox.Unavailable, "memory observation failed"):
                 self.run_code("while True: pass", seconds=8)
 
+    def test_observation_failure_before_ready_preserves_the_monitor_reason(self):
+        def stop_worker(proc, stop, reason, *args):
+            reason.append("memory observation failed")
+            proc.kill()
+
+        with patch.object(sandbox, "monitor", stop_worker), \
+                patch.object(sandbox, "exchange", side_effect=sandbox.Unavailable(
+                    "worker failed before isolation")), \
+                self.assertRaisesRegex(sandbox.Unavailable, "memory observation failed"):
+            self.run_code("return 1")
+
     def test_typed_input_and_lost_dispatch(self):
         sources = {
             "D12": "from typing import TypedDict\nclass Row(TypedDict):\n    name:str\n"

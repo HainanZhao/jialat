@@ -18,6 +18,7 @@ SSH as experimental until their integration tests pass on disposable hosts.
 - [x] Add an opt-in, read-only OS isolation mode and a [stdio server](integrations/README.md) for Codex, Claude Code and other MCP clients.
 - [x] Pin the registered MCP workspace, bind typed arguments over stdio, support legacy and per-request discovery, and let the host lower isolation budgets.
 - [x] Preview concrete output, Git and cron destinations, mark dynamic and external targets, validate pending output names and optionally pin bounded repository reads.
+- [x] Preflight known changes during direct execution and check pending output conflicts across workflows by default.
 - [x] Expire saved answers independently, cap their total size and preserve reservations. Support metadata-only journals and explicit cleanup.
 - [x] Create owner-only journals with a single CLI command and document rotation that preserves outstanding requests.
 - [x] Test protected Windows journal creation, recovery, concurrent starts and process interruption on native runners.
@@ -34,6 +35,7 @@ SSH as experimental until their integration tests pass on disposable hosts.
 - [x] Publish complete files without overwriting concurrent writers. Exercise failed writes and competing processes.
 - [x] Separate metadata and text waits. Test timeout, late creation, protected files and denied grants.
 - [x] Test extracted unsigned candidates and audit locked dependencies in [CI](.github/workflows/check.yml).
+- [x] Produce unsigned build records with checked source and artifact hashes. Reject mismatched release tags and dirty tagged builds.
 - [x] Apply a host deadline and optional peak resident memory checks on macOS, Linux and Windows. Exercise nested allocations and prevent later writes after a budget failure.
 - [x] Bound expanded type sizes across statements. Report machine-readable checker errors with locations, mismatched types and targeted suggestions.
 - [x] Identify the experimental CPU temperature, SSH and cron methods in the CLI, discovery output and runtime guide.

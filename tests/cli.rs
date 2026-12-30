@@ -422,7 +422,7 @@ fn check_all_branches_before_writing() {
     for bad in ["../bad.json", "sub/file.json", "file.txt", "x:y.json"] {
         assert_eq!(
             invoke(&args, &src.replace("x.json", bad), false)["phase"],
-            "execute"
+            "authorize"
         );
     }
     assert_eq!(invoke(&args, src, true), true);
@@ -648,7 +648,7 @@ fn cron_install_is_separate_idempotent_and_preserves_entries() {
     ];
     assert_eq!(invoke(&args, src, false)["phase"], "authorize");
     args.extend(["--install-cron", "0 3 * * *"]);
-    assert_eq!(invoke(&args, src, false)["phase"], "execute");
+    assert_eq!(invoke(&args, src, false)["phase"], "authorize");
     args.pop();
     args.push("*/5 * * * *");
     assert_eq!(invoke(&args, src, false)["phase"], "execute");
@@ -1026,7 +1026,7 @@ return out.create("readme.txt", "hello")"#;
     assert_eq!(invoke(&args, src, false)["phase"], "execute");
     assert_eq!(
         invoke(&args, r#"return out.create("../x","x")"#, false)["phase"],
-        "execute"
+        "authorize"
     );
 }
 

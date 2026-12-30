@@ -110,6 +110,10 @@ This is a static plan. By default, file contents and external state can change. 
 
 The plan's `targets` map lists possible destinations by method. It follows literal strings, immutable parameters and defaults through helper calls. It includes untaken branches. A computed name, including a mutable local, sets `dynamic` to true even if other names are known. A list describes possible paths and does not predict how many times a method will execute.
 
+Direct scripts and `eval` also preflight known changes before the first tool call. Authorization rejects invalid names. An existing destination is a runtime conflict, even in a conditional branch. The runner reports `OUTPUT_EXISTS` and `beforeStep: true` before the script can catch it. Workflows check all pending steps before reserving the request or continuing. Two pending steps cannot claim the same name after Unicode lowercasing, even on a case-sensitive filesystem. Completed steps are skipped on resume. A conflict before one step says nothing about earlier steps. Check the receipt before continuing.
+
+The host still chooses when to require a separate approval. Direct invocation permits computed names within the granted output directory. Use `plan` and `--approve-plan` to bind a review to an invocation, then add `--require-static-writes` on both commands to rule out destinations the checker cannot resolve.
+
 For example, save this as `copy.jlt` and start with an empty `reports` directory.
 
 ```jialat
@@ -128,7 +132,7 @@ jialat copy.jlt --root examples --write-root reports --allow-create --allow repo
 ```
 
 - `--pin-reads` authorizes the planner to read and screen every possible `repo.read` input, including typed `repo.json<T>` reads. It binds their contents to the plan without printing the contents. The runner takes a fresh snapshot, checks approval and serves reads from those verified bytes in memory. Per step, at most 32 distinct files, the tool call allowance and 16 MiB total apply. Dynamic names, redacted results and other repository methods are refused. This option is incompatible with `--isolated`, since snapshot collection precedes OS isolation. Use stable inputs across workflow steps and resumptions.
-- `--require-static-writes` rejects unresolved destinations and external programs or providers whose effects JIALAT cannot predict. It checks that known output names are absent before execution. Two pending workflow steps cannot claim the same name after Unicode lowercasing, even on a case-sensitive filesystem. This check includes possible branches. Filesystem-specific aliases, repeated writes within one step and competing writers can still cause a conflict. The runtime uses exclusive creation and earlier effects persist.
+- `--require-static-writes` rejects unresolved destinations and external programs or providers whose effects JIALAT cannot predict. The runtime checks each requested filename against the approved set. Filesystem-specific aliases, repeated writes within one step and competing writers can still cause a conflict. The runtime uses exclusive creation and earlier effects persist.
 - Git previews include proposal paths, reference changes and commit preconditions where known. Applying a proposal generates a fresh branch name, so strict static mode refuses it. Cron previews validate the host-approved schedule. Git state and the live crontab are checked only during execution. Their separate grants and approvals still apply.
 
 Plans are limited to 128 distinct target expressions per function and the normal 4,096-byte response limit. Split an oversized plan instead of relying on a partial list.
@@ -172,7 +176,7 @@ The host chooses the private directory. Ordinary runs create no journal. For jou
 
 New answers live in separate files. Each holds a screened result of at most 4,096 encoded bytes plus metadata. The journal limits these files to 64 MiB in total. When full it preserves completion and returns the normal answer on stdout, with `answerState` set to `quota` in the receipt. Other states include `saved`, `disabled`, `withheld`, `storageError`, `expired`, `missing` and `invalid`. The receipt gives `answerExpiresAt` in Unix seconds for a saved answer. Losing a cached answer never permits another attempt.
 
-Expiry prevents recovery immediately by the host clock. A successful journaled task sweeps expired answers. Looking up an expired answer removes it too. There is no background service. To clean an idle journal, run `jialat prune --journal journal`. It reports the number of files removed and remaining answer bytes. This command preserves reservations and receipts. Older experimental journals with inline answers have no expiry and remain readable. Keep those directories private and retire them after the retry window.
+Expiry prevents recovery immediately by the host clock. Saving a new answer sweeps expired answers. Metadata-only runs and intermediate workflow steps skip the cache and its lock. Looking up an expired answer removes it too. There is no background service. To clean an idle journal, run `jialat prune --journal journal`. It reports the number of files removed and remaining answer bytes. This command preserves reservations and receipts. Older experimental journals with inline answers have no expiry and remain readable. Keep those directories private and retire them after the retry window.
 
 Keep the journal outside all granted roots and restrict access by account. Receipt and reservation metadata has no automatic deletion or quota. Budget disk space for it and preserve it for the entire retry window. Deleting or rolling back a journal loses replay protection. Records are unsigned. A process with the same account's access can alter them.
 
@@ -407,8 +411,10 @@ jialat examples/build.jlt --root ./build --deadline-ms 35000 --max-calls 3 --max
 ```
 
 - `--deadline-ms` sets a wall-clock limit from option parsing through answer
-  preparation, including source and argument input, compilation, waits and
-  child execution. It accepts 1–86,400,000 ms. Without it there is no overall
+  preparation, including source and argument input, compilation, waits,
+  child execution, answer storage and receipt publication. A deadline can
+  expire after a write. Check the receipt before taking further action.
+  It accepts 1–86,400,000 ms. Without it there is no overall
   deadline. An expired run exits 1 with an error and no answer. `ask` and
   `wait` retain their fixed error responses. Per-operation timeouts still
   apply. A blocked final stdout write is outside this deadline.
@@ -930,11 +936,27 @@ directory and checks both `jialat` and `jlt`, offline reinstallation, JIT execut
 child launch and timeout. This requires `sh`, `curl`, `tar` and a SHA-256 utility on
 macOS and Linux, or Windows PowerShell on Windows.
 
-The archive and its `.sha256` sidecar appear under `dist/` after the checks pass.
+The archive, its `.sha256` checksum and an unsigned `.build.json` record appear under `dist/` after the checks pass.
 macOS and Linux use `jialat-VERSION-OS-ARCH.tar.gz` and Windows uses
-`jialat-VERSION-windows-ARCH.zip`. A GitHub tag build requires `vVERSION` to match
-the executable and Cargo manifest. A checksum detects changes against a trusted
-digest. Signing, provenance and publication are separate release steps.
+`jialat-VERSION-windows-ARCH.zip`. A GitHub tag build requires a clean checkout
+at the tagged commit. The tag must match the build revision, executable version
+and Cargo manifest.
+
+The record binds the archive and runner hashes to the target, Rust version,
+lockfile and a digest of the Rust sources, package inputs and installer scripts.
+The packager checks the inputs again after testing. A dirty or unversioned local
+build reports a null commit. Keep the record digest printed by the trusted
+build separately. With the archive and record together, verify without executing
+or extracting the archive.
+
+```sh
+python3 -B tools/build_record.py "$ARCHIVE" --record-sha256 "$TRUSTED_RECORD_SHA256"
+```
+
+The check compares the record bytes against the supplied digest and the archive
+against that record. A digest supplied by the same untrusted download cannot
+authenticate the publisher. Independent build attestation and publication remain
+separate release steps.
 
 On Linux, set `JIALAT_LINUX_MUSL=1` to exercise the static release build locally.
 Install the native `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`

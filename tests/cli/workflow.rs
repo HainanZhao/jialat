@@ -73,11 +73,26 @@ fn strict_preflight_rejects_shared_output_names_before_the_first_step() {
             error["error"].as_str().unwrap().contains("steps 1 and 2"),
             "{error}"
         );
-        // A host using separate handoffs may opt out of static checks.
-        job.call("plan", &[], true);
+        let direct = job.call("plan", &[], false);
+        assert_eq!(error["error"], direct["error"]);
         assert_eq!(fs::read_dir(&job.log.0).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&job.out.0).unwrap().count(), 0);
     }
+}
+
+#[test]
+fn default_workflow_checks_pending_outputs_before_reservation() {
+    let job = Job::new();
+    let plan = job.call("plan", &[], true);
+    job.out.write("last.txt", "prior");
+    let error = job.call(
+        "run",
+        &["--approve-plan", plan["planId"].as_str().unwrap()],
+        false,
+    );
+    assert!(!job.out.0.join("first.txt").exists(), "{error}");
+    assert_eq!(fs::read_dir(&job.log.0).unwrap().count(), 0);
+    assert!(error["error"].as_str().unwrap().contains("already exists"));
 }
 
 #[test]

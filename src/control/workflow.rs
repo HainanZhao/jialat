@@ -78,9 +78,6 @@ struct Step {
 }
 
 fn check_pending(steps: &[Step], start: usize, opts: &Options) -> Result<()> {
-    if !opts.contains_key("--require-static-writes") {
-        return Ok(());
-    }
     let Some(path) = opts.get("--write-root") else {
         return Ok(());
     };
