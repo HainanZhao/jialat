@@ -414,7 +414,7 @@ jialat examples/build.jlt --root ./build --deadline-ms 35000 --max-calls 3 --max
   and peak working set on Windows. For example, `jialat examples/health.jlt --os --max-memory-mib 128`
   sets a threshold of 128 MiB for the CLI process, including the compiler.
   It excludes child processes. The watchdog checks the OS high-water mark
-  about every 5 ms, before granted methods and before returning an answer.
+  about every millisecond, every 64 interpreter ticks, before granted methods and before returning an answer.
   A run can overshoot the threshold or exhaust memory between checks.
   Exceeding the threshold or requesting an unavailable monitor fails the run
   with no answer. The threshold must be a positive whole number. Omitting

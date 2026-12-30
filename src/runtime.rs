@@ -742,6 +742,7 @@ impl<'a> Host<'a> {
             .remaining
             .checked_sub(1)
             .context("task iteration budget exhausted")?;
+        crate::limits::iteration(self.remaining);
         Ok(())
     }
     fn call(&mut self, f: &Item, mut inputs: Vec<Data>) -> Result<Data> {

@@ -3,13 +3,14 @@
 use anyhow::{ensure, Result};
 use std::{
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
 };
 
 static LAUNCHES: AtomicUsize = AtomicUsize::new(128);
+static MONITOR_MEMORY: AtomicBool = AtomicBool::new(false);
 pub fn launches_left() -> usize {
     LAUNCHES.load(Ordering::Relaxed)
 }
@@ -227,6 +228,7 @@ pub fn configure(
         let mut run = RUN.lock().unwrap();
         run.deadline = deadline;
         run.memory = memory;
+        MONITOR_MEMORY.store(memory.is_some(), Ordering::Relaxed);
         run.operation = match cmd {
             "ask" => "ask",
             "wait" => "wait",
@@ -243,7 +245,7 @@ pub fn configure(
                 until.saturating_duration_since(Instant::now())
             });
             let delay = if memory.is_some() {
-                remaining.min(Duration::from_millis(5))
+                remaining.min(Duration::from_millis(1))
             } else {
                 remaining
             };
@@ -262,12 +264,22 @@ pub fn checkpoint() {
     RUN.lock().unwrap().check();
 }
 
+// An allocation-heavy loop can grow faster than the watchdog thread is
+// scheduled. Sample the same OS peak on the interpreter thread as well.
+#[inline]
+pub fn iteration(remaining: usize) {
+    if remaining.is_multiple_of(64) && MONITOR_MEMORY.load(Ordering::Relaxed) {
+        checkpoint();
+    }
+}
+
 // Serialize success with expiry before committing the answer to stdout.
 pub fn finish() {
     let mut run = RUN.lock().unwrap();
     run.check();
     run.deadline = None;
     run.memory = None;
+    MONITOR_MEMORY.store(false, Ordering::Relaxed);
 }
 
 // Serialize process-group registration and reaping with the watchdog.
