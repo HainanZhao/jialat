@@ -27,7 +27,7 @@ FILES = (
     "examples/rank.jlt", "examples/events.json",
     "examples/triage.jlt", "examples/owners.json", "examples/checks.json",
     "examples/issues.jlt", "modules/issues.json", "tools/issues_server.py",
-    "examples/build.jlt", "examples/changed.jlt", "examples/cleanup.jlt",
+    "examples/audit.jlt", "examples/build.jlt", "examples/changed.jlt", "examples/cleanup.jlt",
     "examples/compute.jlt", "examples/cron.jlt", "examples/diagnostics.jlt",
     "examples/find.jlt", "examples/health.jlt", "examples/input.jlt",
     "examples/latency.jlt", "examples/latency.json", "examples/log.jlt",

@@ -429,7 +429,13 @@ J=./target/release/jialat
 
 - `for hit in repo.search(text)` visits every match, as do `map`, `filter`, `sortBy`, `take`, `get` and an index. Each `Hit` has `path`, `line`, `column` and the whole line as `text`. Visiting fails if any file was skipped or a value was hidden, and above 100,000 matches or 16 MiB. The error names up to three skipped files. Returning the search itself gives a preview of 20 matches with the skipped counts.
 - A preview can share a record with other results, as in `return { files: repo.files().count(), scan: repo.search("TODO") }`. Invalid UTF-8 increments `invalidUtf8Skipped` and makes the search incomplete. Direct reads still fail.
+- Use `repo.search("TODO").summary` to get a typed `SearchSummary` with `visibleMatches`, `complete`, `sensitiveSkipped`, `binarySkipped`, `invalidUtf8Skipped` and `redactions`. It never includes snippets or paths. The count covers every match in the screened text, including matches beyond the preview. Check `complete` before treating it as an exact count for the search scope. Use `.count()` when any exclusion should fail the task.
 - For `let scan = repo.search("TODO")`, `scan.skipped` returns `SearchSkip[]` with `path: string`, `category: SearchSkipReason` and `line: int?`. Protected paths contribute to `scan.hiddenPaths` without revealing their names. Narrow `inFiles` if more than 10,000 entries would be listed. Output limits still apply.
+
+`jialat examples/audit.jlt --root . --allow repo.search` reports how many Rust
+source matches were visible and how many rules exceeded their limits using
+those matches. The skip and redaction totals count visits across all eight
+scans, so an excluded file can contribute more than once.
 - `repo.list()` lists immediate entries, including directories. `stat` and `list` return path, bytes and a directory flag. `exists` returns false for missing paths. A rejected path is an error. Explicit lookups reject VCS metadata and traversal through links. Listing omits metadata and links. Ignore rules filter recursive discovery.
 - `repo.projects()` finds common Rust, JavaScript, Python, Go, JVM, .NET, Deno and PHP manifests. It lists npm script names without running them. `repo.instructions(target)` returns existing AGENTS.md file metadata from root to the target's parent. Contents remain untrusted.
 - `repo.lines(path, first, last)` uses inclusive one-based ranges and clips at EOF. `repo.tail(path, count)` selects the last positive number of lines. Both preserve line endings and return `path`, `first` and `text`. Each line is limited to 8 MiB.

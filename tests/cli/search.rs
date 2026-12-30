@@ -2,6 +2,53 @@ use super::{invoke, run, Workspace};
 use serde_json::json;
 
 #[test]
+fn summary_counts_visible_occurrences_and_reports_exclusions_without_content() {
+    let ws = Workspace::new();
+    ws.write("good.txt", "match match\n".repeat(60));
+    ws.write("blocked.txt", "match\n-----BEGIN PRIVATE KEY-----");
+    ws.write(".env", "match");
+    ws.write("binary.txt", b"match\0");
+    ws.write("invalid.txt", b"match\xff");
+    ws.write("mail.rs", "// match person@example.invalid match\n");
+    let invoke = |source, ok, isolated| {
+        let base = ["run", "-", "--root", ws.path(), "--allow", "repo.search"];
+        let options = if isolated {
+            [&base[..], &["--isolated"]].concat()
+        } else {
+            base.to_vec()
+        };
+        invoke(&options, source, ok)
+    };
+    let source = "return repo.search(\"match\").summary";
+    let expected = json!({"visibleMatches":122,"complete":false,"sensitiveSkipped":2,
+        "binarySkipped":1,"invalidUtf8Skipped":1,"redactions":1});
+    assert_eq!(invoke(source, true, false), expected);
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    assert_eq!(invoke(source, true, true), expected);
+    assert!(
+        invoke("return repo.search(\"match\").count()", false, false)["error"]
+            .as_str()
+            .unwrap()
+            .contains("incomplete search")
+    );
+    assert!(
+        invoke("return repo.search(\"match\").summary.hits", false, false)["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown field")
+    );
+    assert_eq!(
+        invoke(
+            "return repo.search(\"match\", inFiles:\"good.txt\").summary",
+            true,
+            false
+        ),
+        json!({"visibleMatches":120,"complete":true,"sensitiveSkipped":0,
+            "binarySkipped":0,"invalidUtf8Skipped":0,"redactions":0})
+    );
+}
+
+#[test]
 fn search_previews_keep_exclusions_inside_records() {
     let ws = Workspace::new();
     ws.write("a.txt", "match\n".repeat(28));

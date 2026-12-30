@@ -668,7 +668,7 @@ fn complete(h: &toolkit::Search) -> Result<()> {
     } else {
         format!(" Skipped files include {}.", skipped.join(", "))
     };
-    bail!("incomplete search (sensitiveSkipped={}, binarySkipped={}, invalidUtf8Skipped={}, redactions={}).{files} Narrow inFiles, or return the search result directly for partial matches",
+    bail!("incomplete search (sensitiveSkipped={}, binarySkipped={}, invalidUtf8Skipped={}, redactions={}).{files} Narrow inFiles or use .summary for visible counts",
         h.protected, h.binary, h.invalid_utf8, h.redactions)
 }
 fn hit_trace(row: &Value) -> Trace {
@@ -1409,6 +1409,7 @@ impl<'a> Host<'a> {
                 }
                 if let Data::Hits(search) = object {
                     return match k.as_str() {
+                        "summary" => Ok(search.summary()?.into()),
                         "skipped" => Ok(search.exclusions()?.into()),
                         "hiddenPaths" => Ok(Data::Int(i64::try_from(search.hidden_paths)?)),
                         _ => bail!("unknown search field"),

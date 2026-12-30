@@ -208,17 +208,17 @@ JIALAT groups repeated values for you with `--compact`. Python and TypeScript ca
 
 ### Execution time
 
-Median of 11 fresh launches, including startup and file access, with JIALAT 0.2.0, CPython 3.11.18 and Node 22.18.0. Measured on 30 December 2026 with other workloads running. Source counts use `o200k_base`.
+Median of 11 fresh launches, including startup and file access, with JIALAT 0.2.0, CPython 3.9.6 and Node 22.18.0. Source counts use `o200k_base`.
 
 | Workflow | JIALAT ms | Python ms | TypeScript ms | Source tokens (JIALAT / Py / TS) |
 | --- | ---: | ---: | ---: | ---: |
-| Audit this project's Rust source against 8 rules | Refused | 45.74 | 120.59 | 92 / 104 / 147 |
-| Check 1,200 JS bundles and write a size report | **50.30** | 53.76 | 134.07 | **102** / 142 / 163 |
-| Select retries from 2,000 test results | 42.00 | **38.10** | 113.82 | **88** / 106 / 132 |
-| Select retries from 100,000 test results | 167.45 | **133.48** | 178.89 | **88** / 106 / 132 |
-| Check 20 services against latency budgets | **52.60** | 103.73 | 159.94 | **137** / 139 / 167 |
+| Audit this project's Rust source against 8 rules | Refused | 100.87 | 161.04 | 92 / 104 / 147 |
+| Check 1,200 JS bundles and write a size report | **59.45** | 125.76 | 188.69 | **102** / 142 / 163 |
+| Select retries from 2,000 test results | **47.97** | 92.21 | 150.79 | **88** / 106 / 132 |
+| Select retries from 100,000 test results | **214.91** | 280.07 | 235.08 | **88** / 106 / 132 |
+| Check 20 services against latency budgets | **68.34** | 206.80 | 221.63 | **137** / 139 / 167 |
 
-The audit requires a complete count. JIALAT skipped two files containing protected test fixtures and masked two addresses, so it refused to return a total. Python was faster on both retry workflows. [Reproduce these timings](bench/tasks/README.md).
+The checkout audit requires a complete count. JIALAT skipped two files containing protected test fixtures and masked two addresses, so it refused to return an exact total. The [visible audit](examples/audit.jlt) reports screened counts and flags exclusions. [Reproduce these timings](bench/tasks/README.md).
 
 <details>
 <summary>More measurements</summary>
@@ -236,9 +236,14 @@ The five attempts include four distinct scripts, commands, output and the audit 
 | Token cost | JIALAT | Python | TypeScript |
 | --- | ---: | ---: | ---: |
 | Write the scripts once | 419 | 491 | 609 |
-| Commands, output and diagnostics | 191 | 100 | 95 |
-| Total tokens | 610 | 591 | 704 |
+| Commands, output and diagnostics | 188 | 100 | 95 |
+| Total tokens | 607 | 591 | 704 |
 | Workflows completed | 4/5 | 5/5 | 5/5 |
+
+With a [shared audit fixture](bench/tasks/README.md) containing 24 fully readable
+Rust files, all three implementations completed 5/5 workflows. The totals were
+**554** tokens for JIALAT, **591** for Python and **704** for TypeScript. The four
+other workflows use the same fixtures as the checkout comparison.
 
 </details>
 

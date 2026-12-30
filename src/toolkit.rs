@@ -95,6 +95,16 @@ impl Search {
     pub fn incomplete(&self) -> bool {
         self.protected != 0 || self.binary != 0 || self.invalid_utf8 != 0 || self.redactions != 0
     }
+    pub fn summary(&self) -> Result<Value> {
+        Ok(json!({
+            "visibleMatches": i64::try_from(self.total)?,
+            "complete": !self.incomplete(),
+            "sensitiveSkipped": i64::try_from(self.protected)?,
+            "binarySkipped": i64::try_from(self.binary)?,
+            "invalidUtf8Skipped": i64::try_from(self.invalid_utf8)?,
+            "redactions": i64::try_from(self.redactions)?,
+        }))
+    }
     pub fn exclusions(&self) -> Result<Value> {
         ensure!(
             !self.skip_overflow,

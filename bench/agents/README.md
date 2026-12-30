@@ -68,10 +68,10 @@ python3 -B -m bench.agents.trials.measure target/release/jialat
 
 | Total prompt tokens, o200k_base | JIALAT | Python |
 | --- | ---: | ---: |
-| Full guide and catalog up front | 19,528 | 17,782 |
+| Full guide and catalog up front | 19,572 | 17,782 |
 | Progressive opening only | 2,966 | 3,007 |
-| Opening plus a full catalog request | 6,663 | 4,448 |
-| Opening plus both full requests | 20,148 | 18,443 |
+| Opening plus a full catalog request | 6,707 | 4,448 |
+| Opening plus both full requests | 20,192 | 18,443 |
 
 These counts use the current paired guides and the public tasks with Python 3.9.6. The last two rows charge both sides of each help exchange. Reading both pages costs more than sending everything initially. Source, execution feedback and retries still require separate trial measurements.
 

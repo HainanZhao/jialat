@@ -66,6 +66,17 @@ pub fn builtins(records: &mut Records) -> Result<()> {
     }
     for (name, fields) in [
         (
+            "SearchSummary",
+            vec![
+                ("visibleMatches", Int),
+                ("complete", Bool),
+                ("sensitiveSkipped", Int),
+                ("binarySkipped", Int),
+                ("invalidUtf8Skipped", Int),
+                ("redactions", Int),
+            ],
+        ),
+        (
             "SearchSkip",
             vec![
                 ("path", String),
@@ -1022,6 +1033,7 @@ impl<'a> Checker<'a, '_> {
                     ty = *inner;
                 }
                 let field = match ty {
+                    Ty::Hits if key == "summary" => Ty::Record("SearchSummary".into()),
                     Ty::Hits if key == "skipped" => Ty::Record("SearchSkip".into()).list(),
                     Ty::Hits if key == "hiddenPaths" => Ty::Int,
                     Ty::Document if key == "redactions" => Ty::Int,

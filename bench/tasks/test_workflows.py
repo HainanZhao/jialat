@@ -21,7 +21,7 @@ class WorkflowJudgeTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 1, b"", diagnostic)
             return subprocess.CompletedProcess(command, 0, b'{"hits":42}', b"")
 
-        def fixture(work, case, root):
+        def fixture(work, case, root, audit_scope):
             (work / "out").mkdir()
             return {"hits": 42}, None, {}
 
@@ -31,7 +31,8 @@ class WorkflowJudgeTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder:
             args = SimpleNamespace(output=Path(folder) / "results.json", rounds=2,
-                                   binary="runner", python="py", node="node", root=folder)
+                                   binary="runner", python="py", node="node", root=folder,
+                                   audit_scope="checkout")
             with patch.object(workflows, "fixture", fixture), patch.object(workflows, "programs", programs), \
                     patch.object(workflows, "tokens", lambda s: {"o200k_base": len(s)}), \
                     patch.object(workflows, "LANGS", ()), patch.object(subprocess, "run", invoke), \
@@ -72,6 +73,21 @@ class WorkflowJudgeTests(unittest.TestCase):
             (work / "out" / "partial").touch()
             with self.assertRaises(ValueError):
                 check()
+
+    def test_audit_scopes_have_separate_oracles(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "checkout"
+            (root / "src").mkdir(parents=True)
+            (root / "src" / "check.rs").write_bytes(b"// FIXME\n")
+            (root / "src" / "secret.rs").write_bytes(b"// FIXME FIXME\n")
+            for scope, hits, over, files in [("checkout", 3, 1, 2), ("fixture", 36, 4, 24)]:
+                work = Path(folder) / f"work-{scope}"
+                work.mkdir()
+                expected, report, inputs = workflows.fixture(work, "audit", root, scope)
+                self.assertEqual(expected, {"rules": 8, "hits": hits, "over": over})
+                self.assertIsNone(report)
+                self.assertEqual(inputs["scope"], scope)
+                self.assertEqual(inputs["files"], files)
 
 
 if __name__ == "__main__":

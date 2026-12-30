@@ -2,7 +2,6 @@ permissions { repo.read }
 
 type Check = { id: int, owner: string, status: Outcome }
 type Owner = { id: string, team: string }
-type FailureOwner = { id: int, team: string? }
 
 let checks = repo.json<Check[]>("checks.json")
 let owners = repo.json<Owner[]>("owners.json")
@@ -11,4 +10,4 @@ for owner in owners {
   if teams.get(owner.id) != null { throw DecodeError("duplicate owner") }
   teams[owner.id] = owner.team
 }
-return [FailureOwner { id: c.id, team: teams.get(c.owner) } for c in checks if c.status == "failed"]
+return [{ id: c.id, team: teams.get(c.owner) } for c in checks if c.status == "failed"]

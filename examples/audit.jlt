@@ -1,0 +1,18 @@
+permissions { repo.search }
+
+let rules = {
+  "unwrap()": 10, "unsafe {{": 2, "todo!(": 0, "panic!(": 0,
+  "unreachable!(": 5, "dbg!(": 0, "FIXME": 0, "TODO": 0
+}
+let scans = rules.keys().map(literal => {
+  literal,
+  limit: rules.get(literal) ?? 0,
+  scan: repo.search(literal, inFiles: "src/**/*.rs").summary
+})
+return {
+  complete: scans.filter(row => not row.scan.complete).count() == 0,
+  visibleHits: scans.map(row => row.scan.visibleMatches).sum(),
+  visibleOver: scans.filter(row => row.scan.visibleMatches > row.limit).count(),
+  skippedFileVisits: scans.map(row => row.scan.sensitiveSkipped + row.scan.binarySkipped + row.scan.invalidUtf8Skipped).sum(),
+  redactionVisits: scans.map(row => row.scan.redactions).sum()
+}

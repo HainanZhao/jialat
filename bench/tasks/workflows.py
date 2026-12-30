@@ -23,15 +23,31 @@ def save(path, data):
     path.write_text(json.dumps(data, separators=(",", ":")), encoding="utf8")
 
 
-def fixture(work, case, root):
+def fixture(work, case, root, audit_scope="checkout"):
     """Return expected stdout, any artifact to check, and input details."""
     (work / "out").mkdir()
     if case == "audit":
-        for src in (root / "src").rglob("*.rs"):
-            if src.is_file() and not src.is_symlink():
-                dest = work / src.relative_to(root)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(src, dest)
+        if audit_scope == "fixture":
+            # A fully shareable corpus with literal matches on both sides
+            # of the configured limits. Every engine gets the same files.
+            (work / "src" / "nested").mkdir(parents=True)
+            for i in range(24):
+                body = ["fn check() {}", "// unwrap()"]
+                if i % 5 == 0:
+                    body.append("// unsafe {")
+                if i % 7 == 0:
+                    body.append("// unreachable!( ignored branch")
+                if i == 0:
+                    body.append("// TODO FIXME FIXME")
+                (work / "src" / "nested" / f"file_{i:02}.rs").write_bytes(
+                    ("\n".join(body) + "\n").encode()
+                )
+        else:
+            for src in (root / "src").rglob("*.rs"):
+                if src.is_file() and not src.is_symlink():
+                    dest = work / src.relative_to(root)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(src, dest)
         paths = sorted((work / "src").rglob("*.rs"))
         if not paths:
             raise ValueError("source tree has no Rust files")
@@ -42,7 +58,8 @@ def fixture(work, case, root):
         counts = {k: blob.count(k.encode()) for k in rules}
         return (dict(rules=len(rules), hits=sum(counts.values()),
                      over=sum(n > rules[k] for k, n in counts.items())), None,
-                dict(files=len(paths), counts=counts, sha256=hashlib.sha256(blob).hexdigest()))
+                dict(scope=audit_scope, files=len(paths), counts=counts,
+                     sha256=hashlib.sha256(blob).hexdigest()))
     if case == "assets":
         save(work / "budget.json", dict(perFile=65536, total=33554432))
         expected = []
@@ -166,7 +183,7 @@ def run(args):
         for case in CASES:
             work = Path(temp) / case
             work.mkdir()
-            expected, report, inputs = fixture(work, case, args.root)
+            expected, report, inputs = fixture(work, case, args.root, args.audit_scope)
             results[case] = dict(expected=expected, inputs=inputs, runs={})
             for lang, (cmd, row) in programs(work, case, args, bool(report)).items():
                 results[case]["runs"][lang] = row
@@ -227,6 +244,8 @@ if __name__ == "__main__":
     p.add_argument("--python", default="python3")
     p.add_argument("--rounds", type=int, default=11)
     p.add_argument("--root", type=Path, default=ROOT)
+    p.add_argument("--audit-scope", choices=("checkout", "fixture"), default="checkout",
+                   help="use the actual checkout or a deterministic synthetic audit corpus")
     p.add_argument("--output", type=Path, default=SUITE / "samples.json")
     args = p.parse_args()
     if args.rounds < 1:

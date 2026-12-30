@@ -35,14 +35,10 @@ A task is an entry point the host can discover and invoke. Declare inputs and ho
 ```jialat
 permissions { out.writeJson, repo.files }
 
-type Entry = { path: string, bytes: int }
-
 task report(minBytes: int = 1000000)
   needs logs: ReadDir, reports: WriteDir {
-  let files = try logs.files("**/*.log", minBytes: minBytes)
-  let large = [Entry { path: file.path, bytes: file.bytes } for file in files]
-  let data = try json.encode(large)
-  try reports.writeJson("large.json", data)
+  let large = try logs.files("**/*.log", minBytes: minBytes)
+  try reports.writeJson("large.json", large)
   return large
 }
 ```
@@ -94,6 +90,12 @@ task readRequest() needs input: ReadDir {
 ```
 
 Use `Request { id: 7, name: "Ada" }` to construct a record. Field shorthand allows `Request { id, name }` when local names match. Distinct record declarations are distinct types even if fields coincide. A record literal such as `{ id, name }` can omit the type name when the expected type is unique. There is no implicit conversion between named records.
+
+Bind toolkit results with an inferred local, as in `let files = repo.files("**/*.log")`.
+The checker already knows each item is a `FileInfo`. A returned projection such
+as `{ path: file.path, bytes: file.bytes }` also infers its field types. Declare
+a record when you need a named contract, for example to validate JSON read
+from a file.
 
 The same declaration drives construction, runtime decoding and tool schema generation. Missing fields require a default. Explicit null requires a nullable type. Unknown fields are rejected by default. A decoder option `unknownFields: "ignore"` permits extensions at a chosen boundary. Type annotations never turn unchecked external data into a typed value. Dynamic JSON has type `Json` and requires decoding or pattern matching before typed use.
 
