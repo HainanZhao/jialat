@@ -119,6 +119,8 @@ impl Host<'_> {
         ensure!(plan || name == "jialat_run", "unknown tool");
         let exe = std::env::current_exe()?;
         let mut cmd = process::command(exe.to_str().context("expected UTF-8 path")?);
+        #[cfg(windows)]
+        cmd.env("LOCALAPPDATA", crate::isolate::windows::local_app_data()?);
         cmd.args([
             if plan { "plan" } else { "run" },
             "-",

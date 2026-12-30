@@ -5,12 +5,12 @@ use crate::{control, limits, permissions::Policy, runtime::Grants, toolkit};
 use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs::{self, File, OpenOptions},
     io,
     mem::{size_of, size_of_val},
     os::windows::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
     path::PathBuf,
@@ -27,6 +27,7 @@ use windows_sys::Win32::{
         SECURITY_CAPABILITIES, TOKEN_QUERY,
     },
     System::{
+        Com::CoTaskMemFree,
         JobObjects::*,
         Pipes::CreatePipe,
         Threading::*,
@@ -35,6 +36,7 @@ use windows_sys::Win32::{
             PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
         },
     },
+    UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
 };
 
 fn check(ok: i32) -> io::Result<()> {
@@ -46,6 +48,44 @@ fn check(ok: i32) -> io::Result<()> {
 }
 fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain([0]).collect()
+}
+
+// CreateProcessW resolves the AppContainer's private profile against this
+// known folder, even when the launching CLI itself has a cleared environment.
+pub(crate) fn local_app_data() -> Result<OsString> {
+    let mut text = null_mut();
+    // SAFETY: the known folder API returns a terminated string on success.
+    // Its output allocation must be released even on failure.
+    unsafe {
+        let status = SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, null_mut(), &mut text);
+        if status < 0 || text.is_null() {
+            CoTaskMemFree(text.cast());
+            anyhow::bail!("cannot resolve Windows profile folder ({status:#x})");
+        }
+        let mut len = 0;
+        while *text.add(len) != 0 {
+            len += 1;
+        }
+        let path = OsString::from_wide(std::slice::from_raw_parts(text, len));
+        CoTaskMemFree(text.cast());
+        ensure!(
+            std::path::Path::new(&path).is_absolute(),
+            "invalid Windows profile folder"
+        );
+        Ok(path)
+    }
+}
+
+fn environment_block() -> Result<Vec<u16>> {
+    let mut local = OsString::from("LOCALAPPDATA=");
+    local.push(local_app_data()?);
+    let mut system = OsString::from("SystemRoot=");
+    system.push(std::env::var_os("SystemRoot").context("missing SystemRoot")?);
+    // Sorted variables, NUL after each entry and a second final NUL.
+    let mut block = wide(&local);
+    block.extend(wide(&system));
+    block.push(0);
+    Ok(block)
 }
 
 struct Sid(PSID);
@@ -206,10 +246,7 @@ fn launch(command: &str) -> Result<(Worker, File, File)> {
     let app = wide(image.0.join("jialat.exe").as_os_str());
     let cwd = wide(image.0.as_os_str());
     let mut args = wide(OsStr::new(command));
-    let mut env = std::ffi::OsString::from("SystemRoot=");
-    env.push(std::env::var_os("SystemRoot").context("missing SystemRoot")?);
-    let mut environment = wide(&env);
-    environment.push(0);
+    let environment = environment_block()?;
     let mut startup = STARTUPINFOEXW::default();
     let mut child = PROCESS_INFORMATION::default();
     // SAFETY: every value passed to UpdateProcThreadAttribute stays alive
@@ -269,7 +306,8 @@ fn launch(command: &str) -> Result<(Worker, File, File)> {
                 len,
                 null_mut(),
                 null(),
-            ))?;
+            ))
+            .with_context(|| format!("cannot apply isolation attribute {key}"))?;
         }
         startup.lpAttributeList = list;
         startup.StartupInfo.cb = size_of_val(&startup) as u32;
@@ -319,8 +357,12 @@ fn verify(process: HANDLE) -> Result<()> {
                 (&raw mut value).cast(),
                 4,
                 &mut n,
-            ))?;
-            ensure!(n == 4 && value == 1, "Windows isolation token unavailable");
+            ))
+            .with_context(|| format!("cannot read isolation token flag {kind}"))?;
+            ensure!(
+                n == 4 && value == 1,
+                "Windows isolation token flag {kind} unavailable"
+            );
         }
         let mut groups = [0usize; 32];
         check(GetTokenInformation(
@@ -400,6 +442,16 @@ pub fn execute(
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn profile_launch_has_no_ambient_environment() {
+        let block = environment_block().unwrap();
+        let entries: Vec<_> = block.split(|v| *v == 0).collect();
+        assert_eq!(entries.len(), 4);
+        assert!(entries[0].starts_with(&"LOCALAPPDATA=".encode_utf16().collect::<Vec<_>>()));
+        assert!(entries[1].starts_with(&"SystemRoot=".encode_utf16().collect::<Vec<_>>()));
+        assert!(entries[2].is_empty() && entries[3].is_empty());
+    }
 
     #[test]
     fn native_boundary() {
