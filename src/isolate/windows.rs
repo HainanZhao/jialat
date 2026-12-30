@@ -580,25 +580,38 @@ mod tests {
         // The staged executable is this test harness. Only the broker can
         // pass it a test path over the explicit inherited input handle.
         if std::env::current_exe().unwrap().file_name().unwrap() == "jialat.exe" {
+            println!("worker started");
+            // Inspect the launch parameters without initializing USER32
+            // inside the worker. It has no GUI and must never need one.
+            let mut startup = STARTUPINFOW::default();
+            let mut expected = std::env::current_dir()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_owned();
+            expected.push("\\Default");
+            // SAFETY: GetStartupInfoW supplies a process-lifetime, terminated
+            // desktop name. Compare in order and stop at the first mismatch.
+            unsafe {
+                GetStartupInfoW(&mut startup);
+                assert!(!startup.lpDesktop.is_null());
+                for (index, unit) in wide(&expected).into_iter().enumerate() {
+                    assert_eq!(*startup.lpDesktop.add(index), unit);
+                }
+            }
             verify_access().unwrap();
-            assert_eq!(
-                station_name(),
-                std::env::current_dir()
-                    .unwrap()
-                    .file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-            );
+            println!("access checked");
             let (outside, port): (PathBuf, u16) = serde_json::from_reader(io::stdin()).unwrap();
             assert!(File::open(outside.join("data")).is_err());
             assert!(File::create(outside.join("outside-write")).is_err());
             assert!(File::create("inside-write").is_err());
+            println!("file boundary checked");
             assert!(std::net::TcpStream::connect_timeout(
                 &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
                 std::time::Duration::from_secs(2)
             )
             .is_err());
+            println!("network boundary checked");
             assert!(std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("--list")
                 .output()

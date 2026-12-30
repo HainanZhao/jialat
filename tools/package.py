@@ -36,7 +36,7 @@ FILES = (
     "examples/report.jlt", "examples/review.jlt", "examples/verify.jlt", "examples/workspace.jlt",
 )
 
-INPUTS = (*FILES, "Cargo.toml", "Cargo.lock", "tools/package.py", "tools/build_record.py",
+INPUTS = (*FILES, "Cargo.toml", "Cargo.lock", "build.rs", "tools/package.py", "tools/build_record.py",
           "tools/notices.py", "tools/acceptance.py", "tools/smoke_install.py",
           "install.sh", "install.ps1", "tools/check_debian.py", "tools/test_install.py",
           "bench/journal/check.py")

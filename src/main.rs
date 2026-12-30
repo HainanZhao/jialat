@@ -858,6 +858,18 @@ fn dispatch(
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{
+            SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+        };
+        // SAFETY: constrain subsequent library loads in this process before
+        // the broker calls any delay-loaded profile or desktop functions.
+        if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
+            eprintln!(r#"{{"phase":"startup","error":"cannot restrict Windows library search"}}"#);
+            return ExitCode::FAILURE;
+        }
+    }
     let command = std::env::args_os().nth(1);
     #[cfg(windows)]
     if command.as_deref() == Some(std::ffi::OsStr::new("--internal-isolated-worker")) {

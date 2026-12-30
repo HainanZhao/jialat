@@ -198,6 +198,11 @@ jialat examples/latency.jlt --isolated --root examples --allow repo.read --args 
 
 The Windows launcher creates a private, noninteractive [window station](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createwindowstationw) and [desktop](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-createdesktopw) for the worker. Only the caller and the new package receive access. Creation must succeed even on service hosts. The caller's desktop permissions remain unchanged.
 
+Windows builds restrict library searches to the system directory at startup.
+The MSVC build [loads the host's desktop and profile libraries on demand](https://learn.microsoft.com/en-us/cpp/build/reference/linker-support-for-delay-loaded-dlls?view=msvc-170)
+so the console worker can start without using the desktop APIs. A missing
+worker handshake stops the invocation before the host sends task data.
+
 Windows uses private pipes. The launcher supplies only `SystemRoot` and the system-resolved `LOCALAPPDATA` folder for profile initialization. The task envelope is limited to 40 MiB, a request to 16 MiB and a repository reply to 128 MiB including JSON framing overhead. Larger transfers fail. The memory monitor adds the host and worker peak working sets, so a large input may exceed the budget earlier than on a single-process host. The internal worker requires no script launch grant. Temporary profile and executable cleanup is best effort. Abrupt termination can leave these behind.
 
 Defaults in this mode are 30 seconds, 256 MiB peak resident memory, one million steps, 10,000 calls, zero child processes and a 4,096-byte encoded answer. Use `--deadline-ms`, `--max-memory-mib`, `--max-steps`, `--max-calls` and `--max-output-bytes` to configure budgets. The answer limit works on ordinary runs too, from 1 through 4,096 bytes. Oversize answers fail without truncation. Diagnostics have their own limit. Memory monitoring can overshoot between checks.
