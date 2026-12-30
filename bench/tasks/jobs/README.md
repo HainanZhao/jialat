@@ -25,15 +25,16 @@ Timings cover the ready state. The timeout and backoff policies differ.
 
 | Method | Command tokens | Output tokens | Requested lines missed | Runs with the first errors in order |
 | --- | ---: | ---: | ---: | ---: |
-| JIALAT | 75 | 214 | 0 | 55/55 |
+| JIALAT | 75 | 215 | 0 | 55/55 |
 | Shell filter | 20 | 72 | 0 | 55/55 |
 | Shell tail | 20 | 1,763 | 4 | 33/55 |
-| RTK log | 55 | 414 | 0 | 44/55 |
+| RTK log | 55 | 414 | 0 | 45/55 |
 
 Missing lines count the worst observed omissions per case. An ordered run
 must show the first three errors in input order, or all errors when fewer
 exist. The judge ignores RTK's display indentation. The multi-error fixture
-had all requested lines in the RTK summary, but the first three did not match the requested order.
+had all requested lines in the RTK summary. The first three matched the
+requested order in one of its eleven runs.
 JIALAT and the filter also have to preserve line numbers and report whether
 more errors exist. This fixture comparison does not measure an agent session.
 

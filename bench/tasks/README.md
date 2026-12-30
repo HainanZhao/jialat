@@ -12,6 +12,8 @@ python3 -m venv .venv
 
 [Workflows](workflows) cover a literal audit of the current Rust source, a bundle budget, CI retry selection at two scales and latency budgets for 20 services. The driver generates deterministic fixtures for all cases except the source audit. It checks every summary and saved report. The short calls cover disk space, file enumeration, search and two numeric reductions.
 
+The audit includes protected test fixtures and masked email addresses in this checkout. JIALAT refuses to count an incomplete search. The workflow driver records that exit, counts the command and diagnostic once, omits the timing and continues with the other cases. It writes `complete: false` and exits 1. Other process errors, wrong answers or unexpected files still stop the comparison. Run `python3 bench/tasks/test_workflows.py` in the benchmark environment to check this distinction. To audit a separate tree, pass `--root DIR` containing `src/` and retain the reported input digest with the results.
+
 Each driver shuffles fresh child processes in one warm-up round and 11 measured rounds. Timing includes startup, input, computation, output and exit. Node runs the TypeScript source directly and also runs a copy with types stripped before timing. Neither invocation performs a static TypeScript check.
 
 The drivers write local JSON samples. Use `--output PATH` to change the destination. Token counts include final newlines. Commands use normalized executable names. An inline expression is counted once in its command. Saved reports stay on disk. See the [benchmark tables](../../README.md#benchmarks) for final numbers.

@@ -452,11 +452,18 @@ fn name_key(key: &str, names: &[&str]) -> bool {
     names.iter().any(|n| lower.ends_with(n))
 }
 
-// A flat, closed schema fixes the key set for every row. Use precisely the
-// same necessary key condition as object() before reconstructing any rows.
+fn text_value_key(lower: &str) -> bool {
+    lower.ends_with("value") || matches!(lower, "content" | "text" | "data" | "val" | "default")
+}
+
+// A pair requires both a label and a possible value. Numeric value
+// fields are a subset of the same candidate keys.
 pub(crate) fn may_have_pairs(keys: &[String]) -> bool {
     keys.iter()
         .any(|k| name_key(k, &NAME_KEYS) || name_key(k, &LABEL_KEYS))
+        && keys
+            .iter()
+            .any(|key| text_value_key(&key.to_ascii_lowercase()))
 }
 
 pub(super) fn object(map: &Map<String, Value>) -> bool {
@@ -473,10 +480,7 @@ pub(super) fn object(map: &Map<String, Value>) -> bool {
         let value = k.ends_with("value");
         match v {
             Value::String(s) if value && strong => literal(s),
-            Value::String(s) => {
-                (value || matches!(k.as_str(), "content" | "text" | "data" | "val" | "default"))
-                    && mixed(s)
-            }
+            Value::String(s) => text_value_key(&k) && mixed(s),
             // A small number is a count, such as a token limit.
             Value::Number(n) => value && strong && n.to_string().len() >= 6,
             _ => false,

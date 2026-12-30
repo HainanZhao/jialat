@@ -480,8 +480,8 @@ pub fn external_value(data: &Value) -> Result<()> {
     check_value(data, Origin::External, &Trace::Plain)
 }
 
-// Only for the argument decoder, which checks the schema keys once and
-// each scalar (including defaults) before storing it in a typed column.
+// Only for typed decoders that already checked the schema keys and each
+// decoded scalar (including defaults).
 pub(crate) fn checked_record_pairs(data: &Value) -> Result<()> {
     let Value::Object(map) = data else {
         return value(data);

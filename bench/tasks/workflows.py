@@ -126,14 +126,21 @@ def programs(work, case, args, write):
     return result
 
 
-def check(work, expected, report, proc):
+def check(work, expected, report, proc, key):
+    out = work / "out"
+    paths = list(out.iterdir())
+    if (key == ("audit", "JIALAT") and proc.returncode == 1 and not proc.stdout
+            and not paths and report is None):
+        error = json.loads(proc.stderr)
+        if (isinstance(error, dict) and error.get("phase") == "execute"
+                and isinstance(error.get("error"), str)
+                and "incomplete search (" in error["error"]):
+            return "refused"
     if proc.returncode or proc.stderr:
-        raise ValueError((proc.args, proc.returncode, proc.stderr))
+        raise ValueError((key, proc.returncode, "unexpected process error"))
     actual = json.loads(proc.stdout)
     if actual != expected or any(isinstance(actual[k], bool) != isinstance(v, bool) for k, v in expected.items()):
         raise ValueError((proc.args, proc.returncode, proc.stderr, proc.stdout, expected))
-    out = work / "out"
-    paths = list(out.iterdir())
     if report:
         path = out / report[0]
         if paths != [path] or json.loads(path.read_bytes()) != report[1]:
@@ -141,16 +148,19 @@ def check(work, expected, report, proc):
         path.unlink()
     elif paths:
         raise ValueError((proc.args, "unexpected write"))
+    return "ok"
 
 
 def run(args):
     env = {k: v for k, v in os.environ.items() if k not in
            ("NODE_OPTIONS", "NODE_COMPILE_CACHE", "PYTHONPATH", "PYTHONHOME")}
-    meta = dict(rounds=args.rounds, tiktoken=tiktoken.__version__,
+    meta = dict(rounds=args.rounds,
+                tokenizer=dict(library="tiktoken", version=tiktoken.__version__, encoding="o200k_base"),
                 versions={lang: subprocess.check_output([exe, "--version"], text=True, env=env).strip()
                           for lang, exe in zip(LANGS, (args.binary, args.python, args.node))})
     print(meta, flush=True)
     results = {}
+    complete = True
     with tempfile.TemporaryDirectory(prefix="jia workflows ") as temp:
         runs = {}
         for case in CASES:
@@ -167,26 +177,47 @@ def run(args):
             rng.shuffle(order)
             for key in order:
                 work, cmd, expected, report, row = runs[key]
+                if row.get("status") == "refused":
+                    continue
                 start = perf_counter_ns()
                 proc = subprocess.run(cmd, cwd=work, capture_output=True, env=env, timeout=30)
                 ms = (perf_counter_ns() - start) / 1e6
-                check(work, expected, report, proc)
+                status = check(work, expected, report, proc, key)
                 if not i:
                     output = proc.stdout.decode()
-                    row.update(stdout=output, output=tokens(output))
-                    row["exchange"] = {k: sum(row[p][k] for p in ("source", "invocation", "output"))
+                    row.update(status=status, exit=proc.returncode, stdout=output,
+                               output=tokens(output), diagnostics=tokens(proc.stderr.decode()))
+                    row["exchange"] = {k: sum(row[p][k] for p in ("source", "invocation", "output", "diagnostics"))
                                        for k in row["source"]}
+                    if status == "refused":
+                        complete = False
                 else:
-                    if proc.stdout.decode() != row["stdout"]:
+                    if status != row["status"] or proc.stdout.decode() != row["stdout"]:
                         raise ValueError("unstable stdout")
                     row["ms"].append(round(ms, 4))
         for case, result in results.items():
             print(case, end=" ")
             for lang, row in result["runs"].items():
-                row["median_ms"] = round(median(row["ms"]), 2)
-                print(lang, row["median_ms"], row["source"]["o200k_base"], row["exchange"]["o200k_base"], end=" | ")
+                row["median_ms"] = round(median(row["ms"]), 2) if row["status"] == "ok" else None
+                timing = row["median_ms"] if row["status"] == "ok" else "refused"
+                print(lang, timing, row["source"]["o200k_base"], row["exchange"]["o200k_base"], end=" | ")
             print()
-    args.output.write_text(json.dumps(dict(meta=meta, results=results), indent=2)+"\n")
+    totals = {}
+    for lang in results[CASES[0]]["runs"]:
+        sources = {}
+        calls = solved = 0
+        for case, result in results.items():
+            row = result["runs"][lang]
+            sources[case.split("-")[0]] = row["source"]["o200k_base"]
+            calls += sum(row[field]["o200k_base"] for field in ("invocation", "output", "diagnostics"))
+            solved += row["status"] == "ok"
+        source = sum(sources.values())
+        totals[lang] = dict(solved=solved, source=source, calls=calls, total=source + calls)
+    print("o200k_base", totals)
+    data = dict(meta=meta, complete=complete, results=results, totals=totals)
+    args.output.write_text(json.dumps(data, indent=2) + "\n")
+    if not complete:
+        raise SystemExit("Incomplete comparison. Refusals count toward tokens and have no timing.")
 
 
 if __name__ == "__main__":

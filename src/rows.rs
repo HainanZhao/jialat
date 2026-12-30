@@ -201,17 +201,37 @@ impl Rows {
         }
         Some(rows)
     }
-    // An individual cell cannot reveal that its sibling names a secret.
-    // Screen decoded text-bearing records as whole objects before projection.
-    // Reuse the object and move strings through it without copying their bytes.
+    // Closed schemas have the same keys in every row. Validate them once,
+    // then inspect decoded scalars including defaults before projection.
     pub(crate) fn screen_records(&mut self) -> anyhow::Result<()> {
-        self.screen_with(crate::privacy::value)
+        use crate::privacy;
+        if self.len() == 0 {
+            return Ok(());
+        }
+        let shape = Value::Object(self.keys.iter().map(|k| (k.clone(), Value::Null)).collect());
+        privacy::value(&shape)?;
+        for col in &self.columns {
+            if let Column::Text(values) = col {
+                let mut previous = None;
+                for value in values {
+                    if previous != Some(value) {
+                        privacy::text(value)?;
+                        previous = Some(value);
+                    }
+                }
+            } else {
+                for i in 0..col.len() {
+                    privacy::value(&col.get(i))?;
+                }
+            }
+        }
+        self.screen_pairs()
     }
-    fn screen_with(&mut self, screen: fn(&Value) -> anyhow::Result<()>) -> anyhow::Result<()> {
-        if !self
-            .columns
-            .iter()
-            .any(|col| matches!(col, Column::Text(_)))
+    // A cell may name its sibling. Keep such rows together, reusing a
+    // single object and moving strings without copying their bytes.
+    fn screen_pairs(&mut self) -> anyhow::Result<()> {
+        if !crate::privacy::may_have_pairs(&self.keys)
+            || !self.columns.iter().any(|c| matches!(c, Column::Text(_)))
         {
             return Ok(());
         }
@@ -224,7 +244,7 @@ impl Rows {
                     _ => col.get(i),
                 };
             }
-            screen(&record)?;
+            crate::privacy::checked_record_pairs(&record)?;
             for (key, col) in self.keys.iter().zip(&mut self.columns) {
                 if let Column::Text(strings) = col {
                     let Value::String(s) = record[key].take() else {
@@ -261,6 +281,52 @@ impl Rows {
     }
 }
 struct Table<'a>(&'a Fields, Rows, bool);
+
+#[cfg(test)]
+#[test]
+fn screened_columns_match_the_generic_record_checker() {
+    use serde_json::json;
+    let compare = |mut rows: Rows| {
+        let values = Value::Array((0..rows.len()).map(|i| rows.object(i)).collect());
+        let expected = crate::privacy::value(&values).is_ok();
+        assert_eq!(rows.screen_records().is_ok(), expected, "{:?}", rows.keys);
+        if expected {
+            for i in 0..rows.len() {
+                assert_eq!(rows.object(i), values[i]);
+            }
+        }
+    };
+    for key in ["attempts", "apiKey"] {
+        for n in [3, 4_111_111_111_111_111i64] {
+            compare(Rows {
+                keys: vec![key.into()],
+                columns: vec![Column::Int(vec![1, n])],
+            });
+        }
+    }
+    for key in ["name", "property", "env", "status"] {
+        for field in [
+            "value",
+            "configValue",
+            "content",
+            "data",
+            "text",
+            "default",
+            "val",
+            "unrelated",
+        ] {
+            let fields = Fields::from([
+                (key.to_owned(), (Ty::String, None)),
+                (field.to_owned(), (Ty::String, None)),
+            ]);
+            for label in ["ordinary", "API_KEY"] {
+                let data = json!([{(key):"ordinary",(field):"marker45"},
+                                  {(key):label,(field):"marker45"}]);
+                compare(Rows::decode(&fields, &data.to_string()).unwrap().unwrap());
+            }
+        }
+    }
+}
 impl<'de> DeserializeSeed<'de> for Table<'_> {
     type Value = Rows;
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Rows, D::Error> {
@@ -298,9 +364,8 @@ impl<'de> Visitor<'de> for Table<'_> {
                 })?;
             }
         }
-        if self.2 && crate::privacy::may_have_pairs(&rows.keys) {
-            rows.screen_with(crate::privacy::checked_record_pairs)
-                .map_err(A::Error::custom)?;
+        if self.2 {
+            rows.screen_pairs().map_err(A::Error::custom)?;
         }
         Ok(rows)
     }

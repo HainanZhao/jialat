@@ -65,6 +65,7 @@ Not required for 0.3: retained output, imports, authenticated MCP servers, new s
 - [x] Wait for a published exit code, report selected failure evidence and retain the actual outcome on unfamiliar logs. Compare [saved scripts](bench/tasks/jobs) with a shell filter and a log tail.
 - [x] Bound repeated reads, waits and child launches across the run. Keep cancellation distinct from a failed build.
 - [ ] Measure repeated follow-ups on growing logs. Reduce the cost of rescanning a large snapshot while preserving privacy and rotation checks.
+- [x] Report benchmark refusals, diagnostic tokens and incomplete workflow comparisons. Use structured tokenizer metadata that JIALAT can read under the default privacy policy.
 
 ## 0.1 · Native core — delivered
 

@@ -194,7 +194,7 @@ These compare prepared scripts. They do not show how often an agent writes a cor
 
 ### Output tokens
 
-Across [five 10,000-line build logs](bench/tasks/jobs/README.md), JIALAT returned the exit codes and first failures in **214 output tokens** with `o200k_base`. RTK log used 414 and a shell filter written for the exact error prefix used 72. JIALAT and the shell filter preserved the requested order in all 55 measured runs.
+Across [five 10,000-line build logs](bench/tasks/jobs/README.md), JIALAT returned the exit codes and first failures in **215 output tokens** with `o200k_base`. RTK log used 414 and a shell filter written for the exact error prefix used 72. JIALAT and the shell filter preserved the requested order in all 55 measured runs.
 
 Tokens needed to return 20 compiler errors with every field intact, counted with `o200k_base`.
 
@@ -208,38 +208,37 @@ JIALAT groups repeated values for you with `--compact`. Python and TypeScript ca
 
 ### Execution time
 
-Median of 11 fresh launches, including startup and file access, with JIALAT 0.2.0, CPython 3.11.18 and Node 22.18.0. Measured on 29 December 2026, before the latest privacy changes.
+Median of 11 fresh launches, including startup and file access, with JIALAT 0.2.0, CPython 3.11.18 and Node 22.18.0. Measured on 30 December 2026 with other workloads running. Source counts use `o200k_base`.
 
 | Workflow | JIALAT ms | Python ms | TypeScript ms | Source tokens (JIALAT / Py / TS) |
 | --- | ---: | ---: | ---: | ---: |
-| Audit this project's Rust source against 8 rules | **30.47** | 41.77 | 119.03 | **92** / 104 / 147 |
-| Check 1,200 JS bundles and write a size report | **25.47** | 57.98 | 139.98 | **102** / 142 / 163 |
-| Select retries from 2,000 test results | **15.69** | 37.37 | 117.17 | **88** / 106 / 132 |
-| Select retries from 100,000 test results | **112.71** | 133.58 | 176.92 | **88** / 106 / 132 |
-| Check 20 services against latency budgets | **42.98** | 103.81 | 160.99 | **137** / 139 / 167 |
+| Audit this project's Rust source against 8 rules | Refused | 45.74 | 120.59 | 92 / 104 / 147 |
+| Check 1,200 JS bundles and write a size report | **50.30** | 53.76 | 134.07 | **102** / 142 / 163 |
+| Select retries from 2,000 test results | 42.00 | **38.10** | 113.82 | **88** / 106 / 132 |
+| Select retries from 100,000 test results | 167.45 | **133.48** | 178.89 | **88** / 106 / 132 |
+| Check 20 services against latency budgets | **52.60** | 103.73 | 159.94 | **137** / 139 / 167 |
 
-JIALAT is not always faster. Only decimal (`float64`) loops are compiled today, and long loops over integers or records can be slower than Python. [Reproduce these timings](bench/tasks/README.md).
+The audit requires a complete count. JIALAT skipped two files containing protected test fixtures and masked two addresses, so it refused to return a total. Python was faster on both retry workflows. [Reproduce these timings](bench/tasks/README.md).
 
 <details>
 <summary>More measurements</summary>
 
 | Task | JIALAT ms | Python ms | TypeScript ms | Source tokens (JIALAT / Py / TS) |
 | --- | ---: | ---: | ---: | ---: |
-| Check for over 1 GiB available | **12.35** | 36.61 | 109.42 | **12** / 18 / 37 |
-| Count files ≥ 4 KiB | **16.34** | 44.59 | 122.92 | **16** / 29 / 42 |
-| Count literal matches in 512 files | **42.11** | 67.72 | 146.22 | **15** / 28 / 61 |
-| Sum squares of 1M JSON numbers | **70.56** | 195.57 | 246.38 | **18** / 29 / 54 |
-| Count values over 100 in the same file | **72.94** | 208.75 | 251.61 | **23** / 30 / 57 |
+| Check for over 1 GiB available | **12.86** | 34.25 | 104.73 | **12** / 18 / 37 |
+| Count files ≥ 4 KiB | **17.39** | 42.37 | 117.33 | **16** / 29 / 42 |
+| Count literal matches in 512 files | **41.99** | 65.22 | 140.14 | **15** / 28 / 61 |
+| Sum squares of 1M JSON numbers | **70.68** | 189.55 | 233.97 | **18** / 29 / 54 |
+| Count values over 100 in the same file | **72.04** | 203.68 | 236.62 | **23** / 30 / 57 |
 
-Tokens to write the four distinct workflow scripts and then run all five cases:
+The five attempts include four distinct scripts, commands, output and the audit refusal. The totals cover different completion rates.
 
 | Token cost | JIALAT | Python | TypeScript |
 | --- | ---: | ---: | ---: |
 | Write the scripts once | 419 | 491 | 609 |
-| Run them, including commands and output | 135 | 100 | 95 |
-| Total | **554** | 591 | 704 |
-
-Running saved scripts costs more tokens in JIALAT because each command also names the folders it may use.
+| Commands, output and diagnostics | 191 | 100 | 95 |
+| Total tokens | 610 | 591 | 704 |
+| Workflows completed | 4/5 | 5/5 | 5/5 |
 
 </details>
 
