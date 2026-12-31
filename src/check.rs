@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub struct Contract {
+    pub parallel: BTreeSet<String>,
     pub targets: crate::control::preview::Targets,
     pub loops: Vec<Value>,
     pub interpreted: BTreeSet<String>,
@@ -457,6 +458,7 @@ fn known(records: &Records, t: &Ty) -> Result<()> {
 
 #[derive(Clone)]
 struct Summary {
+    parallel: BTreeSet<String>,
     targets: crate::control::preview::Targets,
     result: Ty,
     uses: BTreeMap<String, BTreeSet<String>>,
@@ -839,6 +841,7 @@ impl<'a> Checker<'a, '_> {
             }
         }
         self.info.kernels.extend(summary.kernels);
+        self.info.parallel.extend(summary.parallel);
         self.info.interpreted.extend(summary.interpreted);
         self.info.errors.extend(summary.errors);
         Ok(summary.result)
@@ -850,8 +853,10 @@ impl<'a> Checker<'a, '_> {
     }
     fn infer(&mut self, e: &Expr, propagate: bool) -> Result<Ty> {
         use Expr::*;
-        let fallible = matches!(e, Decode(..) | DecodeItems(..) | ModuleCall(..))
-            || matches!(e,Method(n,..) if n!="text")
+        let fallible = matches!(
+            e,
+            Decode(..) | DecodeItems(..) | ModuleCall(..) | Parallel(..)
+        ) || matches!(e,Method(n,..) if n!="text")
             || matches!(e, Call(n,_) if self.program.items.iter().any(|f| f.name==*n && !f.throws.is_empty()));
         ensure!(
             !fallible || propagate || self.item.inferred_handles,
@@ -1165,10 +1170,36 @@ impl<'a> Checker<'a, '_> {
                 t
             }
             Collect(..) => self.collection(e, None)?,
-            Output(fields) => {
+            Output(fields) | Parallel(fields) => {
+                let concurrent = matches!(e, Parallel(_));
+                ensure!(
+                    !concurrent || (1..=16).contains(&fields.len()),
+                    "parallel requires 1 to 16 named calls"
+                );
                 let mut types = BTreeMap::new();
                 for (key, value) in fields {
-                    let t = self.expr(value, false)?;
+                    let t = self.expr(value, concurrent && !matches!(value, Try(_)))?;
+                    if concurrent {
+                        use crate::syntax::ReadCall;
+                        let (name, op) = match value.parallel_call()? {
+                            ReadCall::Read(name, _, _) => {
+                                ensure!(
+                                    matches!(
+                                        self.item.needs.get(name).map(String::as_str),
+                                        Some("ReadDir" | "Web")
+                                    ),
+                                    "parallel requires a workspace or web read"
+                                );
+                                (name, "read")
+                            }
+                            ReadCall::Module(name, op, _) => (name, op),
+                        };
+                        let kind = &self.item.needs[name];
+                        let (alias, _) = crate::catalog::handles()
+                            .find(|(_, k)| *k == kind)
+                            .context("unknown parallel handle")?;
+                        self.info.parallel.insert(format!("{alias}.{op}"));
+                    }
                     ensure!(
                         types.insert(key.clone(), t).is_none(),
                         "duplicate field {key}"
@@ -1491,6 +1522,7 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
     }
     item.slots.get_or_init(|| c.slots);
     let summary = Summary {
+        parallel: c.info.parallel,
         targets: c.info.targets,
         result: ty,
         uses: c.info.uses,
@@ -1577,6 +1609,7 @@ fn analyze_with_options(
         entry,
         summary.result,
         Contract {
+            parallel: summary.parallel,
             targets: summary.targets,
             loops,
             uses: summary.uses,

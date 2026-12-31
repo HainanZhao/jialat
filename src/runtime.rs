@@ -15,6 +15,8 @@ use std::{collections::BTreeMap, path::Path, rc::Rc};
 
 #[derive(Default)]
 pub struct Grants {
+    pub workers: Option<usize>,
+    pub parallel: crate::permissions::Policy,
     pub stdin: Option<String>,
     pub web: Option<crate::interop::Web>,
     #[cfg(any(windows, test))]
@@ -496,6 +498,7 @@ fn typed(program: &Program, ty: &Ty, mut v: Value, path: &str) -> Result<Data> {
 }
 
 mod arguments;
+mod concurrent;
 mod repository;
 pub(crate) use repository::repository;
 #[cfg(any(windows, test))]
@@ -975,7 +978,7 @@ impl<'a> Host<'a> {
                     Value::String(web.read(args[0].text())?)
                 } else {
                     let routes = args[0].val().as_array().context("expected routes")?;
-                    web.fetch_all(routes, args[1].int())?
+                    web.fetch_all(routes, args[1].int(), g.workers)?
                 }
             }
             ("WriteDir", "create" | "copy") => {
@@ -1254,28 +1257,15 @@ impl<'a> Host<'a> {
                 let spec = crate::module::for_kind(&self.entry.needs[n])
                     .and_then(|m| m.methods.get(op))
                     .context("missing module method")?;
-                let mut inputs = json!({});
-                let mut origins = BTreeMap::new();
-                for ((_, arg), i) in args
-                    .iter()
-                    .zip(crate::syntax::positions(args, &spec.params)?)
-                {
-                    let (name, ty) = &spec.params[i];
-                    let data = self.eval(arg)?;
-                    origins.insert(name.clone(), data.trace());
-                    let mut v = data.value();
-                    check::validate(&self.program.records, ty, &mut v, "module input")?;
-                    inputs[name] = v;
-                }
+                let inputs = self.module_inputs(spec, args)?;
                 self.charge_call()?;
                 crate::control::note(&self.grants.audit, &self.entry.needs[n], op);
-                Trace::fields(origins).value(&inputs)?;
                 let mut result = self
                     .grants
                     .mcp
                     .as_ref()
                     .context("missing module grant")?
-                    .call(op, spec, inputs)
+                    .call(op, spec, inputs, None)
                     .map_err(|e| {
                         if crate::limits::cancel_discovery() {
                             recoverable("ModuleError", e)
@@ -1633,6 +1623,7 @@ impl<'a> Host<'a> {
                 });
                 Data::list(order.into_iter().map(|(_, i)| values.at(i)))?
             }
+            Parallel(fields) => self.parallel(fields)?,
             Output(fields) => {
                 let mut obj = BTreeMap::new();
                 let mut search = false;
@@ -1858,6 +1849,7 @@ pub fn run(
     result: Ty,
     compact: bool,
 ) -> Result<Value> {
+    crate::parallel::reset();
     prepare(program, contract, entry, result, compact)(inputs, grants)
 }
 

@@ -36,6 +36,27 @@ impl ReadReply {
     }
 }
 
+pub(super) fn read_file(
+    root: &cap_std::fs::Dir,
+    pinned: Option<&std::collections::BTreeMap<String, String>>,
+    path: &str,
+) -> Result<Value> {
+    let view = if let Some(files) = pinned {
+        privacy::View {
+            text: files
+                .get(path)
+                .context("read outside approved snapshot")?
+                .clone(),
+            hidden: vec![],
+        }
+    } else {
+        toolkit::document(root, path).with_context(|| format!("read '{path}'"))?
+    };
+    let mut doc = json!({"path":path,"redactions":view.hidden.len()});
+    doc["text"] = Value::String(view.text);
+    Ok(doc)
+}
+
 pub(crate) fn repository(
     grants: &Grants,
     op: &str,
@@ -75,23 +96,7 @@ pub(crate) fn repository(
             args[1].int(),
             args.get(2).map(Data::int),
         )?,
-        "read" => {
-            let path = args[0].text();
-            let view = if let Some(files) = &grants.pinned {
-                privacy::View {
-                    text: files
-                        .get(path)
-                        .context("read outside approved snapshot")?
-                        .clone(),
-                    hidden: vec![],
-                }
-            } else {
-                toolkit::document(root, path).with_context(|| format!("read '{path}'"))?
-            };
-            let mut doc = json!({"path":path,"redactions":view.hidden.len()});
-            doc["text"] = Value::String(view.text);
-            doc
-        }
+        "read" => read_file(root, grants.pinned.as_ref(), args[0].text())?,
         "files" => toolkit::files(
             root,
             args.first().map_or("**/*", Data::text),

@@ -97,7 +97,7 @@ impl Web {
         })
     }
 
-    fn request(&self, url: &str) -> Result<String> {
+    fn request(&self, url: &str, call: Option<&crate::parallel::Call>) -> Result<String> {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
@@ -105,10 +105,16 @@ impl Web {
             .timeout_global(Some(self.timeout))
             .build()
             .into();
+        if let Some(call) = call {
+            call.dispatch()?;
+        }
         let mut response = agent
             .get(url)
             .call()
             .map_err(|_| anyhow::anyhow!("web request failed"))?;
+        if let Some(call) = call {
+            call.replied();
+        }
         ensure!(
             response.status().as_u16() == 200,
             "web status {}",
@@ -126,10 +132,21 @@ impl Web {
     }
 
     pub fn read(&self, route: &str) -> Result<String> {
-        self.request(self.routes.get(route).context("unknown web route")?)
+        self.request(self.url(route)?, None)
     }
 
-    pub fn fetch_all(&self, routes: &[Value], workers: i64) -> Result<Value> {
+    pub fn url(&self, route: &str) -> Result<&str> {
+        self.routes
+            .get(route)
+            .map(String::as_str)
+            .context("unknown web route")
+    }
+
+    pub fn parallel_read(&self, route: &str, call: &crate::parallel::Call) -> Result<String> {
+        self.request(self.url(route)?, Some(call))
+    }
+
+    pub fn fetch_all(&self, routes: &[Value], workers: i64, cap: Option<usize>) -> Result<Value> {
         ensure!(
             (1..=8).contains(&workers) && routes.len() <= 16,
             "expected 1 to 8 workers and up to 16 routes"
@@ -142,27 +159,16 @@ impl Web {
                     .context("unknown web route")
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut output = Vec::new();
-        for batch in urls.chunks(workers as usize) {
-            std::thread::scope(|scope| -> Result<()> {
-                let mut jobs = Vec::new();
-                for url in batch {
-                    jobs.push(
-                        std::thread::Builder::new()
-                            .spawn_scoped(scope, move || self.request(url))?,
-                    );
-                }
-                for job in jobs {
-                    let text = job
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("web worker stopped"))??;
-                    let value = json::parse(text.as_bytes()).context("invalid JSON response")?;
-                    privacy::external_value(&value)?;
-                    output.push(value);
-                }
-                Ok(())
-            })?;
-        }
+        let output = crate::parallel::run(
+            urls.len(),
+            (workers as usize).min(cap.unwrap_or(8)),
+            |i, call| {
+                let text = self.request(urls[i], Some(call))?;
+                let value = json::parse(text.as_bytes()).context("invalid JSON response")?;
+                privacy::external_value(&value)?;
+                Ok(value)
+            },
+        )?;
         Ok(Value::Array(output))
     }
 }

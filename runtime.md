@@ -314,6 +314,24 @@ return [p.name for p in products if p.stock == 0]
 
 The experimental client sends GET requests to HTTPS or loopback HTTP URLs, disables redirects and proxies, and accepts status 200 only. Each response is limited to 1 MiB with a default 30-second timeout per request. Use `--timeout-ms` and `--deadline-ms` for tighter limits. Use trusted routes. The isolated read-only profile excludes HTTP and standard input.
 
+## Parallel reads
+
+Use `parallel` for independent calls. Each field has its own checked result type. The script resumes with one record when every field succeeds. Try the [triage example](examples/triage.jlt) with `jialat examples/triage.jlt --root examples --allow repo.read`.
+
+```jialat
+let docs = parallel {
+  guide: repo.read("README.md"),
+  plan: repo.read("ROADMAP.md")
+}
+return { guideLines: docs.guide.text.lines().count(), planLines: docs.plan.text.lines().count() }
+```
+
+- Use 1 to 16 named calls to `repo.read`, `repo.json<T>`, `web.read`, `web.json<T>` or a host-approved module method. Pass literals or locals. Compute other arguments before the block. For tasks with explicit handles use `try parallel { ... }`. Scripts use implicit propagation.
+- The direct runner joins up to four worker threads by default. `--max-workers N` sets the block limit from 1 to 8 and also caps `web.fetchAll`. The isolated runner currently rejects parallel blocks at authorization. Execution shares the process deadline, peak memory and call budgets. The runtime checks the whole block's call and child-process allowance before starting any worker.
+- For MCP, include each concurrent method in both `--allow` and `--parallel-allow`. The host should select independent, read-only operations. The module contract describes data types and the provider controls its effects. `inspect` and `plan` list concurrent operations in `parallel`.
+- On failure the runner cancels queued work, blocks further dispatch after discovery and joins outstanding calls. In-flight reads may run until their timeout or the shared deadline. A failed block stops execution without returning partial values or automatically retrying. The diagnostic's `parallel` array and a journal receipt's `lastParallel` describe the most recent group in source order. For `web.fetchAll`, positions follow the input routes.
+- `completed` means the call returned successfully. `failed` indicates a local failure, `cancelled` means the request did not start or dispatch, `unknown` indicates an unconfirmed request and `discarded` means a response arrived but failed validation or completion checks. A watchdog interruption can also report `pending`, `running` or `replied`. Reconcile uncertain effects with the provider. An abrupt process exit can leave just the original journal reservation.
+
 ## Functions and errors
 
 Named tasks can use conventional handles directly. For example, `task size(path: string) { return repo.read(path).text.length() }` requires `repo.read` and propagates `IOError`. Run `inspect` to see the inferred handles, operations, result type and errors. A `permissions` header can constrain these operations, and hosts can require it with `--require-permissions`. Use `needs` to choose custom names or restrict the available handles. Inside that form, only the declared handles are available.

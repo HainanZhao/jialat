@@ -199,7 +199,14 @@ pub fn execute(
         session.bytes = 4096;
         let summary = steps
             .iter()
-            .map(|s| json!({"planId":s.plan["planId"],"effects":s.plan["effects"],"targets":s.plan["targets"]}))
+            .map(|s| {
+                let mut step = json!({"planId":s.plan["planId"],"effects":s.plan["effects"],"targets":s.plan["targets"]});
+                if let Some(methods) = s.plan.get("parallel") {
+                    step["parallel"] = methods.clone();
+                    step["workers"] = s.plan["limits"]["workers"].clone();
+                }
+                step
+            })
             .collect::<Vec<_>>();
         let last = &steps[n - 1].plan;
         return Ok(json!({"planId":id,"steps":summary,"limits":last["limits"],

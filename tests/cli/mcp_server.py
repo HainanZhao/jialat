@@ -44,8 +44,19 @@ for line in sys.stdin.buffer:
         assert req["method"] == "tools/call" and params["name"] == "add_numbers"
         with marker.open("a") as stream:
             stream.write(" called")
-        assert params["arguments"] == {"x": 9, "y": 3}
-        result.update(structuredContent={"sum": 12},
+        args = params["arguments"]
+        if mode in ("parallel", "parallel-drop"):
+            # Neither child can reply until both requests have arrived.
+            marker.with_suffix(f".{args['x']}").touch()
+            deadline = time.monotonic() + 5
+            while not marker.with_suffix(f".{3 - args['x']}").exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            if mode == "parallel-drop" and args["x"] == 2:
+                break
+        else:
+            assert args == {"x": 9, "y": 3}
+        result.update(structuredContent={"sum": args["x"] + args["y"]},
                       content=[dict(type="text", text="private-marker")])
         print("private-marker", file=sys.stderr, flush=True)
         if mode == "shape":

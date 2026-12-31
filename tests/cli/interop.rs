@@ -4,6 +4,43 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 #[test]
+fn parallel_reads_check_grants_share_limits_and_report_cancellation() {
+    assert_eq!(
+        invoke(
+            &["run", "-"],
+            "let parallel = true\nif parallel { return 1 }\nreturn 0",
+            true
+        ),
+        1
+    );
+    let ws = Workspace::new();
+    ws.write("data.json", "[3,4]");
+    ws.write("note.txt", "ready");
+    let flags = ["run", "-", "--root", ws.path(), "--allow", "repo.read"];
+    let src = r#"let pair = parallel { numbers: repo.json<int[]>("data.json"), note: repo.read("note.txt") }
+return { total: pair.numbers.sum(), note: pair.note.text }"#;
+    assert_eq!(invoke(&flags, src, true), json!({"total":7,"note":"ready"}));
+    let error = invoke(&[&flags[..], &["--max-calls", "1"]].concat(), src, false);
+    assert!(error["error"].as_str().unwrap().contains("budget"));
+    invoke(&["inspect", "-", "--allow", "none"], src, false);
+    invoke(
+        &["inspect", "-"],
+        r#"return parallel { a: out.writeJson("x.json",1) }"#,
+        false,
+    );
+    let failure = r#"return parallel { a:repo.read("note.txt"), b:repo.read("missing.txt"), c:repo.read("data.json") }"#;
+    let error = invoke(
+        &[&flags[..], &["--max-workers", "1"]].concat(),
+        failure,
+        false,
+    );
+    assert_eq!(
+        error["parallel"],
+        json!(["completed", "failed", "cancelled"])
+    );
+}
+
+#[test]
 fn piped_values_are_screened_typed_and_bound_to_approval() {
     let ws = Workspace::new();
     ws.write(
@@ -118,7 +155,7 @@ fn web_batch_validates_routes_before_dispatch_and_orders_replies() {
     assert!(listener.accept().is_err());
     listener.set_nonblocking(false).unwrap();
     let peer = std::thread::spawn(move || {
-        for size in [2, 1, 1] {
+        for size in [2, 2, 1, 1] {
             let mut pending = Vec::new();
             for _ in 0..size {
                 let (stream, _) = listener.accept().unwrap();
@@ -152,6 +189,13 @@ fn web_batch_validates_routes_before_dispatch_and_orders_replies() {
     assert_eq!(
         eval(r#"web.fetchAll<int>(["b","a"],2)"#, true),
         json!([2, 1])
+    );
+    assert_eq!(
+        eval(
+            r#"parallel { first:web.json<int>("b"), second:web.read("a") }"#,
+            true
+        ),
+        json!({"first":2,"second":"1"})
     );
     assert_eq!(eval(r#"web.json<int>("a")"#, true), 1);
     eval(r#"web.json<bool>("a")"#, false);

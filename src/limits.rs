@@ -1,5 +1,4 @@
-// One CLI invocation runs one script and at most one synchronous child at
-// a time. Budget exhaustion is a host decision and cannot be caught by code.
+// A run shares limits across all child processes. Budget exhaustion is fatal.
 use anyhow::{ensure, Result};
 use std::{
     sync::{
@@ -133,7 +132,7 @@ struct Run {
     deadline: Option<Instant>,
     operation: &'static str,
     #[cfg(unix)]
-    active: Option<rustix::process::Pid>,
+    active: Vec<rustix::process::Pid>,
 }
 
 static RUN: Mutex<Run> = Mutex::new(Run {
@@ -143,13 +142,16 @@ static RUN: Mutex<Run> = Mutex::new(Run {
     memory: None,
     operation: "limit",
     #[cfg(unix)]
-    active: None,
+    active: Vec::new(),
 });
 
 impl Run {
     fn diagnostic(&self, phase: &str, error: &str) -> serde_json::Value {
         use serde_json::json;
         let mut value = json!({"phase": phase, "error": error});
+        if let Some(states) = crate::parallel::last() {
+            value["parallel"] = states;
+        }
         match self.call {
             Some(Call::Unknown) => {
                 value["dispatched"] = json!(true);
@@ -186,7 +188,7 @@ impl Run {
         crate::isolate::windows::stop();
         // On Windows the job's kill-on-close policy covers runner exit.
         #[cfg(unix)]
-        if let Some(group) = self.active {
+        for &group in &self.active {
             use rustix::process::{kill_process_group, Signal};
             let _ = kill_process_group(group, Signal::KILL);
         }
@@ -299,7 +301,7 @@ pub fn spawn(cmd: &mut std::process::Command) -> std::io::Result<std::process::C
     let mut run = RUN.lock().unwrap();
     run.check();
     let child = cmd.process_group(0).spawn()?;
-    run.active = Some(rustix::process::Pid::from_child(&child));
+    run.active.push(rustix::process::Pid::from_child(&child));
     Ok(child)
 }
 
@@ -308,7 +310,8 @@ pub fn poll(child: &mut std::process::Child) -> std::io::Result<Option<std::proc
     let mut run = RUN.lock().unwrap();
     let status = child.try_wait();
     if !matches!(status, Ok(None)) {
-        run.active = None;
+        run.active
+            .retain(|pid| *pid != rustix::process::Pid::from_child(child));
     }
     status
 }
@@ -319,7 +322,7 @@ pub fn kill(child: &mut std::process::Child) -> std::io::Result<()> {
     let mut run = RUN.lock().unwrap();
     let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
     let _ = child.kill();
-    run.active = None;
+    run.active.retain(|pid| *pid != Pid::from_child(child));
     drop(run);
     child.wait()?;
     Ok(())

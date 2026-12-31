@@ -242,6 +242,13 @@ impl Plan {
             "steps":number("--max-steps",1000000),"processes":number("--max-processes",128),
             "outputBytes":bytes,"deadlineMs":opts.get("--deadline-ms").and_then(|v|v.parse::<u64>().ok()),
             "memoryMiB":opts.get("--max-memory-mib").and_then(|v|v.parse::<u64>().ok())}});
+        let mut report = report;
+        if !grants.parallel.is_empty() {
+            report["parallel"] = json!(grants.parallel);
+            report["limits"]["workers"] = json!(grants.workers.unwrap_or(4));
+        } else if required.contains("web.fetchAll") {
+            report["limits"]["workers"] = json!(grants.workers.unwrap_or(8));
+        }
         Ok(Self {
             id,
             report,
@@ -365,6 +372,9 @@ impl Session {
         }
         if matches!(result, Completion::OutputLimit) {
             receipt["answerState"] = json!("outputLimit");
+        }
+        if let Some(states) = crate::parallel::last() {
+            receipt["lastParallel"] = states;
         }
         if !completed {
             if let Some(outcome) = crate::limits::diagnostic(phase, "").get("completion") {

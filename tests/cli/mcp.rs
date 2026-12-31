@@ -185,6 +185,47 @@ fn native_mcp_checks_grants_schemas_and_completion_without_disclosing_provider_l
         assert!(!result.to_string().contains("synthetic"));
         result
     };
+    let pair = r#"let values = parallel { a: math.add(x:1,y:3), b: math.add(x:2,y:3) }
+return [values.a.sum,values.b.sum]"#;
+    let options = [
+        "run",
+        "-",
+        "--module",
+        contract.to_str().unwrap(),
+        "--mcp",
+        config.to_str().unwrap(),
+        "--allow",
+        "math.add",
+        "--timeout-ms",
+        "10000",
+    ];
+    let granted = [&options[..], &["--parallel-allow", "math.add"]].concat();
+    configure("parallel");
+    invoke(&options, pair, false);
+    invoke(
+        &[&granted[..], &["--max-processes", "1"]].concat(),
+        pair,
+        false,
+    );
+    assert!(!marker.exists());
+    assert_eq!(invoke(&granted, pair, true), json!([4, 5]));
+    for n in ["1", "2"] {
+        fs::remove_file(marker.with_extension(n)).unwrap();
+    }
+    configure("parallel-drop");
+    let error = invoke(&granted, pair, false);
+    assert_eq!(
+        error["parallel"],
+        json!(["completed", "unknown"]),
+        "{error}"
+    );
+    assert_eq!(
+        fs::read_to_string(&marker)
+            .unwrap()
+            .matches("called")
+            .count(),
+        2
+    );
     // Give the script enough launches to expose replays. The peer appends
     // one marker per actual tool call, even across process restarts.
     let script = r#"let i = 0

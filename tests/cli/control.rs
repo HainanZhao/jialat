@@ -4,6 +4,44 @@ use std::fs;
 
 #[cfg(any(unix, windows))]
 #[test]
+fn receipts_distinguish_completed_failed_and_cancelled_reads() {
+    let log = journal();
+    let ws = Workspace::new();
+    ws.write("first", "a");
+    let script =
+        r#"return parallel { a:repo.read("first"), b:repo.read("missing"), c:repo.read("last") }"#;
+    let flags = [
+        "-",
+        "--allow",
+        "repo.read",
+        "--root",
+        ws.path(),
+        "--journal",
+        log.path(),
+        "--max-workers",
+        "1",
+        "--request-id",
+        "reads",
+    ];
+    let plan = invoke(&[&["plan"][..], &flags].concat(), script, true);
+    assert_eq!(plan["limits"]["workers"], 1);
+    let id = plan["planId"].as_str().unwrap();
+    invoke(
+        &[&["run"][..], &flags, &["--approve-plan", id]].concat(),
+        script,
+        false,
+    );
+    let receipt = run(&["receipt", "--request-id", "reads", "--journal", log.path()]);
+    assert_eq!(receipt["status"], "failed");
+    assert_eq!(receipt["calls"]["repo.read"], 2);
+    assert_eq!(
+        receipt["lastParallel"],
+        serde_json::json!(["completed", "failed", "cancelled"])
+    );
+}
+
+#[cfg(any(unix, windows))]
+#[test]
 fn output_budget_does_not_turn_completed_effects_into_failed_execution() {
     let log = journal();
     let out = Workspace::new();

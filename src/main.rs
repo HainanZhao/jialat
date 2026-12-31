@@ -15,6 +15,7 @@ mod logs;
 mod loops;
 mod mcp;
 mod module;
+mod parallel;
 mod permissions;
 mod privacy;
 mod process;
@@ -95,6 +96,8 @@ tool.capture and output.read require explicit --allow, --tool-cwd DIR,
 --deadline-ms N bounds elapsed run time, including source and argument reads.
 --max-memory-mib N stops runs over a peak resident memory threshold (macOS, Linux, Windows).
 --max-calls N caps granted methods (default 10000).
+--max-workers N caps concurrent reads (1 to 8, default 4 for parallel blocks).
+--parallel-allow LIST permits concurrent use of specific granted MCP methods.
 --max-processes N caps external launches (default 128).
 --max-steps N limits loop iterations and helper calls (default 1000000).
 --compact renders repeated records as a table.
@@ -318,17 +321,18 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
             | "--isolated"
             | "--pin-reads"
             | "--require-static-writes" => String::new(),
-            "--web" | "--imports" | "--approve-plan" | "--max-output-bytes" | "--journal"
-            | "--request-id" | "--retain-seconds" | "--apply-edit" | "--undo-edit"
-            | "--result-store" | "--result-session" | "--result-scope" | "--read-result"
-            | "--module" | "--mcp" | "--approve-edit" | "--withdraw-edit" | "--deadline-ms"
-            | "--max-memory-mib" | "--max-calls" | "--max-processes" | "--wait-ms"
-            | "--max-steps" | "--tool-env" | "--test-env" | "--test-program" | "--test-args"
-            | "--project-root" | "--test-inputs" | "--test-proposal" | "--test-files"
-            | "--reviewed" | "--git-client" | "--git-root" | "--tool" | "--tool-args"
-            | "--tool-cwd" | "--timeout-ms" | "--install-cron" | "--args" | "--allow"
-            | "--root" | "--write-root" | "--os-root" | "--temperature-file" | "--cron-program"
-            | "--crontab" | "--ssh-config" | "--ssh-client" | "--ssh-host" => args
+            "--max-workers" | "--parallel-allow" | "--web" | "--imports" | "--approve-plan"
+            | "--max-output-bytes" | "--journal" | "--request-id" | "--retain-seconds"
+            | "--apply-edit" | "--undo-edit" | "--result-store" | "--result-session"
+            | "--result-scope" | "--read-result" | "--module" | "--mcp" | "--approve-edit"
+            | "--withdraw-edit" | "--deadline-ms" | "--max-memory-mib" | "--max-calls"
+            | "--max-processes" | "--wait-ms" | "--max-steps" | "--tool-env" | "--test-env"
+            | "--test-program" | "--test-args" | "--project-root" | "--test-inputs"
+            | "--test-proposal" | "--test-files" | "--reviewed" | "--git-client" | "--git-root"
+            | "--tool" | "--tool-args" | "--tool-cwd" | "--timeout-ms" | "--install-cron"
+            | "--args" | "--allow" | "--root" | "--write-root" | "--os-root"
+            | "--temperature-file" | "--cron-program" | "--crontab" | "--ssh-config"
+            | "--ssh-client" | "--ssh-host" => args
                 .next()
                 .filter(|v| !v.starts_with("--"))
                 .with_context(|| format!("missing value for {key}"))?,
@@ -510,6 +514,10 @@ fn dispatch(
     *phase = "authorize";
     permissions::check_host(opts.get("--allow").map(String::as_str), &required)?;
     ensure!(
+        !isolated || contract.parallel.is_empty(),
+        "parallel blocks require a direct runner"
+    );
+    ensure!(
         !isolated || required.iter().all(|key| catalog::isolated_read(key)),
         "isolation allows only repository reads"
     );
@@ -558,6 +566,9 @@ fn dispatch(
             "permissions":{"declared":declared,"required":required,"unused":declared.map(|keys| keys.difference(&required).collect::<Vec<_>>())},
             "inputs":params,"returns":result.name(),"defaults":entry.defaults,"needs":needs,"uses":contract.uses,
             "throws":contract.errors,"kernels":contract.kernels,"interpreted":contract.interpreted});
+        if !contract.parallel.is_empty() {
+            report["parallel"] = json!(contract.parallel);
+        }
         if !contract.loops.is_empty() {
             report["loops"] = contract.loops.into();
         }
@@ -603,7 +614,24 @@ fn dispatch(
     let max_steps: usize = get("--max-steps").unwrap_or("1000000").parse()?;
     ensure!(max_steps > 0, "--max-steps must be positive");
     let wait_ms = wait_ms(&opts)?;
+    let workers = get("--max-workers").map(str::parse::<usize>).transpose()?;
+    ensure!(
+        workers.is_none_or(|n| (1..=8).contains(&n)),
+        "expected 1 to 8 workers"
+    );
+    let parallel_allow = get("--parallel-allow").unwrap_or("none");
+    permissions::check_host(Some(parallel_allow), &Default::default())?;
+    for key in &contract.parallel {
+        if catalog::by_permission(key).is_none() {
+            ensure!(
+                parallel_allow.split(',').any(|name| name == key),
+                "concurrent MCP call requires --parallel-allow {key}"
+            );
+        }
+    }
     let mut grants = runtime::Grants {
+        workers,
+        parallel: contract.parallel.clone(),
         stdin,
         wait_ms,
         max_steps,

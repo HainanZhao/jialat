@@ -83,13 +83,19 @@ impl Binding {
         self.providers.iter().map(|p| p.program.as_str())
     }
 
-    pub fn call(&self, method: &str, spec: &'static Method, arguments: Value) -> Result<Value> {
+    pub fn call(
+        &self,
+        method: &str,
+        spec: &'static Method,
+        arguments: Value,
+        parallel: Option<crate::parallel::Call>,
+    ) -> Result<Value> {
         let provider = self
             .providers
             .iter()
             .find(|p| p.tools.contains_key(method))
             .context("missing approved MCP route")?;
-        provider.call(method, spec, arguments, self.timeout)
+        provider.call(method, spec, arguments, self.timeout, parallel)
     }
 }
 
@@ -129,6 +135,7 @@ impl Provider {
         spec: &'static Method,
         arguments: Value,
         timeout: u64,
+        parallel: Option<crate::parallel::Call>,
     ) -> Result<Value> {
         let target = self
             .tools
@@ -138,7 +145,10 @@ impl Provider {
         crate::json::bounded(&arguments, 256 * 1024)?;
         let mut cmd = process::command(&self.program);
         cmd.args(&self.args);
-        let ticket = limits::discover();
+        let ticket = match parallel {
+            Some(call) => Ticket::Parallel(call),
+            None => Ticket::Serial(limits::discover()),
+        };
         process::exchange(cmd, timeout, move |input, output| {
             let mut peer = Peer {
                 ticket,
@@ -150,7 +160,10 @@ impl Provider {
             peer.discover(&target, spec)?;
             let params = json!({"name":target,"arguments":arguments});
             let mut result = peer.request("tools/call", params)?;
-            limits::received_reply();
+            match &peer.ticket {
+                Ticket::Serial(_) => limits::received_reply(),
+                Ticket::Parallel(call) => call.replied(),
+            }
             let failure = match result.get("isError") {
                 None => false,
                 Some(flag) => flag.as_bool().context("invalid MCP error flag")?,
@@ -170,8 +183,13 @@ impl Provider {
     }
 }
 
+enum Ticket {
+    Serial(Arc<()>),
+    Parallel(crate::parallel::Call),
+}
+
 struct Peer {
-    ticket: Arc<()>,
+    ticket: Ticket,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     id: u64,
@@ -189,7 +207,10 @@ impl Peer {
         let request = json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params});
         let frame = crate::json::bounded(&request, MAX_FRAME)?;
         if method == "tools/call" {
-            limits::dispatch(&self.ticket)?;
+            match &self.ticket {
+                Ticket::Serial(ticket) => limits::dispatch(ticket)?,
+                Ticket::Parallel(call) => call.dispatch()?,
+            }
         }
         writeln!(self.input, "{frame}")?;
         self.input.flush()?;

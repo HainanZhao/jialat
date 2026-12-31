@@ -3,11 +3,13 @@ permissions { repo.read }
 type Check = { id: int, owner: string, status: Outcome }
 type Owner = { id: string, team: string }
 
-let checks = repo.json<Check[]>("checks.json")
-let owners = repo.json<Owner[]>("owners.json")
+let data = parallel {
+  checks: repo.json<Check[]>("checks.json"),
+  owners: repo.json<Owner[]>("owners.json")
+}
 let teams: Map<string, string> = {}
-for owner in owners {
+for owner in data.owners {
   if teams.get(owner.id) != null { throw DecodeError("duplicate owner") }
   teams[owner.id] = owner.team
 }
-return [{ id: c.id, team: teams.get(c.owner) } for c in checks if c.status == "failed"]
+return [{ id: c.id, team: teams.get(c.owner) } for c in data.checks if c.status == "failed"]

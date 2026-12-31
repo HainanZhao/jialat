@@ -143,6 +143,8 @@ Use `throw` to raise an error. Functions declare escaping errors with `throws`. 
 
 ## Toolkit conventions
 
+A [parallel block](runtime.md#parallel-reads) evaluates independent reads concurrently. For example, `let docs = parallel { a: repo.read("a"), b: repo.read("b") }` produces a record whose fields each have type `Document`. Use `docs.a.text` after the block joins. Inputs must already be available at the start of the block.
+
 External tool modules use ordinary method calls and the same `needs` bindings as built-ins. See [the extension contract](modules.md) and run `python3 tools/demo.py` for a Python demonstration of local and MCP providers.
 
 Use `items.count()` for array length, `items.take(n)` for up to `n` leading items and `items.skip(n)` for the remaining items. On integer and float64 arrays, `sum()` adds in order with a zero identity. Both `min()` and `max()` return null for empty input. Read typed JSON files with `try repo.json<T>(path)`. Typed JSON encoding uses `json.encode(value)` on serializable values and raises `EncodeError` for unrepresentable values such as nonfinite floats. The host can display a summary or table without changing the underlying return type. A rendered preview must never become the input to a later program operation.
@@ -179,4 +181,4 @@ Run `jialat inspect examples/report.jlt --require-permissions` to check the scri
 
 ## Deliberate limits
 
-Keep a single declaration form for data. Defer interfaces, classes, inheritance, overload sets, conditional and mapped types, declaration merging, implicit promises and user-defined operators. The first version uses sequential control flow. Concurrency, cancellation and buffer borrowing need separate designs.
+Keep a single declaration form for data. Defer interfaces, classes, inheritance, overload sets, conditional and mapped types, declaration merging, implicit promises and user-defined operators. Ordinary statements execute in sequence. Explicit parallel reads join before the next statement.

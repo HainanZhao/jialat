@@ -272,6 +272,50 @@ pub enum Expr {
     SortBy(Box<Expr>, String, Box<Expr>, Box<Expr>),
     Record(String, Vec<(String, Expr)>),
     Output(Vec<(String, Expr)>),
+    Parallel(Vec<(String, Expr)>),
+}
+
+pub enum ReadCall<'a> {
+    Read(&'a str, &'a Expr, Option<&'a Ty>),
+    Module(&'a str, &'a str, &'a Arguments),
+}
+
+impl Expr {
+    pub fn parallel_call(&self) -> Result<ReadCall<'_>> {
+        use Expr::*;
+        let simple = |arg: &Expr| matches!(arg, Var(_) | Str(_) | Int(_) | Bool(_) | Num(_) | Null);
+        let outer = if let Try(inner) = self {
+            inner.as_ref()
+        } else {
+            self
+        };
+        let (call, decode) = match outer {
+            Decode(ty, input) => {
+                let read = match input.as_ref() {
+                    Field(inner, field) if field == "text" => inner.as_ref(),
+                    other => other,
+                };
+                (read, Some(ty))
+            }
+            other => (other, None),
+        };
+        let call = if let Try(inner) = call {
+            inner.as_ref()
+        } else {
+            call
+        };
+        match call {
+            Method(name, op, args) if op == "read" && args.len() == 1 && simple(&args[0]) => {
+                Ok(ReadCall::Read(name, &args[0], decode))
+            }
+            ModuleCall(name, op, args)
+                if decode.is_none() && args.iter().all(|(_, arg)| simple(arg)) =>
+            {
+                Ok(ReadCall::Module(name, op, args))
+            }
+            _ => anyhow::bail!("parallel expects direct reads with literal or local arguments"),
+        }
+    }
 }
 #[derive(Debug)]
 pub enum Statement {
@@ -1031,7 +1075,14 @@ impl<'a> Parser<'a> {
         use Expr::*;
         let propagate = self.eat("try");
         let s = self.peek();
-        let mut e = if self.eat("null") {
+        // Keep `parallel` usable as a binding in conditions such as `if parallel { ... }`.
+        let mut e = if s == "parallel"
+            && self.tokens.get(self.i + 1).is_some_and(|t| t.text == "{")
+            && self.tokens.get(self.i + 3).is_some_and(|t| t.text == ":")
+        {
+            self.i += 2;
+            Parallel(self.field_values()?)
+        } else if self.eat("null") {
             Null
         } else if self.eat("match") {
             let subject = self.expr(0)?;

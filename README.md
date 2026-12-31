@@ -38,6 +38,13 @@ jialat examples/related.jlt --module modules/issues.json --mcp target/related-bi
 
 The demo uses two methods on one local provider. The [100-method integration test](tests/cli/mcp.rs) routes those methods to separate provider processes and checks the call log. Each call starts a fresh process and performs discovery. The saving comes from keeping intermediate replies out of the conversation.
 
+**Independent reads can run together.** With the same binding, an agent can fetch two issues in a [parallel block](runtime.md#parallel-reads). The host approves concurrent calls with `--allow issues.get --parallel-allow issues.get`.
+
+```jialat
+let pair = parallel { first: issues.get(12), second: issues.get(27) }
+return [pair.first.title, pair.second.title]
+```
+
 Run `.jlt` files directly on Linux, macOS and Windows. The built-in JIT compiles eligible loops. For jobs that change state, the host can approve a plan and keep a receipt so another agent can recover the outcome after a disconnect.
 
 > **0.2 is experimental.** Run trusted scripts only. Keep sensitive files outside granted folders. [Read-only OS isolation](runtime.md#isolate-a-read-only-task) is opt-in and platform dependent.
