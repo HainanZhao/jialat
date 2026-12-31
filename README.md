@@ -310,6 +310,7 @@ other workflows use the same fixtures as the checkout comparison.
 
 ## Documentation
 
+- [Architecture decisions and trade-offs](docs/architecture.md)
 - [Runtime guide](runtime.md): what works today
 - [Language](language.md), [toolkit](toolkit.md) and [modules](modules.md): the design, including planned features
 - [Roadmap](ROADMAP.md): the plan and the [production checklist](ROADMAP.md#production-checklist)
