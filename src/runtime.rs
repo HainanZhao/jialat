@@ -860,8 +860,9 @@ impl<'a> Host<'a> {
             self.env.insert(name, value);
         }
         for (line, s) in &f.body {
-            if let Flow::Return(value) =
-                self.statement(s).with_context(|| format!("line {line}"))?
+            if let Flow::Return(value) = self
+                .statement(*line, s)
+                .with_context(|| format!("line {line}"))?
             {
                 return Ok(value);
             }
@@ -1664,7 +1665,9 @@ impl<'a> Host<'a> {
     fn block(&mut self, body: &[Stmt]) -> Result<Flow> {
         let mut flow = Flow::Next;
         for (line, s) in body {
-            flow = self.statement(s).with_context(|| format!("line {line}"))?;
+            flow = self
+                .statement(*line, s)
+                .with_context(|| format!("line {line}"))?;
             if !matches!(flow, Flow::Next) {
                 break;
             }
@@ -1676,7 +1679,7 @@ impl<'a> Host<'a> {
         }
         Ok(flow)
     }
-    fn statement(&mut self, s: &Statement) -> Result<Flow> {
+    fn statement(&mut self, line: usize, s: &Statement) -> Result<Flow> {
         use Statement::*;
         match s {
             Let(n, _, x) | Set(n, x) => {
@@ -1776,6 +1779,13 @@ impl<'a> Host<'a> {
                     .as_array_mut()
                     .context("expected array")?
                     .push(value.value());
+            }
+            Ensure(condition) => {
+                let passed = self.eval(condition)?.truth();
+                if let Some(audit) = &self.grants.audit {
+                    audit.borrow_mut().check(line, passed);
+                }
+                ensure!(passed, crate::diagnostic::EnsureFailed(line));
             }
             Throw(code, message) => {
                 // Computing the message can itself fail. Only a completed

@@ -101,7 +101,22 @@ pub fn type_limit() -> Error {
     })
 }
 
+#[derive(Debug)]
+pub struct EnsureFailed(pub usize);
+
+impl fmt::Display for EnsureFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ensure condition failed")
+    }
+}
+impl std::error::Error for EnsureFailed {}
+
 pub fn enrich(out: &mut Value, phase: &str, err: &Error) {
+    if let Some(failure) = err.downcast_ref::<EnsureFailed>() {
+        out["code"] = json!("ENSURE_FAILED");
+        out["line"] = json!(failure.0);
+        return;
+    }
     if err.is::<crate::control::preview::OutputExists>() {
         out["code"] = json!("OUTPUT_EXISTS");
         out["beforeStep"] = json!(true);

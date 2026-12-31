@@ -56,6 +56,8 @@ An agent supplies only the threshold. The host binds the two directories separat
 - Calls evaluate left to right. Positional arguments come first. Use named arguments for optional settings, as in `files.sortBy(file => file.bytes, descending: true)`. Duplicate or unknown argument names fail at compile time.
 - `import { median } from "./stats"` imports a public declaration. Imports have no execution side effects. Use `export function` or `export type` for library APIs. Tasks are discoverable by default. A module with tasks has no executable top-level statements.
 
+- Use `ensure condition` to require a boolean at that point in a task or function. False ends the run even inside a helper called with `catch`. See [verification and errors](runtime.md#functions-and-errors).
+
 ## Types
 
 | Write | Meaning |

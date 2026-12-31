@@ -574,6 +574,9 @@ fn dispatch(
             "permissions":{"declared":declared,"required":required,"unused":declared.map(|keys| keys.difference(&required).collect::<Vec<_>>())},
             "inputs":params,"returns":result.name(),"defaults":entry.defaults,"needs":needs,"uses":contract.uses,
             "throws":contract.errors,"kernels":contract.kernels,"interpreted":contract.interpreted});
+        if !contract.ensure_lines.is_empty() {
+            report["ensureLines"] = json!(contract.ensure_lines);
+        }
         if !contract.parallel.is_empty() {
             report["parallel"] = json!(contract.parallel);
         }
@@ -855,7 +858,7 @@ fn dispatch(
             .targets
             .prepare(&opts, &required, &data, &mut grants)?;
         let plan = if explicit_plan {
-            let plan = control::Plan::build(
+            let mut plan = control::Plan::build(
                 &src,
                 inputs.as_deref().unwrap_or("{}"),
                 &opts,
@@ -864,6 +867,9 @@ fn dispatch(
                 &grants,
                 bytes,
             )?;
+            if !contract.ensure_lines.is_empty() {
+                plan.report["ensureLines"] = json!(contract.ensure_lines);
+            }
             if cmd == "run" {
                 ensure!(
                     require("--approve-plan")? == plan.id,

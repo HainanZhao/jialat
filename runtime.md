@@ -348,6 +348,12 @@ The checker validates the callback even for empty arrays. Each item consumes a s
 
 ## Functions and errors
 
+Use `ensure issue.id == id` before acting on a lookup or `ensure status.healthy` after a change. The checker requires a `bool` even in an untaken branch. Both `inspect` and `plan` list distinct possible source lines under `ensureLines`, including checks in called helpers.
+
+Each time execution reaches `ensure`, the condition runs once under ordinary permissions and budgets. A true result adds nothing to the answer. False stops execution with `ENSURE_FAILED` and a line number. A caller's `catch` cannot suppress it. An error evaluating the condition keeps its original error semantics. Earlier writes remain in place.
+
+When journaling, the receipt records `checks.passed` as a count of true evaluations and `checks.failedLine` on false. Skipped checks and expressions that raised errors do not count. If no condition produced a boolean, the receipt omits `checks`. Neither the failure diagnostic nor this summary includes the condition or its operand values. Reconcile earlier effects before considering another run.
+
 Named tasks can use conventional handles directly. For example, `task size(path: string) { return repo.read(path).text.length() }` requires `repo.read` and propagates `IOError`. Run `inspect` to see the inferred handles, operations, result type and errors. A `permissions` header can constrain these operations, and hosts can require it with `--require-permissions`. Use `needs` to choose custom names or restrict the available handles. Inside that form, only the declared handles are available.
 
 Helpers can declare a return type or infer it from a final return and matching early returns. Use positional arguments followed by named arguments. Arguments run in source order, even when labels reorder parameters. Recursive calls are rejected. The call depth limit is 32. Numeric functions with a supported float64 body use the JIT. Other functions run in the interpreter. Inspect lists both groups under `kernels` and `interpreted`. An interpreted function can still compile an individual loop at runtime based on its input length and storage.

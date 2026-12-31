@@ -16,7 +16,23 @@ pub(crate) mod windows;
 pub mod workflow;
 
 type Options = BTreeMap<String, String>;
-pub type Audit = Rc<RefCell<BTreeMap<String, u64>>>;
+pub type Audit = Rc<RefCell<RunAudit>>;
+
+#[derive(Default)]
+pub struct RunAudit {
+    calls: BTreeMap<String, u64>,
+    passed: u64,
+    failed_line: Option<usize>,
+}
+impl RunAudit {
+    pub fn check(&mut self, line: usize, passed: bool) {
+        if passed {
+            self.passed += 1;
+        } else {
+            self.failed_line = Some(line);
+        }
+    }
+}
 pub struct Plan {
     pub id: String,
     pub report: Value,
@@ -337,9 +353,10 @@ impl Session {
         publish(&root, &plan.id, "claim", &claim).context(
             "plan already reserved or journal unavailable, inspect receipt before retrying",
         )?;
-        self.audit = Some(Rc::new(RefCell::new(
-            required.iter().map(|k| (k.clone(), 0)).collect(),
-        )));
+        self.audit = Some(Rc::new(RefCell::new(RunAudit {
+            calls: required.iter().map(|k| (k.clone(), 0)).collect(),
+            ..Default::default()
+        })));
         self.journal = Some((root, plan.id, plan.retention));
         Ok(())
     }
@@ -347,11 +364,17 @@ impl Session {
         let Some((root, id, retention)) = self.journal.take() else {
             return Ok(());
         };
-        let calls = self.audit.as_ref().unwrap().borrow();
+        let audit = self.audit.as_ref().unwrap().borrow();
         let completed = !matches!(result, Completion::Failed);
         let status = if completed { "completed" } else { "failed" };
-        let mut receipt = json!({"planId":id,"status":status,"phase":phase,"calls":*calls,
+        let mut receipt = json!({"planId":id,"status":status,"phase":phase,"calls":audit.calls,
             "next":if completed {"done"} else {"reconcile"},"resumable":false});
+        if audit.passed > 0 || audit.failed_line.is_some() {
+            receipt["checks"] = json!({"passed":audit.passed});
+            if let Some(line) = audit.failed_line {
+                receipt["checks"]["failedLine"] = json!(line);
+            }
+        }
         if completed {
             if let Some(budget) = &self.budget {
                 receipt["remaining"] = budget.remaining();
@@ -404,7 +427,11 @@ enum Completion<'a> {
 pub fn note(audit: &Option<Audit>, owner: &str, method: &str) {
     if let Some(audit) = audit {
         if let Some((alias, _)) = catalog::handles().find(|(_, kind)| *kind == owner) {
-            if let Some(n) = audit.borrow_mut().get_mut(&format!("{alias}.{method}")) {
+            if let Some(n) = audit
+                .borrow_mut()
+                .calls
+                .get_mut(&format!("{alias}.{method}"))
+            {
                 *n += 1;
             }
         }

@@ -2,6 +2,117 @@ use super::{invoke, run, Workspace};
 #[cfg(any(unix, windows))]
 use std::fs;
 
+#[test]
+fn ensure_checks_helpers_and_unreachable_conditions_before_execution() {
+    let bad = invoke(&["run", "-"], "if false { ensure 1 }\nreturn true", false);
+    assert_eq!(bad["code"], "TYPE_MISMATCH");
+    assert_eq!(bad["expected"], "bool");
+    let script = r#"function checked(ok: bool): int throws IOError {
+  ensure ok
+  return 7
+}
+return checked(false) catch error => 0"#;
+    let report = invoke(&["inspect", "-"], script, true);
+    assert_eq!(report["ensureLines"], serde_json::json!([2]));
+    let failure = invoke(&["run", "-"], script, false);
+    assert_eq!(failure["code"], "ENSURE_FAILED");
+    assert_eq!(failure["line"], 2);
+    assert_eq!(
+        invoke(
+            &["run", "-"],
+            &script.replace("checked(false)", "checked(true)"),
+            true
+        ),
+        7
+    );
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn ensure_counts_loop_evaluations_and_preserves_condition_errors() {
+    let log = journal();
+    let script = "for n in [1,2,3] { ensure n > 0 }\nreturn 7";
+    let flags = [
+        "-",
+        "--allow",
+        "none",
+        "--journal",
+        log.path(),
+        "--request-id",
+        "loop",
+    ];
+    let plan = invoke(&[&["plan"][..], &flags].concat(), script, true);
+    let id = plan["planId"].as_str().unwrap();
+    assert_eq!(
+        invoke(
+            &[&["run"][..], &flags, &["--approve-plan", id]].concat(),
+            script,
+            true
+        ),
+        7
+    );
+    let receipt = run(&["receipt", "--request-id", "loop", "--journal", log.path()]);
+    assert_eq!(receipt["checks"], serde_json::json!({"passed":3}));
+    let error = invoke(
+        &["run", "-"],
+        "let xs = [1]\nensure xs[2] == 1\nreturn 7",
+        false,
+    );
+    assert_eq!(error["phase"], "execute");
+    assert_ne!(error["code"], "ENSURE_FAILED");
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn ensure_records_only_evaluated_checks_and_stops_later_writes() {
+    let log = journal();
+    let out = Workspace::new();
+    let script = r#"ensure true
+if false { ensure false }
+out.create("before", "done")
+ensure "private marker" == ""
+out.create("after", "unreachable")
+return true"#;
+    let flags = [
+        "-",
+        "--allow",
+        "out.create",
+        "--allow-create",
+        "--write-root",
+        out.path(),
+        "--journal",
+        log.path(),
+        "--request-id",
+        "verified",
+    ];
+    let plan = invoke(&[&["plan"][..], &flags].concat(), script, true);
+    assert_eq!(plan["ensureLines"], serde_json::json!([1, 2, 4]));
+    let id = plan["planId"].as_str().unwrap();
+    let error = invoke(
+        &[&["run"][..], &flags, &["--approve-plan", id]].concat(),
+        script,
+        false,
+    );
+    assert_eq!(error["code"], "ENSURE_FAILED");
+    assert!(!error.to_string().contains("private marker"));
+    assert!(out.0.join("before").exists());
+    assert!(!out.0.join("after").exists());
+    let receipt = run(&[
+        "receipt",
+        "--request-id",
+        "verified",
+        "--journal",
+        log.path(),
+    ]);
+    assert_eq!(receipt["status"], "failed");
+    assert_eq!(receipt["next"], "reconcile");
+    assert_eq!(
+        receipt["checks"],
+        serde_json::json!({"passed":1,"failedLine":4})
+    );
+    assert!(!receipt.to_string().contains("private marker"));
+}
+
 #[cfg(any(unix, windows))]
 #[test]
 fn receipts_distinguish_completed_failed_and_cancelled_reads() {

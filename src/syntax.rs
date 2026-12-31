@@ -345,6 +345,7 @@ pub enum Statement {
     // Append to a writable local array.
     Push(Local, Expr),
     Return(Expr),
+    Ensure(Expr),
     Throw(&'static str, Expr),
 }
 pub type Stmt = (usize, Statement);
@@ -849,6 +850,8 @@ impl<'a> Parser<'a> {
                 Statement::If(condition, yes, no)
             } else if self.eat("while") {
                 Statement::While(self.expr(0)?, self.block()?)
+            } else if self.eat("ensure") {
+                Statement::Ensure(self.expr(0)?)
             } else if self.eat("throw") {
                 let kind = match self.ident()?.as_str() {
                     "IOError" => "IOError",
@@ -1416,6 +1419,7 @@ pub fn keyword(s: &str) -> bool {
             | "catch"
             | "throws"
             | "throw"
+            | "ensure"
     )
 }
 

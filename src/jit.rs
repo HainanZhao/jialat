@@ -113,6 +113,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                     self.b.seal_block(end);
                 }
                 Statement::Put(..)
+                | Statement::Ensure(_)
                 | Statement::Throw(..)
                 | Statement::Return(..)
                 | Statement::While(..)

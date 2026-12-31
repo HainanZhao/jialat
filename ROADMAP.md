@@ -12,6 +12,8 @@ SSH as experimental until their integration tests pass on disposable hosts.
 
 ### Agent execution and recovery
 
+See the [agent language plan](plan.md) for feature order and acceptance tests. The release gates below still apply.
+
 - [x] Discover methods by group, then load a signature or type on demand. Ship a [short agent guide](integrations/agent.md).
 - [x] Bind host approval to an invocation and conservatively report reachable operations. Record attempt counts and recover completed answers by request ID on Linux, macOS and Windows.
 - [x] Check ordered workflows before execution. Preserve remaining budgets across checkpoints, skip completed steps and block uncertain or failed attempts.

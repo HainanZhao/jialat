@@ -17,17 +17,19 @@ permissions { release.issue, release.owner, release.builds }
 
 task handoff(id: int) {
   let issue = release.issue(id)
+  ensure issue.id == id
   let component = issue.title.words()[0]
   let info = parallel {
     team: release.owner(component),
     runs: release.builds(component)
   }
+  ensure info.team.name != ""
   let failed = [run.id for run in info.runs if not run.passed]
   return { id, team: info.team.name, failed }
 }
 ```
 
-The demo tracker prefixes each title with its component. JIALAT passes just `Parser` to the other two services. The model gets one answer.
+The demo tracker prefixes each title with its component. If the tracker returns the wrong issue, `ensure` stops the script before either downstream call. Otherwise JIALAT passes just `Parser` to the other two services and checks that the owner name is nonempty. The model gets one answer.
 
 ```json
 {"failed":[82],"id":12,"team":"compiler"}

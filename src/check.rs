@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub struct Contract {
+    pub ensure_lines: BTreeSet<usize>,
     pub parallel: BTreeSet<String>,
     pub targets: crate::control::preview::Targets,
     pub loops: Vec<Value>,
@@ -458,6 +459,7 @@ fn known(records: &Records, t: &Ty) -> Result<()> {
 
 #[derive(Clone)]
 struct Summary {
+    ensure_lines: BTreeSet<usize>,
     parallel: BTreeSet<String>,
     targets: crate::control::preview::Targets,
     result: Ty,
@@ -864,6 +866,7 @@ impl<'a> Checker<'a, '_> {
         }
         self.info.kernels.extend(summary.kernels);
         self.info.parallel.extend(summary.parallel);
+        self.info.ensure_lines.extend(summary.ensure_lines);
         self.info.interpreted.extend(summary.interpreted);
         self.info.errors.extend(summary.errors);
         Ok(summary.result)
@@ -1416,6 +1419,10 @@ impl<'a> Checker<'a, '_> {
                 }
             }
             Break | Continue => ensure!(in_loop && !self.kernel, "expected a task loop"),
+            Ensure(condition) => {
+                self.expect(condition, &Ty::Bool)?;
+                self.info.ensure_lines.insert(line);
+            }
             Throw(code, message) => {
                 self.expect(message, &Ty::String)?;
                 self.info.errors.insert(code);
@@ -1535,6 +1542,7 @@ fn analyze(program: &Program, item: &Item, analysis: &mut Analysis) -> Result<Su
     }
     item.slots.get_or_init(|| c.slots);
     let summary = Summary {
+        ensure_lines: c.info.ensure_lines,
         parallel: c.info.parallel,
         targets: c.info.targets,
         result: ty,
@@ -1623,6 +1631,7 @@ fn analyze_with_options(
         summary.result,
         Contract {
             parallel: summary.parallel,
+            ensure_lines: summary.ensure_lines,
             targets: summary.targets,
             loops,
             uses: summary.uses,
