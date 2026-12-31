@@ -138,6 +138,33 @@ fn compose_two_providers_from_a_hundred_method_catalog() {
         "get_issue\nsearch_issues\n"
     );
     fs::remove_file(&log).unwrap();
+    let pipeline = r#"let matches = issues.search("Parser").filter(i => i.open)
+        return matches.parallelMap(2, i => issues.get(i.id)).map(i => i.id)"#;
+    let flags = [
+        "run",
+        "-",
+        "--module",
+        module,
+        "--mcp",
+        binding.to_str().unwrap(),
+        "--allow",
+        "issues.get,issues.search",
+    ];
+    invoke(&flags, pipeline, false);
+    assert!(!log.exists());
+    assert_eq!(
+        invoke(
+            &[&flags[..], &["--parallel-allow", "issues.get"]].concat(),
+            pipeline,
+            true
+        ),
+        json!([12, 27])
+    );
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "search_issues\nget_issue\nget_issue\n"
+    );
+    fs::remove_file(&log).unwrap();
     config["providers"][1]["tools"] = json!({});
     ws.write("binding.json", config.to_string());
     invoke(&args, "", false);

@@ -158,7 +158,8 @@ Nested arrays, bounds checks and nullable lookup are implemented. Extend type ch
 - [x] Decode typed JSON and JSON Lines from a pipe, read CSV and text, and fetch host-bound HTTP routes with ordered parallel batches.
 - [x] Run independent file, web and host-approved MCP reads in typed parallel blocks with shared budgets, cancellation and per-call outcomes.
 - [ ] Test interoperability with external SDK servers. Add multi-module loading, persistent sessions and host-managed authentication. Keep credential values outside programs and output.
-- [ ] Extend bounded concurrency to general typed callbacks. Add binary streams, incremental decoding and additional HTTP methods.
+- [x] Add ordered `parallelMap` for direct workspace, web and approved MCP reads over typed lists.
+- [ ] Extend bounded concurrency to multi-statement callbacks. Add binary streams, incremental decoding and additional HTTP methods.
 
 ## 0.8 · Agent UX and release gates
 

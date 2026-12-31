@@ -273,6 +273,7 @@ pub enum Expr {
     Record(String, Vec<(String, Expr)>),
     Output(Vec<(String, Expr)>),
     Parallel(Vec<(String, Expr)>),
+    ParallelMap(Box<Expr>, Box<Expr>, String, Box<Expr>),
 }
 
 pub enum ReadCall<'a> {
@@ -283,7 +284,20 @@ pub enum ReadCall<'a> {
 impl Expr {
     pub fn parallel_call(&self) -> Result<ReadCall<'_>> {
         use Expr::*;
-        let simple = |arg: &Expr| matches!(arg, Var(_) | Str(_) | Int(_) | Bool(_) | Num(_) | Null);
+        fn simple(arg: &Expr) -> bool {
+            match arg {
+                Expr::Field(base, _) => simple(base),
+                _ => matches!(
+                    arg,
+                    Expr::Var(_)
+                        | Expr::Str(_)
+                        | Expr::Int(_)
+                        | Expr::Bool(_)
+                        | Expr::Num(_)
+                        | Expr::Null
+                ),
+            }
+        }
         let outer = if let Try(inner) = self {
             inner.as_ref()
         } else {
@@ -1209,6 +1223,7 @@ impl<'a> Parser<'a> {
                         | "keys"
                         | "values"
                         | "map"
+                        | "parallelMap"
                         | "filter"
                         | "sortBy"
                 )
@@ -1303,6 +1318,14 @@ impl<'a> Parser<'a> {
                         "skip" => Skip(Box::new(e), index),
                         _ => Get(Box::new(e), index),
                     }
+                } else if field == "parallelMap" && self.eat("(") {
+                    let workers = self.expr(0)?;
+                    self.want(",")?;
+                    let name = self.ident()?;
+                    self.want("=>")?;
+                    let body = self.expr(0)?;
+                    self.want(")")?;
+                    ParallelMap(Box::new(e), Box::new(workers), name, Box::new(body))
                 } else if matches!(field.as_str(), "map" | "filter" | "sortBy") && self.eat("(") {
                     let name = self.ident()?;
                     self.want("=>")?;

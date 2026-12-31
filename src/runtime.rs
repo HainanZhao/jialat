@@ -1624,6 +1624,11 @@ impl<'a> Host<'a> {
                 Data::list(order.into_iter().map(|(_, i)| values.at(i)))?
             }
             Parallel(fields) => self.parallel(fields)?,
+            ParallelMap(source, workers, name, body) => {
+                let values = self.items(source)?;
+                let workers = self.eval(workers)?.int();
+                self.parallel_map(values, workers, name, body)?
+            }
             Output(fields) => {
                 let mut obj = BTreeMap::new();
                 let mut search = false;

@@ -46,6 +46,8 @@ jialat examples/handoff.jlt --module modules/release.json --mcp target/handoff.j
 
 Add `--max-workers 1` to run the same three calls sequentially. The [integration tests](tests/cli/mcp.rs) check both modes and exercise selective discovery from a 100-method catalog.
 
+When one tool returns a list, [`parallelMap`](runtime.md#map-a-list-of-independent-reads) can run a lookup for each item. For example, `ids.parallelMap(4, id => release.issue(id))` fetches up to four issues at a time and preserves their order.
+
 - **Connect your tools.** The host selects the routes. [Import their schemas](runtime.md#import-an-mcp-contract) into one typed contract. Each call starts a fresh stdio process and checks its live schema.
 - **Discover selectively.** `jialat tools --index --module modules/release.json` lists names. Request `release.builds` to see one signature and its record fields.
 - **Check before calling.** `jialat inspect examples/handoff.jlt --module modules/release.json` reports the result type, permissions and concurrent operations offline. The runner checks every required grant before starting any provider.

@@ -149,6 +149,8 @@ External tool modules use ordinary method calls and the same `needs` bindings as
 
 Use `items.count()` for array length, `items.take(n)` for up to `n` leading items and `items.skip(n)` for the remaining items. On integer and float64 arrays, `sum()` adds in order with a zero identity. Both `min()` and `max()` return null for empty input. Read typed JSON files with `try repo.json<T>(path)`. Typed JSON encoding uses `json.encode(value)` on serializable values and raises `EncodeError` for unrepresentable values such as nonfinite floats. The host can display a summary or table without changing the underlying return type. A rendered preview must never become the input to a later program operation.
 
+Use `ids.parallelMap(4, id => issues.get(id))` for a variable number of independent lookups. The checker infers the item and result types and checks the callback's permissions. The [runtime](runtime.md#map-a-list-of-independent-reads) limits worker counts and group size.
+
 ## Agent contract
 
 Run `jialat inspect examples/report.jlt --require-permissions` to check the script without opening its input or output directory. The following excerpt shows the task signature, local handles and required operations. Use `jialat schema examples/report.jlt` for the full JSON Schemas, including the fields of `Entry`.

@@ -4,6 +4,57 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 #[test]
+fn parallel_map_validates_the_callback_and_preserves_order() {
+    let ws = Workspace::new();
+    ws.write("a.json", "[1,2]");
+    ws.write("b.json", "[4]");
+    let source = r#"type Input = { path: string }
+        task load(files: Input[]) {
+          return files.parallelMap(2, f => repo.json<int[]>(f.path)).map(xs => xs.sum())
+        }"#;
+    let flags = [
+        "run",
+        "-",
+        "--root",
+        ws.path(),
+        "--allow",
+        "repo.read",
+        "--args",
+    ];
+    let args = r#"{"files":[{"path":"b.json"},{"path":"a.json"}]}"#;
+    let call = |args: &str, ok| invoke(&[&flags[..], &[args]].concat(), source, ok);
+    assert_eq!(call(args, true), json!([4, 3]));
+    assert_eq!(call(r#"{"files":[]}"#, true), json!([]));
+    let oversized = json!({"files":vec![json!({"path":"missing.json"});65]}).to_string();
+    assert!(call(&oversized, false)["error"]
+        .as_str()
+        .unwrap()
+        .contains("64 items"));
+    for workers in ["0", "9", "false"] {
+        invoke(
+            &[&flags[..], &[args]].concat(),
+            &source.replace("parallelMap(2", &format!("parallelMap({workers}")),
+            false,
+        );
+    }
+    for flag in ["--max-steps", "--max-calls"] {
+        let err = invoke(&[&flags[..], &[args, flag, "1"]].concat(), source, false);
+        assert!(err["error"].as_str().unwrap().contains("budget"), "{err}");
+    }
+    for bad in [
+        "f => repo.read(f.absent)",
+        "f => out.create(f.path, \"x\")",
+        "f => repo.read(repo.read(f.path).text)",
+    ] {
+        invoke(
+            &["inspect", "-"],
+            &source.replace("f => repo.json<int[]>(f.path)", bad),
+            false,
+        );
+    }
+}
+
+#[test]
 fn parallel_reads_check_grants_share_limits_and_report_cancellation() {
     assert_eq!(
         invoke(

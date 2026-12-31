@@ -326,11 +326,25 @@ let docs = parallel {
 return { guideLines: docs.guide.text.lines().count(), planLines: docs.plan.text.lines().count() }
 ```
 
-- Use 1 to 16 named calls to `repo.read`, `repo.json<T>`, `web.read`, `web.json<T>` or a host-approved module method. Pass literals or locals. Compute other arguments before the block. For tasks with explicit handles use `try parallel { ... }`. Scripts use implicit propagation.
+- Use 1 to 16 named calls to `repo.read`, `repo.json<T>`, `web.read`, `web.json<T>` or a host-approved module method. Pass literals, locals or their fields. Compute other arguments before the block. For tasks with explicit handles use `try parallel { ... }`. Scripts use implicit propagation.
 - The direct runner joins up to four worker threads by default. `--max-workers N` sets the block limit from 1 to 8 and also caps `web.fetchAll`. The isolated runner currently rejects parallel blocks at authorization. Execution shares the process deadline, peak memory and call budgets. The runtime checks the whole block's call and child-process allowance before starting any worker.
 - For MCP, include each concurrent method in both `--allow` and `--parallel-allow`. The host should select independent, read-only operations. The module contract describes data types and the provider controls its effects. `inspect` and `plan` list concurrent operations in `parallel`.
 - On failure the runner cancels queued work, blocks further dispatch after discovery and joins outstanding calls. In-flight reads may run until their timeout or the shared deadline. A failed block stops execution without returning partial values or automatically retrying. The diagnostic's `parallel` array and a journal receipt's `lastParallel` describe the most recent group in source order. For `web.fetchAll`, positions follow the input routes.
 - `completed` means the call returned successfully. `failed` indicates a local failure, `cancelled` means the request did not start or dispatch, `unknown` indicates an unconfirmed request and `discarded` means a response arrived but failed validation or completion checks. A watchdog interruption can also report `pending`, `running` or `replied`. Reconcile uncertain effects with the provider. An abrupt process exit can leave just the original journal reservation.
+
+### Map a list of independent reads
+
+When the number of calls depends on a previous result, use `parallelMap`. For example, an issue tracker can supply IDs to a second provider for lookup.
+
+```jialat
+let open = issues.search("Parser").filter(i => i.open)
+let details = open.parallelMap(2, i => issues.get(i.id))
+return details.map(i => i.title)
+```
+
+Run this with the [Issues contract](modules/issues.json), its `--related-binding` demo binding, `--allow issues.search,issues.get` and `--parallel-allow issues.get`. The search finishes first. The two lookups run concurrently and results follow the input order. The first argument requests 1–8 workers, capped by the host's `--max-workers` setting (default four). Use one direct read per callback, with the same supported methods as a parallel block. Helpers and tasks with explicit handles use `i => try issues.get(i.id)`.
+
+The checker validates the callback even for empty arrays. Each item consumes a step and a tool call. Each MCP item also consumes a process launch. The runner prepares the entire group before starting any worker. Empty arrays return an empty array. More than 64 items fail before dispatch. Use `skip` and `take` to page larger lists explicitly. The receipt's `lastParallel` positions correspond to the input items.
 
 ## Functions and errors
 

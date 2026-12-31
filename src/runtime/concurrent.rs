@@ -14,6 +14,15 @@ enum Job<'a> {
     Module(&'a str, &'static module::Method, Value),
 }
 
+impl Job<'_> {
+    fn origin(&self) -> Trace {
+        match self {
+            Self::File(path, None) if privacy::is_source(path) => Trace::Source,
+            _ => Trace::Plain,
+        }
+    }
+}
+
 fn decode(records: &Records, ty: &Ty, text: &str) -> Result<Value> {
     let mut value = json::parse(text.as_bytes()).context("invalid JSON response")?;
     privacy::value(&value)?;
@@ -48,38 +57,81 @@ impl Host<'_> {
     pub(super) fn parallel(&mut self, fields: &[(String, Expr)]) -> Result<Data> {
         let mut jobs = Vec::new();
         let mut origins = BTreeMap::new();
-        let mut launches = 0;
         for (key, value) in fields {
-            let job = match value.parallel_call()? {
-                ReadCall::Read(name, arg, ty) => {
-                    let path = self.eval(arg)?.text().to_owned();
-                    if self.entry.needs[name] == "Web" {
-                        self.grants
-                            .web
-                            .as_ref()
-                            .context("missing web grant")?
-                            .url(&path)?;
-                        Job::Web(path, ty)
-                    } else {
-                        toolkit::checked_parts(&path)?;
-                        if ty.is_none() && privacy::is_source(&path) {
-                            origins.insert(key.clone(), Trace::Source);
-                        }
-                        Job::File(path, ty)
-                    }
-                }
-                ReadCall::Module(name, op, args) => {
-                    let spec = module::for_kind(&self.entry.needs[name])
-                        .and_then(|m| m.methods.get(op))
-                        .context("missing module method")?;
-                    let inputs = self.module_inputs(spec, args)?;
-                    json::bounded(&inputs, 256 * 1024)?;
-                    launches += 1;
-                    Job::Module(op, spec, inputs)
-                }
-            };
+            let job = self.prepare_job(value)?;
+            origins.insert(key.clone(), job.origin());
             jobs.push(job);
         }
+        let results = self.run_jobs(&jobs, self.grants.workers.unwrap_or(4))?;
+        let obj = fields
+            .iter()
+            .zip(results)
+            .map(|((name, _), value)| (name.clone(), value))
+            .collect();
+        Ok(Data::tagged(Value::Object(obj), Trace::fields(origins)))
+    }
+
+    pub(super) fn parallel_map(
+        &mut self,
+        values: Data,
+        workers: i64,
+        name: &str,
+        body: &Expr,
+    ) -> Result<Data> {
+        ensure!(
+            (1..=8).contains(&workers),
+            "parallelMap expects 1 to 8 workers"
+        );
+        ensure!(
+            values.len() <= 64,
+            "parallelMap accepts up to 64 items per group"
+        );
+        let mut jobs = Vec::with_capacity(values.len());
+        for i in 0..values.len() {
+            self.tick()?;
+            self.env.insert(name, values.at(i)?);
+            let job = self.prepare_job(body);
+            self.env.remove(name);
+            jobs.push(job?);
+        }
+        let limit = (workers as usize).min(self.grants.workers.unwrap_or(4));
+        let rows = self.run_jobs(&jobs, limit)?;
+        let origins = Trace::items(jobs.iter().map(Job::origin).collect());
+        Ok(Data::tagged(Value::Array(rows), origins))
+    }
+
+    fn prepare_job<'a>(&mut self, value: &'a Expr) -> Result<Job<'a>> {
+        Ok(match value.parallel_call()? {
+            ReadCall::Read(name, arg, ty) => {
+                let path = self.eval(arg)?.text().to_owned();
+                if self.entry.needs[name] == "Web" {
+                    self.grants
+                        .web
+                        .as_ref()
+                        .context("missing web grant")?
+                        .url(&path)?;
+                    Job::Web(path, ty)
+                } else {
+                    toolkit::checked_parts(&path)?;
+                    Job::File(path, ty)
+                }
+            }
+            ReadCall::Module(name, op, args) => {
+                let spec = module::for_kind(&self.entry.needs[name])
+                    .and_then(|m| m.methods.get(op))
+                    .context("missing module method")?;
+                let inputs = self.module_inputs(spec, args)?;
+                json::bounded(&inputs, 256 * 1024)?;
+                Job::Module(op, spec, inputs)
+            }
+        })
+    }
+
+    fn run_jobs(&mut self, jobs: &[Job<'_>], workers: usize) -> Result<Vec<Value>> {
+        let launches = jobs
+            .iter()
+            .filter(|job| matches!(job, Job::Module(..)))
+            .count();
         limits::checkpoint();
         ensure!(
             launches <= limits::launches_left(),
@@ -95,44 +147,37 @@ impl Host<'_> {
         let pinned = self.grants.pinned.as_ref();
         let web = self.grants.web.as_ref();
         let mcp = self.grants.mcp.as_ref();
-        let results = parallel::run(
-            jobs.len(),
-            self.grants.workers.unwrap_or(4),
-            |index, call| match &jobs[index] {
-                Job::File(path, ty) => {
-                    let doc = repository::read_file(
-                        root.context("missing repository grant")?,
-                        pinned,
-                        path,
-                    )?;
-                    match ty {
-                        Some(ty) => decode(records, ty, doc["text"].as_str().unwrap()),
-                        None => Ok(doc),
-                    }
+        let results = parallel::run(jobs.len(), workers, |index, call| match &jobs[index] {
+            Job::File(path, ty) => {
+                let doc =
+                    repository::read_file(root.context("missing repository grant")?, pinned, path)?;
+                match ty {
+                    Some(ty) => decode(records, ty, doc["text"].as_str().unwrap()),
+                    None => Ok(doc),
                 }
-                Job::Web(route, ty) => {
-                    let text = web
-                        .context("missing web grant")?
-                        .parallel_read(route, call)?;
-                    match ty {
-                        Some(ty) => decode(records, ty, &text),
-                        None => Ok(Value::String(text)),
-                    }
+            }
+            Job::Web(route, ty) => {
+                let text = web
+                    .context("missing web grant")?
+                    .parallel_read(route, call)?;
+                match ty {
+                    Some(ty) => decode(records, ty, &text),
+                    None => Ok(Value::String(text)),
                 }
-                Job::Module(op, spec, inputs) => {
-                    let mut value = mcp.context("missing module grant")?.call(
-                        op,
-                        spec,
-                        inputs.clone(),
-                        Some(call.clone()),
-                    )?;
-                    privacy::external_value(&value)?;
-                    check::validate(records, &spec.result, &mut value, "module response")
-                        .map_err(|_| anyhow::anyhow!("invalid module result shape"))?;
-                    Ok(value)
-                }
-            },
-        );
+            }
+            Job::Module(op, spec, inputs) => {
+                let mut value = mcp.context("missing module grant")?.call(
+                    op,
+                    spec,
+                    inputs.clone(),
+                    Some(call.clone()),
+                )?;
+                privacy::external_value(&value)?;
+                check::validate(records, &spec.result, &mut value, "module response")
+                    .map_err(|_| anyhow::anyhow!("invalid module result shape"))?;
+                Ok(value)
+            }
+        });
         for job in jobs.iter().take(parallel::started()) {
             let (owner, op) = match job {
                 Job::File(..) => ("ReadDir", "read"),
@@ -141,11 +186,6 @@ impl Host<'_> {
             };
             crate::control::note(&self.grants.audit, owner, op);
         }
-        let obj = fields
-            .iter()
-            .zip(results?)
-            .map(|((name, _), value)| (name.clone(), value))
-            .collect();
-        Ok(Data::tagged(Value::Object(obj), Trace::fields(origins)))
+        results
     }
 }

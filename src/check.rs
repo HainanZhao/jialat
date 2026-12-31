@@ -757,6 +757,28 @@ impl<'a> Checker<'a, '_> {
         let ty = self.expr(source, false)?;
         Ok(self.visited(ty))
     }
+    fn parallel_method(&mut self, value: &Expr) -> Result<()> {
+        use crate::syntax::ReadCall;
+        let (name, op) = match value.parallel_call()? {
+            ReadCall::Read(name, _, _) => {
+                ensure!(
+                    matches!(
+                        self.item.needs.get(name).map(String::as_str),
+                        Some("ReadDir" | "Web")
+                    ),
+                    "parallel requires a workspace or web read"
+                );
+                (name, "read")
+            }
+            ReadCall::Module(name, op, _) => (name, op),
+        };
+        let kind = &self.item.needs[name];
+        let (alias, _) = crate::catalog::handles()
+            .find(|(_, k)| *k == kind)
+            .context("unknown parallel handle")?;
+        self.info.parallel.insert(format!("{alias}.{op}"));
+        Ok(())
+    }
     fn collection(&mut self, e: &Expr, reduce: Option<(Reduction, usize)>) -> Result<Ty> {
         let Expr::Collect(body, name, source, guard) = e else {
             unreachable!()
@@ -1170,6 +1192,15 @@ impl<'a> Checker<'a, '_> {
                 t
             }
             Collect(..) => self.collection(e, None)?,
+            ParallelMap(source, workers, name, body) => {
+                let element = self.items(source)?.element()?;
+                self.expect(workers, &Ty::Int)?;
+                self.bind(name, element)?;
+                let output = self.expr(body, false)?;
+                self.parallel_method(body)?;
+                self.names.remove(name);
+                output.list()
+            }
             Output(fields) | Parallel(fields) => {
                 let concurrent = matches!(e, Parallel(_));
                 ensure!(
@@ -1180,25 +1211,7 @@ impl<'a> Checker<'a, '_> {
                 for (key, value) in fields {
                     let t = self.expr(value, concurrent && !matches!(value, Try(_)))?;
                     if concurrent {
-                        use crate::syntax::ReadCall;
-                        let (name, op) = match value.parallel_call()? {
-                            ReadCall::Read(name, _, _) => {
-                                ensure!(
-                                    matches!(
-                                        self.item.needs.get(name).map(String::as_str),
-                                        Some("ReadDir" | "Web")
-                                    ),
-                                    "parallel requires a workspace or web read"
-                                );
-                                (name, "read")
-                            }
-                            ReadCall::Module(name, op, _) => (name, op),
-                        };
-                        let kind = &self.item.needs[name];
-                        let (alias, _) = crate::catalog::handles()
-                            .find(|(_, k)| *k == kind)
-                            .context("unknown parallel handle")?;
-                        self.info.parallel.insert(format!("{alias}.{op}"));
+                        self.parallel_method(value)?;
                     }
                     ensure!(
                         types.insert(key.clone(), t).is_none(),
