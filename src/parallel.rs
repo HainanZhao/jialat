@@ -11,6 +11,7 @@ enum State {
     Running,
     Unknown,
     Replied,
+    ToolError,
     Completed,
     Failed,
     Cancelled,
@@ -74,11 +75,17 @@ impl Call {
         }
     }
 
+    pub fn tool_error(&self) {
+        self.group.lock().unwrap().states[self.index] = State::ToolError;
+    }
+
     fn finish(&self, success: bool) {
         let mut group = self.group.lock().unwrap();
         let state = &mut group.states[self.index];
         if success {
-            *state = State::Completed;
+            if *state != State::ToolError {
+                *state = State::Completed;
+            }
         } else {
             *state = match *state {
                 State::Unknown => State::Unknown,

@@ -63,6 +63,11 @@ def check(binary, node, root):
     related = script("related", "--module", EXAMPLES.parent / "modules/issues.json",
                      "--mcp", binding, "--allow", "issues.get,issues.search", args={"id": 12})
     require(related == [27], "MCP composition")
+    lookup = script("lookup", "--module", EXAMPLES.parent / "modules/issues.json",
+                    "--mcp", binding, "--allow", "issues.get", "--parallel-allow", "issues.get",
+                    args={"ids": [12, 999, 27]})
+    require(lookup == {"succeeded": 2, "failures": [
+        {"kind": "Failed", "id": 999, "code": "ModuleError"}]}, "MCP result handling")
     servers = EXAMPLES.parent / "tools/release_servers.py"
     module = EXAMPLES.parent / "modules/release.json"
     routes = root / "routes.json"

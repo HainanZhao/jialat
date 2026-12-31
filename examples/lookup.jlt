@@ -1,0 +1,22 @@
+permissions { issues.get }
+
+type Lookup = Found(id: int, title: string) | Failed(id: int, code: ErrorCode)
+
+task lookup(ids: int[]) {
+  let results: Lookup[] = []
+  let offset = 0
+  while offset < ids.count() {
+    let page = ids.skip(offset).take(64)
+    let rows = page.parallelMap(4, id => match attempt issues.get(id) {
+      Ok(issue) => Found(id, issue.title)
+      Err(error) => Failed(id, error.code)
+    })
+    for row in rows { results.push(row) }
+    offset += page.count()
+  }
+  let failures = [row for row in results if match row {
+    Found(key, title) => false
+    Failed(key, code) => true
+  }]
+  return { succeeded: results.count() - failures.count(), failures }
+}

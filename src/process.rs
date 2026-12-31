@@ -164,11 +164,11 @@ impl Tool {
 
 // A framed exchange and a one-shot capture use the same process budget,
 // tree supervision and timeout. Keep protocol I/O off the watchdog thread.
-pub fn exchange(
+pub fn exchange<T: Send + 'static>(
     cmd: Command,
     timeout_ms: u64,
-    exchange: impl FnOnce(ChildStdin, ChildStdout) -> Result<Value> + Send + 'static,
-) -> Result<Value> {
+    exchange: impl FnOnce(ChildStdin, ChildStdout) -> Result<T> + Send + 'static,
+) -> Result<T> {
     let Some(((worker, _), code)) = supervise(
         cmd,
         true,

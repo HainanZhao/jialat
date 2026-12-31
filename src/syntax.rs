@@ -257,6 +257,7 @@ pub enum Expr {
     Values(Box<Expr>, std::sync::OnceLock<bool>),
     OptionalField(Box<Expr>, String),
     Match(Box<Expr>, Vec<Arm>),
+    Attempt(Box<Expr>, Vec<Arm>),
     Interpolate(Vec<Expr>),
     Catch(Box<Expr>, String, Box<Expr>),
     Method(String, String, Vec<Expr>),
@@ -1102,6 +1103,10 @@ impl<'a> Parser<'a> {
         } else if self.eat("null") {
             Null
         } else if self.eat("match") {
+            // Contextual so existing matches on a binding named attempt still parse.
+            let attempt = self.peek() == "attempt"
+                && self.tokens.get(self.i + 2).is_some_and(|t| t.text == ".")
+                && self.eat("attempt");
             let subject = self.expr(0)?;
             self.want("{")?;
             let mut arms = Vec::new();
@@ -1132,7 +1137,11 @@ impl<'a> Parser<'a> {
                 });
                 self.eat(",");
             }
-            Match(Box::new(subject), arms)
+            if attempt {
+                Attempt(Box::new(subject), arms)
+            } else {
+                Match(Box::new(subject), arms)
+            }
         } else if self.eat("(") {
             let v = self.expr(0)?;
             self.want(")")?;

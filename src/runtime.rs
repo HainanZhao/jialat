@@ -1178,6 +1178,7 @@ impl<'a> Host<'a> {
                 }
                 Data::tagged(Value::String(text), Trace::combine(traces))
             }
+            Attempt(..) => bail!("match attempt requires a parallelMap callback"),
             Match(subject, arms) => {
                 let subject = self.eval(subject)?;
                 let trace = subject.trace();
@@ -1267,6 +1268,7 @@ impl<'a> Host<'a> {
                     .as_ref()
                     .context("missing module grant")?
                     .call(op, spec, inputs, None)
+                    .and_then(crate::mcp::Reply::require_value)
                     .map_err(|e| {
                         if crate::limits::cancel_discovery() {
                             recoverable("ModuleError", e)

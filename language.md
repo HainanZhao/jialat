@@ -153,6 +153,8 @@ Use `items.count()` for array length, `items.take(n)` for up to `n` leading item
 
 Use `ids.parallelMap(4, id => issues.get(id))` for a variable number of independent lookups. The checker infers the item and result types and checks the callback's permissions. The [runtime](runtime.md#map-a-list-of-independent-reads) limits worker counts and group size.
 
+For a direct MCP read in that callback, [`match attempt`](runtime.md#collect-confirmed-mcp-failures) requires both `Ok(value)` and `Err(error)`. The success binding has the declared return type and the failure binding has type `Error`. Both arms produce a common type. Use a named variant to keep the outcomes for later processing. Uncertain completion remains terminal.
+
 ## Agent contract
 
 Run `jialat inspect examples/report.jlt --require-permissions` to check the script without opening its input or output directory. The following excerpt shows the task signature, local handles and required operations. Use `jialat schema examples/report.jlt` for the full JSON Schemas, including the fields of `Entry`.

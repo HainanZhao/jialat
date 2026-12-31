@@ -50,6 +50,8 @@ The demo binding declares the methods as reads. For your own providers, [classif
 
 When one tool returns a list, [`parallelMap`](runtime.md#map-a-list-of-independent-reads) can run a lookup for each item. For example, `ids.parallelMap(4, id => release.issue(id))` fetches up to four issues at a time and preserves their order.
 
+**What if two lookups fail?** The [batch lookup script](examples/lookup.jlt) uses [`match attempt`](runtime.md#collect-confirmed-mcp-failures) to keep successful results and report only the count and failed IDs with their error codes. If a provider drops a reply, the runner stops and marks the call `unknown`. It never guesses that the issue was missing or retries the request.
+
 - **Connect your tools.** The host selects the routes. [Import their schemas](runtime.md#import-an-mcp-contract) into one typed contract. Each call starts a fresh stdio process and checks its live schema.
 - **Discover selectively.** `jialat tools --index --module modules/release.json` lists names. Request `release.builds` to see one signature and its record fields.
 - **Check before calling.** `jialat inspect examples/handoff.jlt --module modules/release.json` reports the result type, permissions and concurrent operations offline. The runner checks every required grant before starting any provider.

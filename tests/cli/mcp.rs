@@ -15,6 +15,130 @@ fn python_executable() -> Option<std::path::PathBuf> {
 }
 
 #[test]
+fn attempt_requires_a_direct_module_read_and_materialized_arms() {
+    let inspect = ["inspect", "-", "--module", "modules/issues.json"];
+    for bad in [
+        r#"return [12].parallelMap(1, id => match attempt issues.get(id) {
+            Ok(issue) => repo.search("hit")
+            Err(error) => repo.search("missing")
+        })"#,
+        r#"return [12].parallelMap(1, id => match attempt repo.read("file") {
+            Ok(doc) => doc.text
+            Err(error) => error.message
+        })"#,
+        "return match attempt issues.get(12) { Ok(issue) => 1 Err(error) => 0 }",
+    ] {
+        assert_eq!(invoke(&inspect, bad, false)["phase"], "check");
+    }
+}
+
+#[test]
+fn attempted_reads_are_exhaustive_and_keep_their_input_positions() {
+    let Some(python) = python_executable() else {
+        return;
+    };
+    let ws = Workspace::new();
+    let log = ws.0.join("calls");
+    let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/issues_server.py");
+    let module = "modules/issues.json";
+    let hash = run(&["tools", "--module", module])["module"]["hash"].clone();
+    ws.write(
+        "binding.json",
+        json!({"moduleHash":hash,"protocolVersion":"2026-07-28",
+        "program":python,"args":["-I","-B",server,"--record","get_issue",log],
+        "tools":{"get":"get_issue"},"effects":{"get":"read"}})
+        .to_string(),
+    );
+    let binding = ws.0.join("binding.json");
+    let flags = [
+        "run",
+        "-",
+        "--module",
+        module,
+        "--mcp",
+        binding.to_str().unwrap(),
+        "--allow",
+        "issues.get",
+        "--parallel-allow",
+        "issues.get",
+        "--args",
+        r#"{"ids":[12,999,27]}"#,
+    ];
+    let script = include_str!("../../examples/lookup.jlt");
+    for bad in [
+        script.replace("Err(error) => Failed(id, error.code)", ""),
+        script.replace("Ok(issue) => Found(id, issue.title)", ""),
+        script.replace("issue.title", "issue.id"),
+        script.replace("Err(error)", "Ok(error)"),
+    ] {
+        assert_eq!(invoke(&flags, &bad, false)["phase"], "check");
+    }
+    assert!(!log.exists());
+    for budget in ["--max-calls", "--max-processes", "--max-steps"] {
+        let failure = invoke(&[&flags[..], &[budget, "1"]].concat(), script, false);
+        assert!(
+            failure["error"].as_str().unwrap().contains("budget"),
+            "{failure}"
+        );
+        assert!(!log.exists());
+    }
+    let ordered = format!(
+        "{}return results\n}}",
+        script.split_once("let failures =").unwrap().0
+    );
+    for workers in ["1", "3"] {
+        let answer = invoke(
+            &[&flags[..], &["--max-workers", workers]].concat(),
+            &ordered,
+            true,
+        );
+        assert_eq!(
+            answer,
+            json!([{"kind":"Found","id":12,"title":"Parser rejects tabs"},
+            {"kind":"Failed","id":999,"code":"ModuleError"},
+            {"kind":"Found","id":27,"title":"Parser accepts trailing bytes"}])
+        );
+        assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 3);
+        fs::remove_file(&log).unwrap();
+    }
+    let journal = ws.0.join("journal");
+    let journal = journal.to_str().unwrap();
+    run(&["journal", "init", journal]);
+    let approved = [
+        &flags[1..],
+        &["--journal", journal, "--request-id", "partial"],
+    ]
+    .concat();
+    let plan = invoke(&[&["plan"][..], &approved].concat(), script, true);
+    let args = [
+        &["run"][..],
+        &approved,
+        &["--approve-plan", plan["planId"].as_str().unwrap()],
+    ]
+    .concat();
+    assert_eq!(
+        invoke(&args, script, true),
+        json!({"succeeded":2,"failures":[{"kind":"Failed","id":999,"code":"ModuleError"}]})
+    );
+    let receipt = run(&["receipt", "--request-id", "partial", "--journal", journal]);
+    assert_eq!(
+        receipt["lastParallel"],
+        json!(["completed", "toolError", "completed"])
+    );
+    assert_eq!(receipt["calls"]["issues.get"], 3);
+    invoke(&args, script, false);
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 3);
+    fs::remove_file(&log).unwrap();
+    let ordinary = "task lookup(ids: int[]) { return ids.parallelMap(1, id => issues.get(id)) }";
+    let error = invoke(&flags, ordinary, false);
+    assert_eq!(
+        error["parallel"],
+        json!(["completed", "discarded", "cancelled"])
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap().lines().count(), 2);
+}
+
+#[test]
 fn handoff_imports_only_selected_schemas_then_calls_three_services() {
     let Some(python) = python_executable() else {
         return;
@@ -282,7 +406,7 @@ fn native_mcp_checks_grants_schemas_and_completion_without_disclosing_provider_l
         let _ = fs::remove_file(&marker);
         let mut binding = json!({"moduleHash":hash,"program":python,"protocolVersion":"2026-07-28",
             "args":["-I","-B",server,mode,marker],"tools":{"add":"add_numbers"}});
-        if mode.starts_with("parallel") {
+        if mode != "route" {
             binding["effects"] = json!({"add":"repeatableRead"});
         }
         if mode == "hash" {
@@ -358,6 +482,62 @@ return [values.a.sum,values.b.sum]"#;
             .count(),
         2
     );
+    let collect = r#"let ids = [9,9]
+        return ids.parallelMap(1, id => match attempt math.add(x:id,y:3) {
+            Ok(answer) => answer.sum
+            Err(error) => -1
+        })"#;
+    configure("error");
+    assert_eq!(invoke(&granted, collect, true), json!([-1, -1]));
+    for mode in [
+        "error-exit",
+        "error-trailing",
+        "error-sensitive",
+        "error-malformed",
+        "shape",
+        "drop",
+    ] {
+        configure(mode);
+        let failure = invoke(&granted, collect, false);
+        let state = if mode == "drop" {
+            "unknown"
+        } else {
+            "discarded"
+        };
+        assert_eq!(
+            failure["parallel"],
+            json!([state, "cancelled"]),
+            "{mode} {failure}"
+        );
+        assert!(!failure.to_string().contains("synthetic"));
+        assert!(!failure.to_string().contains("private-marker"));
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "started called");
+    }
+    configure("drop");
+    let journal = ws.0.join("journal");
+    let journal = journal.to_str().unwrap();
+    run(&["journal", "init", journal]);
+    let approved = [
+        &granted[1..],
+        &["--journal", journal, "--request-id", "uncertain"],
+    ]
+    .concat();
+    let plan = invoke(&[&["plan"][..], &approved].concat(), collect, true);
+    let run_args = [
+        &["run"][..],
+        &approved,
+        &["--approve-plan", plan["planId"].as_str().unwrap()],
+    ]
+    .concat();
+    invoke(&run_args, collect, false);
+    let lookup = ["--request-id", "uncertain", "--journal", journal];
+    let receipt = run(&[&["receipt"][..], &lookup].concat());
+    assert_eq!(receipt["lastParallel"], json!(["unknown", "cancelled"]));
+    assert_eq!(receipt["calls"]["math.add"], 1);
+    assert_eq!(receipt["next"], "reconcile");
+    invoke(&run_args, collect, false);
+    invoke(&[&["resume"][..], &lookup].concat(), "", false);
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "started called");
     // Give the script enough launches to expose replays. The peer appends
     // one marker per actual tool call, even across process restarts.
     let script = r#"let i = 0

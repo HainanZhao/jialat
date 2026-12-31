@@ -22,6 +22,22 @@ const MAX_FRAME: usize = 1024 * 1024;
 mod import;
 pub use import::import;
 
+// Only a validated error reply followed by EOF and a clean process exit
+// can reach a script's Err arm. All transport failures stay in anyhow.
+pub enum Reply {
+    Value(Value),
+    ToolError,
+}
+
+impl Reply {
+    pub fn require_value(self) -> Result<Value> {
+        match self {
+            Self::Value(v) => Ok(v),
+            Self::ToolError => bail!("MCP tool failed"),
+        }
+    }
+}
+
 pub struct Binding {
     pub(crate) binding_hash: String,
     effects: BTreeMap<String, EffectContract>,
@@ -120,7 +136,7 @@ impl Binding {
         spec: &'static Method,
         arguments: Value,
         parallel: Option<crate::parallel::Call>,
-    ) -> Result<Value> {
+    ) -> Result<Reply> {
         let provider = self
             .providers
             .iter()
@@ -181,7 +197,7 @@ impl Provider {
         arguments: Value,
         timeout: u64,
         parallel: Option<crate::parallel::Call>,
-    ) -> Result<Value> {
+    ) -> Result<Reply> {
         let target = self
             .tools
             .get(method)
@@ -214,17 +230,37 @@ impl Provider {
                 None => false,
                 Some(flag) => flag.as_bool().context("invalid MCP error flag")?,
             };
-            ensure!(!failure, "MCP tool failed");
-            let value = result
-                .get_mut("structuredContent")
-                .context("missing MCP structured content")?
-                .take();
+            let reply = if failure {
+                crate::privacy::external_value(&result)?;
+                let content = result["content"]
+                    .as_array()
+                    .context("invalid MCP error content")?;
+                ensure!(
+                    !content.is_empty()
+                        && content
+                            .iter()
+                            .all(|item| item["type"] == "text" && item["text"].is_string()),
+                    "invalid MCP error content"
+                );
+                ensure!(
+                    result.get("structuredContent").is_none_or(Value::is_object),
+                    "invalid MCP error data"
+                );
+                Reply::ToolError
+            } else {
+                Reply::Value(
+                    result
+                        .get_mut("structuredContent")
+                        .context("missing MCP structured content")?
+                        .take(),
+                )
+            };
             drop(peer.input);
             ensure!(
                 peer.output.fill_buf()?.is_empty(),
                 "unexpected trailing MCP output"
             );
-            Ok(value)
+            Ok(reply)
         })
     }
 }

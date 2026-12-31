@@ -26,7 +26,7 @@ FILES = (
     "integrations/README.md", "integrations/agent.md", "tools/check_mcp_hosts.py",
     "examples/rank.jlt", "examples/events.json",
     "examples/triage.jlt", "examples/owners.json", "examples/checks.json",
-    "examples/issues.jlt", "examples/related.jlt", "modules/issues.json", "tools/issues_server.py",
+    "examples/issues.jlt", "examples/related.jlt", "examples/lookup.jlt", "modules/issues.json", "tools/issues_server.py",
     "examples/handoff.jlt", "modules/release.json", "tools/release_servers.py",
     "examples/audit.jlt", "examples/build.jlt", "examples/changed.jlt", "examples/cleanup.jlt",
     "examples/compute.jlt", "examples/cron.jlt", "examples/diagnostics.jlt",
@@ -188,7 +188,7 @@ def main():
         for name in FILES:
             if name.endswith(".jlt"):
                 extra = []
-                if name in ("examples/issues.jlt", "examples/related.jlt"):
+                if name in ("examples/issues.jlt", "examples/related.jlt", "examples/lookup.jlt"):
                     extra = ["--module", "modules/issues.json"]
                 elif name == "examples/handoff.jlt":
                     extra = ["--module", "modules/release.json"]

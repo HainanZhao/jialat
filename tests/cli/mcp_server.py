@@ -65,8 +65,12 @@ for line in sys.stdin.buffer:
             result["structuredContent"]["private-marker"] = 42
         elif mode == "sensitive":
             result["structuredContent"]["sum"] = "password=synthetic"
-        elif mode == "error":
+        elif mode.startswith("error"):
             result["isError"] = True
+            if mode == "error-malformed":
+                result["content"] = [None]
+            if mode == "error-sensitive":
+                result["content"][0]["text"] = "password=synthetic"
         elif mode == "input":
             result["resultType"] = "input_required"
         elif mode == "text":
@@ -79,7 +83,9 @@ for line in sys.stdin.buffer:
             time.sleep(30)
     print(json.dumps(packet), flush=True)
     if req["method"] == "tools/call":
-        if mode == "exit":
+        if mode == "error-trailing":
+            print("private-marker", flush=True)
+        if mode in ("exit", "error-exit"):
             sys.exit(1)
         if mode == "linger":
             time.sleep(30)

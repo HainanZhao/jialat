@@ -361,6 +361,33 @@ Run this with the [Issues contract](modules/issues.json), its `--related-binding
 
 The checker validates the callback even for empty arrays. Each item consumes a step and a tool call. Each MCP item also consumes a process launch. The runner prepares the entire group before starting any worker. Empty arrays return an empty array. More than 64 items fail before dispatch. Use `skip` and `take` to page larger lists explicitly. The receipt's `lastParallel` positions correspond to the input items.
 
+### Collect confirmed MCP failures
+
+Ordinary `parallelMap` stops on an error. To keep independent successes, use `match attempt` directly in the callback. Both arms must appear exactly once and produce the same type. The checker verifies them before dispatch, even for an empty batch.
+
+```jialat
+type Lookup = Found(id: int, title: string) | Failed(id: int, code: ErrorCode)
+let ids = [12, 999, 27]
+return ids.parallelMap(4, id => match attempt issues.get(id) {
+  Ok(issue) => Found(id, issue.title)
+  Err(error) => Failed(id, error.code)
+})
+```
+
+The two arms consume the call outcome immediately. Use an ordinary named variant such as `Lookup` to store, pass or return the results. After the workers join, the selected arms run in input order with access to the original item. The same host read classification, grants and budgets apply. Only a direct MCP read supports this syntax.
+
+- `Ok` receives a validated result of the method's declared type.
+- `Err` receives an `Error` with code `ModuleError` and fixed message `MCP tool failed`. This requires a matching complete reply with `isError: true`, nonempty text content, privacy screening, EOF and a clean process exit. JIALAT withholds the provider's message. The error alone does not establish why the lookup failed.
+- A dropped reply, malformed data, privacy refusal, failed verification or exhausted budget stops execution. A terminal worker error prevents all handlers for that group from running. No calls are retried. In `lastParallel`, a collected rejection is `toolError`. A missing reply after dispatch remains `unknown`. Only the most recent group's states are retained.
+
+The [paged example](examples/lookup.jlt) keeps the ordered variants locally, counts successes and returns failed IDs with their codes. With the included demo provider, run it from the repository root.
+
+```sh
+python3 -I -B tools/issues_server.py --related-binding > target/issues-binding.json
+jialat examples/lookup.jlt --module modules/issues.json --mcp target/issues-binding.json \
+  --allow issues.get --parallel-allow issues.get --args '{"ids":[12,999,27]}'
+```
+
 ## Functions and errors
 
 Use `ensure issue.id == id` before acting on a lookup or `ensure status.healthy` after a change. The checker requires a `bool` even in an untaken branch. Both `inspect` and `plan` list distinct possible source lines under `ensureLines`, including checks in called helpers.
@@ -925,8 +952,11 @@ a fixed argument array. The following template shows all five required keys.
   inputs must be named and can appear in any order. Input and output
   schemas must match exactly, including closed objects and field names.
   Documentation annotations and required-field order are ignored.
-- Discovery errors can raise a catchable `ModuleError`. Once JIALAT starts
-  writing a tool call, any failure ends the run, even inside `catch`.
+- Discovery errors can raise a catchable `ModuleError` in a serial call.
+  After dispatch, `catch` cannot recover a failed tool call.
+  [Explicit collection](#collect-confirmed-mcp-failures) in a parallel map
+  can handle a confirmed tool error on a host-approved read.
+  For serial calls, dispatch is recorded as soon as JIALAT starts writing.
   Diagnostics include `"dispatched":true`. A write attempt counts because
   JIALAT cannot prove how much reached the server.
   `"completion":"unknown"` means no matching complete reply was confirmed.

@@ -592,11 +592,20 @@ impl<'a> Checker<'a, '_> {
             .variants
             .get(&ty)
             .context("match requires a variant")?;
+        self.match_arms(&ty, cases, arms, expected)
+    }
+    fn match_arms(
+        &mut self,
+        ty: &str,
+        cases: &crate::syntax::Cases,
+        arms: &[crate::syntax::Arm],
+        expected: Option<&Ty>,
+    ) -> Result<Ty> {
         let mut seen = BTreeSet::new();
         let mut result = expected.cloned();
         for arm in arms {
             ensure!(
-                arm.literal == self.program.records.is_literal(&ty),
+                arm.literal == self.program.records.is_literal(ty),
                 "incorrect pattern for {ty}"
             );
             ensure!(seen.insert(&arm.tag), "duplicate case {}", arm.tag);
@@ -929,6 +938,7 @@ impl<'a> Checker<'a, '_> {
                 result
             }
             Match(subject, arms) => self.match_expr(subject, arms, None)?,
+            Attempt(..) => bail!("match attempt requires a parallelMap callback"),
             Num(_) => Ty::Float,
             Int(_) => {
                 if !self.kernel {
@@ -1199,8 +1209,30 @@ impl<'a> Checker<'a, '_> {
                 let element = self.items(source)?.element()?;
                 self.expect(workers, &Ty::Int)?;
                 self.bind(name, element)?;
-                let output = self.expr(body, false)?;
-                self.parallel_method(body)?;
+                let output = if let Attempt(call, arms) = body.as_ref() {
+                    ensure!(
+                        matches!(call.as_ref(), ModuleCall(..)),
+                        "match attempt expects a direct MCP read"
+                    );
+                    let success = self.expr(call, true)?;
+                    self.parallel_method(call)?;
+                    let cases = BTreeMap::from([
+                        ("Ok".into(), vec![("value".into(), success)]),
+                        (
+                            "Err".into(),
+                            vec![("error".into(), Ty::Record("Error".into()))],
+                        ),
+                    ]);
+                    self.match_arms("Result<T>", &cases, arms, None)?
+                } else {
+                    let output = self.expr(body, false)?;
+                    self.parallel_method(body)?;
+                    output
+                };
+                ensure!(
+                    !output.contains_search(),
+                    "loop over the search, or use count()"
+                );
                 self.names.remove(name);
                 output.list()
             }

@@ -1,6 +1,8 @@
 use super::{repository, Data, Host, Trace};
 use crate::{
-    check, json, limits, module, parallel, privacy,
+    check, json, limits,
+    mcp::Reply,
+    module, parallel, privacy,
     syntax::{Arguments, Expr, ReadCall, Records, Ty},
     toolkit,
 };
@@ -62,7 +64,11 @@ impl Host<'_> {
             origins.insert(key.clone(), job.origin());
             jobs.push(job);
         }
-        let results = self.run_jobs(&jobs, self.grants.workers.unwrap_or(4))?;
+        let results = self.run_jobs(
+            &jobs,
+            self.grants.workers.unwrap_or(4),
+            Reply::require_value,
+        )?;
         let obj = fields
             .iter()
             .zip(results)
@@ -86,16 +92,45 @@ impl Host<'_> {
             values.len() <= 64,
             "parallelMap accepts up to 64 items per group"
         );
+        let (call, handlers) = match body {
+            Expr::Attempt(call, arms) => (call.as_ref(), Some(arms)),
+            _ => (body, None),
+        };
         let mut jobs = Vec::with_capacity(values.len());
         for i in 0..values.len() {
             self.tick()?;
             self.env.insert(name, values.at(i)?);
-            let job = self.prepare_job(body);
+            let job = self.prepare_job(call);
             self.env.remove(name);
             jobs.push(job?);
         }
         let limit = (workers as usize).min(self.grants.workers.unwrap_or(4));
-        let rows = self.run_jobs(&jobs, limit)?;
+        if let Some(arms) = handlers {
+            // Join the entire group before evaluating any user expression.
+            // A terminal failure prevents every handler from running.
+            let replies = self.run_jobs(&jobs, limit, Ok)?;
+            return Data::list(replies.into_iter().enumerate().map(|(i, reply)| {
+                let (tag, payload) = match reply {
+                    Reply::Value(value) => ("Ok", value),
+                    Reply::ToolError => (
+                        "Err",
+                        json!({"code":"ModuleError","message":"MCP tool failed"}),
+                    ),
+                };
+                let arm = arms
+                    .iter()
+                    .find(|arm| arm.tag == tag)
+                    .context("missing result case")?;
+                let binding = &arm.names[0];
+                self.env.insert(name, values.at(i)?);
+                self.env.insert(binding, payload.into());
+                let result = self.eval(&arm.value);
+                self.env.remove(binding);
+                self.env.remove(name);
+                result
+            }));
+        }
+        let rows = self.run_jobs(&jobs, limit, Reply::require_value)?;
         let origins = Trace::items(jobs.iter().map(Job::origin).collect());
         Ok(Data::tagged(Value::Array(rows), origins))
     }
@@ -127,7 +162,12 @@ impl Host<'_> {
         })
     }
 
-    fn run_jobs(&mut self, jobs: &[Job<'_>], workers: usize) -> Result<Vec<Value>> {
+    fn run_jobs<T: Send>(
+        &mut self,
+        jobs: &[Job<'_>],
+        workers: usize,
+        resolve: impl Fn(Reply) -> Result<T> + Sync,
+    ) -> Result<Vec<T>> {
         let launches = jobs
             .iter()
             .filter(|job| matches!(job, Job::Module(..)))
@@ -147,36 +187,47 @@ impl Host<'_> {
         let pinned = self.grants.pinned.as_ref();
         let web = self.grants.web.as_ref();
         let mcp = self.grants.mcp.as_ref();
-        let results = parallel::run(jobs.len(), workers, |index, call| match &jobs[index] {
-            Job::File(path, ty) => {
-                let doc =
-                    repository::read_file(root.context("missing repository grant")?, pinned, path)?;
-                match ty {
-                    Some(ty) => decode(records, ty, doc["text"].as_str().unwrap()),
-                    None => Ok(doc),
+        let results = parallel::run(jobs.len(), workers, |index, call| {
+            let value = match &jobs[index] {
+                Job::File(path, ty) => {
+                    let doc = repository::read_file(
+                        root.context("missing repository grant")?,
+                        pinned,
+                        path,
+                    )?;
+                    match ty {
+                        Some(ty) => decode(records, ty, doc["text"].as_str().unwrap()),
+                        None => Ok(doc),
+                    }
                 }
-            }
-            Job::Web(route, ty) => {
-                let text = web
-                    .context("missing web grant")?
-                    .parallel_read(route, call)?;
-                match ty {
-                    Some(ty) => decode(records, ty, &text),
-                    None => Ok(Value::String(text)),
+                Job::Web(route, ty) => {
+                    let text = web
+                        .context("missing web grant")?
+                        .parallel_read(route, call)?;
+                    match ty {
+                        Some(ty) => decode(records, ty, &text),
+                        None => Ok(Value::String(text)),
+                    }
                 }
-            }
-            Job::Module(op, spec, inputs) => {
-                let mut value = mcp.context("missing module grant")?.call(
-                    op,
-                    spec,
-                    inputs.clone(),
-                    Some(call.clone()),
-                )?;
-                privacy::external_value(&value)?;
-                check::validate(records, &spec.result, &mut value, "module response")
-                    .map_err(|_| anyhow::anyhow!("invalid module result shape"))?;
-                Ok(value)
-            }
+                Job::Module(op, spec, inputs) => {
+                    let reply = mcp.context("missing module grant")?.call(
+                        op,
+                        spec,
+                        inputs.clone(),
+                        Some(call.clone()),
+                    )?;
+                    let Reply::Value(mut value) = reply else {
+                        let result = resolve(Reply::ToolError)?;
+                        call.tool_error();
+                        return Ok(result);
+                    };
+                    privacy::external_value(&value)?;
+                    check::validate(records, &spec.result, &mut value, "module response")
+                        .map_err(|_| anyhow::anyhow!("invalid module result shape"))?;
+                    Ok(value)
+                }
+            }?;
+            resolve(Reply::Value(value))
         });
         for job in jobs.iter().take(parallel::started()) {
             let (owner, op) = match job {

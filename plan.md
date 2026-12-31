@@ -8,13 +8,13 @@ An agent should be able to discover a few tools, compose a task, verify the outc
 
 - [x] **Success conditions.** Check `ensure` operands before execution. Expose possible lines in inspection and plans. Stop on false even through a caller's catch. Record counts and the failing line without recording inputs. Exercise skipped branches, loops and writes on both sides of a check.
 - [x] **Effect contracts.** Report [host-reviewed effects](runtime.md#effect-contracts) through helpers and modules. Treat unknown provider behavior conservatively. Reject concurrent MCP calls without a read declaration and both grants before dispatch. A repeatability declaration alone never authorizes replay.
-- [ ] **First-class results.** Add a checked result type and an explicit way to collect recoverable failures in `parallelMap`. Require exhaustive handling. Preserve input order and distinguish success, known failure, cancellation and unknown completion. Keep unknown completion terminal with receipt evidence. Never turn permission, privacy, verification or budget failures into ordinary values.
+- [x] **Typed MCP batch results.** Use [exhaustive result handling](runtime.md#collect-confirmed-mcp-failures) in `parallelMap` and named variants for stored results. Preserve input order and distinguish success, confirmed tool failure, cancellation and unknown completion. Keep uncertain completion terminal with receipt evidence.
 - [ ] **Bounded streams and pagination.** Process logs incrementally and follow typed API cursors under byte, item, page, call and time limits. Detect repeated cursors. Return explicit incomplete status and safe continuation information or fail. Compare peak memory and ordered results against a reference scan.
 - [ ] **Discovery by intent.** Extend catalog and signature lookup to rank allowed tools by task description. Return a small set of signatures, effects and required grants. Test ambiguous names and denied methods in a 100-tool catalog and measure tokens through the first correct run.
 
-### Next fixture for first-class results
+### Regression cases for batch results
 
-Use the local issue provider and run a batch with one worker first, then with multiple workers. Keep ordinary `parallelMap` fail-fast. Make collection explicit.
+The [MCP tests](tests/cli/mcp.rs) exercise single-worker and concurrent batches. Ordinary `parallelMap` remains fail-fast.
 
 | Case | Expected behavior |
 | --- | --- |
