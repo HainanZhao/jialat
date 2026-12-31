@@ -820,6 +820,7 @@ fn approvals_bind_the_invocation_and_resume_never_runs_again() {
     ];
     let plan = invoke(&[&["plan", "-"][..], &flags].concat(), script, true);
     assert_eq!(plan["effects"]["out.create"], "change");
+    assert_eq!(plan["effectContracts"]["out.create"], "change");
     assert!(!ws.0.join("once.txt").exists());
     assert_eq!(fs::read_dir(&log.0).unwrap().count(), 0);
     let id = plan["planId"].as_str().unwrap();

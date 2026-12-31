@@ -38,6 +38,42 @@ pub enum Effect {
     Contact,
 }
 
+// The transport effect (e.g. contact) remains visible even for a reviewed read.
+// Repeatability describes side effects, never a grant to replay a request.
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EffectContract {
+    #[default]
+    Unknown,
+    Read,
+    RepeatableRead,
+    Change,
+}
+
+impl EffectContract {
+    pub fn is_read(self) -> bool {
+        matches!(self, Self::Read | Self::RepeatableRead)
+    }
+}
+
+pub fn effect_contracts<'a>(
+    required: &'a crate::permissions::Policy,
+    binding: Option<&crate::mcp::Binding>,
+) -> BTreeMap<&'a str, EffectContract> {
+    required
+        .iter()
+        .map(|key| {
+            let contract = match by_permission(key).map(|m| m.effect) {
+                Some(Effect::Pure | Effect::Read) => EffectContract::RepeatableRead,
+                Some(Effect::Change) => EffectContract::Change,
+                Some(Effect::Run | Effect::Contact) => EffectContract::Unknown,
+                None => binding.map(|b| b.effect(key)).unwrap_or_default(),
+            };
+            (key.as_str(), contract)
+        })
+        .collect()
+}
+
 impl Effect {
     pub const fn name(self) -> &'static str {
         match self {

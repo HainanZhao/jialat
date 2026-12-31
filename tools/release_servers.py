@@ -66,6 +66,7 @@ if __name__ == "__main__":
     elif sys.argv[1:] == ["--binding"]:
         contract = (HERE.parents[1] / "modules/release.json").read_bytes()
         print(json.dumps(dict(moduleHash="sha256:" + hashlib.sha256(contract).hexdigest(),
-                              protocolVersion=VERSION, providers=routes()["providers"])))
+                              protocolVersion=VERSION, providers=routes()["providers"],
+                              effects=dict(issue="read", owner="read", builds="read"))))
     else:
         serve(sys.argv[1])

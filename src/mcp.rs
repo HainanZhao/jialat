@@ -1,7 +1,9 @@
 // A fresh stdio process per public call. Never replay a tool request or
 // return provider text, stderr, schema descriptions or RPC error payloads.
 use crate::{
-    adapters, limits,
+    adapters,
+    catalog::EffectContract,
+    limits,
     module::{self, Method, Module},
     permissions::Policy,
     process,
@@ -22,6 +24,7 @@ pub use import::import;
 
 pub struct Binding {
     pub(crate) binding_hash: String,
+    effects: BTreeMap<String, EffectContract>,
     providers: Vec<Provider>,
     timeout: u64,
 }
@@ -35,7 +38,10 @@ struct Provider {
 impl Binding {
     pub fn load(contract: &Module, path: &str, required: &Policy, timeout: u64) -> Result<Self> {
         ensure!((1..=600000).contains(&timeout), "invalid MCP timeout");
-        let (v, binding_hash) = module::read(path)?;
+        let (mut v, binding_hash) = module::read(path)?;
+        // Read annotations only from the host binding, never from discovery.
+        // The hash above covers the original bytes, including these annotations.
+        let annotations = v.as_object_mut().and_then(|obj| obj.remove("effects"));
         let mut providers = Vec::new();
         if let Some(list) = v.get("providers") {
             module::closed(&v, &["moduleHash", "protocolVersion", "providers"])?;
@@ -75,11 +81,33 @@ impl Binding {
                 "missing approved MCP route"
             );
         }
+        let mut effects = BTreeMap::new();
+        if let Some(annotations) = annotations {
+            for (method, value) in annotations
+                .as_object()
+                .context("expected MCP effects object")?
+            {
+                ensure!(
+                    providers.iter().any(|p| p.tools.contains_key(method)),
+                    "MCP effect requires a bound route"
+                );
+                ensure!(value.is_string(), "expected MCP effect string");
+                let effect = serde_json::from_value(value.clone()).map_err(|_| {
+                    anyhow::anyhow!("expected read, repeatableRead, change or unknown MCP effect")
+                })?;
+                effects.insert(format!("{}.{method}", contract.alias), effect);
+            }
+        }
         Ok(Self {
             binding_hash,
+            effects,
             providers,
             timeout,
         })
+    }
+
+    pub fn effect(&self, key: &str) -> EffectContract {
+        self.effects.get(key).copied().unwrap_or_default()
     }
 
     pub fn programs(&self) -> impl Iterator<Item = &str> {

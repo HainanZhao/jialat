@@ -74,7 +74,7 @@ Maintaining several execution paths means testing equivalent bounds, overflow, f
 | JIALAT calls providers | A host selects routes and [imports schemas](../src/mcp/import.rs) using discovery only. One reviewed typed contract can span multiple providers. The [client](../src/mcp.rs) starts a fresh stdio process per call, checks the live schema, dispatches once and validates the structured reply. Fresh processes cost startup time and keep provider state out of the next call. |
 | An agent calls JIALAT | The [stdio server](../src/server.rs) owns the workspace, allow list and limits. It retains pending plans per connection and launches a fresh isolated child for execution. An optional [publication host](../src/control/publication.rs) can write one complete, screened JSON result to a fixed destination and expose its receipt. |
 
-The built-in server exposes a restricted read profile. Use the host-controlled CLI for a script that calls external MCP providers. The provider contract describes data shapes. A host must separately decide which providers to trust and which methods can safely overlap. [Client setup and request flow](../integrations/README.md)
+The built-in server exposes a restricted read profile. Use the host-controlled CLI for a script that calls external MCP providers. The provider contract describes data shapes. The host records [effect contracts](../runtime.md#effect-contracts) in the approval-bound configuration. Only host-classified reads qualify for concurrent MCP dispatch. Provider discovery cannot grant that authority. [Client setup and request flow](../integrations/README.md)
 
 ### Explicit concurrency
 

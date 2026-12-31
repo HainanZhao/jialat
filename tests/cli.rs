@@ -1601,6 +1601,10 @@ fn permissions_constrain_helpers_and_cannot_grant_host_access() {
     ];
     let report = invoke(&inspect, src, true);
     assert_eq!(
+        report["effectContracts"],
+        json!({"repo.files":"repeatableRead"})
+    );
+    assert_eq!(
         report["permissions"],
         json!({"required":["repo.files"],"declared":["repo.files"],"unused":[]})
     );

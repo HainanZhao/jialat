@@ -18,6 +18,7 @@ def binding(related=False):
     return dict(moduleHash="sha256:" + hashlib.sha256(contract).hexdigest(),
                 protocolVersion=VERSION, program=sys.executable,
                 args=["-I", "-B", str(HERE)],
+                effects=({"get": "read", "search": "read"} if related else {"search": "read"}),
                 tools=({"get": "get_issue", "search": "search_issues"}
                        if related else {"search": "search_issues"}))
 

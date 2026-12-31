@@ -46,7 +46,7 @@ jialat examples/handoff.jlt --module modules/release.json --mcp target/handoff.j
   --parallel-allow release.owner,release.builds --args '{"id":12}'
 ```
 
-Add `--max-workers 1` to run the same three calls sequentially. The [integration tests](tests/cli/mcp.rs) check both modes and exercise selective discovery from a 100-method catalog.
+The demo binding declares the methods as reads. For your own providers, [classify their effects](runtime.md#effect-contracts) in the host binding. A missing or mutating classification on either concurrent call stops the whole script before the issue lookup. Add `--max-workers 1` to run the same three calls sequentially. The [integration tests](tests/cli/mcp.rs) check both modes and exercise selective discovery from a 100-method catalog.
 
 When one tool returns a list, [`parallelMap`](runtime.md#map-a-list-of-independent-reads) can run a lookup for each item. For example, `ids.parallelMap(4, id => release.issue(id))` fetches up to four issues at a time and preserves their order.
 

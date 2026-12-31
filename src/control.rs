@@ -259,6 +259,10 @@ impl Plan {
             "outputBytes":bytes,"deadlineMs":opts.get("--deadline-ms").and_then(|v|v.parse::<u64>().ok()),
             "memoryMiB":opts.get("--max-memory-mib").and_then(|v|v.parse::<u64>().ok())}});
         let mut report = report;
+        if !required.is_empty() {
+            report["effectContracts"] =
+                json!(catalog::effect_contracts(required, grants.mcp.as_ref()));
+        }
         if !grants.parallel.is_empty() {
             report["parallel"] = json!(grants.parallel);
             report["limits"]["workers"] = json!(grants.workers.unwrap_or(4));

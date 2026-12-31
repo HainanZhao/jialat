@@ -314,6 +314,21 @@ return [p.name for p in products if p.stock == 0]
 
 The experimental client sends GET requests to HTTPS or loopback HTTP URLs, disables redirects and proxies, and accepts status 200 only. Each response is limited to 1 MiB with a default 30-second timeout per request. Use `--timeout-ms` and `--deadline-ms` for tighter limits. Use trusted routes. The isolated read-only profile excludes HTTP and standard input.
 
+## Effect contracts
+
+`inspect` lists reachable operations under `effectContracts`, including calls through helpers. Offline inspection treats MCP methods as `unknown`. A host-bound `plan` resolves their classifications from the optional top-level `effects` object in the execution binding. The plan still reports MCP contact under `effects`. Changing the binding invalidates approval.
+
+| Binding value | Host assessment | Eligible for concurrent MCP use |
+| --- | --- | --- |
+| `unknown` or omitted | No assurance about side effects | No |
+| `change` | May mutate state | No |
+| `read` | Reads state, no repeatability promise | Yes |
+| `repeatableRead` | Repeating a read is safe, though data can change | Yes |
+
+For example, add `"effects":{"get":"read","search":"read"}` alongside `providers` or `tools`. Use local route names. An unbound name or invalid classification fails authorization. The host reviews these properties independently of schema discovery. JIALAT checks the declaration and grants before any call, but cannot prove a provider obeys its declaration. No classification grants access, retries or replay after a lost reply.
+
+Built-in reads are classified as `repeatableRead`, writes as `change`, and process execution and external contacts as `unknown`. Built-in concurrency is restricted separately to the supported operations below.
+
 ## Parallel reads
 
 Use `parallel` for independent calls. Each field has its own checked result type. The script resumes with one record when every field succeeds. Try the [triage example](examples/triage.jlt) with `jialat examples/triage.jlt --root examples --allow repo.read`.
@@ -328,7 +343,7 @@ return { guideLines: docs.guide.text.lines().count(), planLines: docs.plan.text.
 
 - Use 1 to 16 named calls to `repo.read`, `repo.json<T>`, `web.read`, `web.json<T>` or a host-approved module method. Pass literals, locals or their fields. Compute other arguments before the block. For tasks with explicit handles use `try parallel { ... }`. Scripts use implicit propagation.
 - The direct runner joins up to four worker threads by default. `--max-workers N` sets the block limit from 1 to 8 and also caps `web.fetchAll`. The isolated runner currently rejects parallel blocks at authorization. Execution shares the process deadline, peak memory and call budgets. The runtime checks the whole block's call and child-process allowance before starting any worker.
-- For MCP, include each concurrent method in both `--allow` and `--parallel-allow`. The host should select independent, read-only operations. The module contract describes data types and the provider controls its effects. `inspect` and `plan` list concurrent operations in `parallel`.
+- For MCP, declare each independent concurrent method as `read` or `repeatableRead` in the host binding and include it in both `--allow` and `--parallel-allow`. This applies even with one worker. Older bindings still work for serial statements. `inspect` and `plan` list concurrent operations in `parallel`.
 - On failure the runner cancels queued work, blocks further dispatch after discovery and joins outstanding calls. In-flight reads may run until their timeout or the shared deadline. A failed block stops execution without returning partial values or automatically retrying. The diagnostic's `parallel` array and a journal receipt's `lastParallel` describe the most recent group in source order. For `web.fetchAll`, positions follow the input routes.
 - `completed` means the call returned successfully. `failed` indicates a local failure, `cancelled` means the request did not start or dispatch, `unknown` indicates an unconfirmed request and `discarded` means a response arrived but failed validation or completion checks. A watchdog interruption can also report `pending`, `running` or `replied`. Reconcile uncertain effects with the provider. An abrupt process exit can leave just the original journal reservation.
 
@@ -874,7 +889,8 @@ a fixed argument array. The following template shows all five required keys.
   "protocolVersion": "2026-07-28",
   "program": "/absolute/path/to/provider",
   "args": [],
-  "tools": {"search": "search_issues"}
+  "tools": {"search": "search_issues"},
+  "effects": {"search": "read"}
 }
 ```
 
@@ -883,7 +899,7 @@ a fixed argument array. The following template shows all five required keys.
   agent-writable directories. Never generate approvals from untrusted data.
   The contract cannot set a command, arguments or provider target.
 - A module can declare up to 256 methods. To use several providers, keep
-  `moduleHash` and `protocolVersion` at the top level and replace the other
+  `moduleHash`, `protocolVersion` and optional `effects` at the top level and replace the other
   fields with a `providers` array of up to 128 objects. Each object contains
   `program`, `args` and `tools` as above. Every required method must have
   exactly one route before execution. The [related issue example](examples/related.jlt)

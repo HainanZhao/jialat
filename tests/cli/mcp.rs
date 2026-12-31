@@ -45,7 +45,9 @@ fn handoff_imports_only_selected_schemas_then_calls_three_services() {
     let hash = run(&["tools", "--module", module])["module"]["hash"].clone();
     ws.write(
         "binding.json",
-        json!({"moduleHash":hash,"protocolVersion":"2026-07-28","providers":providers}).to_string(),
+        json!({"moduleHash":hash,"protocolVersion":"2026-07-28","providers":providers,
+               "effects":{"owner":"read","builds":"read"}})
+        .to_string(),
     );
     let binding = ws.0.join("binding.json");
     let args = [
@@ -152,14 +154,41 @@ fn compose_two_providers_from_a_hundred_method_catalog() {
     ];
     invoke(&flags, pipeline, false);
     assert!(!log.exists());
+    let granted = [&flags[..], &["--parallel-allow", "issues.get"]].concat();
+    let plan_flags = [&["plan"][..], &granted[1..]].concat();
+    for effects in [
+        None,
+        Some(json!({"get":"unknown"})),
+        Some(json!({"get":"change"})),
+        Some(json!({"get":"raed"})),
+        Some(json!({"get":"read","other0":"read"})),
+    ] {
+        if let Some(effects) = effects {
+            config["effects"] = effects;
+        }
+        ws.write("binding.json", config.to_string());
+        for args in [&granted, &plan_flags] {
+            let error = invoke(args, pipeline, false);
+            assert_eq!(error["phase"], "authorize", "{error}");
+        }
+        assert!(!log.exists());
+    }
+    config["effects"] = json!({"get":"repeatableRead","search":"read"});
+    ws.write("binding.json", config.to_string());
+    let plan = invoke(&plan_flags, pipeline, true);
     assert_eq!(
-        invoke(
-            &[&flags[..], &["--parallel-allow", "issues.get"]].concat(),
-            pipeline,
-            true
-        ),
-        json!([12, 27])
+        plan["effectContracts"],
+        json!({"issues.get":"repeatableRead","issues.search":"read"})
     );
+    assert_eq!(plan["effects"]["issues.get"], "contact");
+    config["effects"]["get"] = json!("read");
+    ws.write("binding.json", config.to_string());
+    assert_ne!(
+        invoke(&plan_flags, pipeline, true)["planId"],
+        plan["planId"]
+    );
+    assert!(!log.exists());
+    assert_eq!(invoke(&granted, pipeline, true), json!([12, 27]));
     assert_eq!(
         fs::read_to_string(&log).unwrap(),
         "search_issues\nget_issue\nget_issue\n"
@@ -206,6 +235,7 @@ fn module_contracts_are_offline_typed_and_collision_checked() {
         true,
     );
     assert_eq!(alias["permissions"]["required"], json!(["issues.get"]));
+    assert_eq!(alias["effectContracts"], json!({"issues.get":"unknown"}));
     invoke(
         &["inspect", "-", "--module", "modules/issues.json"],
         "type Issue = { admin: bool }\nreturn 1",
@@ -252,6 +282,9 @@ fn native_mcp_checks_grants_schemas_and_completion_without_disclosing_provider_l
         let _ = fs::remove_file(&marker);
         let mut binding = json!({"moduleHash":hash,"program":python,"protocolVersion":"2026-07-28",
             "args":["-I","-B",server,mode,marker],"tools":{"add":"add_numbers"}});
+        if mode.starts_with("parallel") {
+            binding["effects"] = json!({"add":"repeatableRead"});
+        }
         if mode == "hash" {
             binding["moduleHash"] = json!("changed");
         }

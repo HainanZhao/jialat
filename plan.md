@@ -7,12 +7,23 @@ An agent should be able to discover a few tools, compose a task, verify the outc
 ## P0 · Make one script dependable
 
 - [x] **Success conditions.** Check `ensure` operands before execution. Expose possible lines in inspection and plans. Stop on false even through a caller's catch. Record counts and the failing line without recording inputs. Exercise skipped branches, loops and writes on both sides of a check.
-- [ ] **Effect contracts.** Extend the current grant and effect reports with host-verified read, mutation and repeatability information through helpers and modules. Treat unknown provider behavior conservatively. Reject unsafe parallel operations before dispatch. A repeatability declaration alone never authorizes replay.
+- [x] **Effect contracts.** Report [host-reviewed effects](runtime.md#effect-contracts) through helpers and modules. Treat unknown provider behavior conservatively. Reject concurrent MCP calls without a read declaration and both grants before dispatch. A repeatability declaration alone never authorizes replay.
 - [ ] **First-class results.** Add a checked result type and an explicit way to collect recoverable failures in `parallelMap`. Require exhaustive handling. Preserve input order and distinguish success, known failure, cancellation and unknown completion. Keep unknown completion terminal with receipt evidence. Never turn permission, privacy, verification or budget failures into ordinary values.
 - [ ] **Bounded streams and pagination.** Process logs incrementally and follow typed API cursors under byte, item, page, call and time limits. Detect repeated cursors. Return explicit incomplete status and safe continuation information or fail. Compare peak memory and ordered results against a reference scan.
 - [ ] **Discovery by intent.** Extend catalog and signature lookup to rank allowed tools by task description. Return a small set of signatures, effects and required grants. Test ambiguous names and denied methods in a 100-tool catalog and measure tokens through the first correct run.
 
-Build effect contracts next so the result collector knows which failures it can safely expose. Test a batch with a missing issue and a dropped provider reply. The agent must see the difference and the provider must see no duplicate call.
+### Next fixture for first-class results
+
+Use the local issue provider and run a batch with one worker first, then with multiple workers. Keep ordinary `parallelMap` fail-fast. Make collection explicit.
+
+| Case | Expected behavior |
+| --- | --- |
+| Existing, missing, existing issue | Keep three ordered results. Expose a typed failure for the missing issue only after a valid error reply and clean provider exit. Withhold provider text. |
+| Provider drops a reply after dispatch | Stop, mark that call unknown and report any cancelled siblings. No catch, loop or resume can issue the call again. |
+| Malformed reply, trailing output or blocked content | Stop without exposing the payload or converting it to a recoverable missing issue. |
+| Unhandled failed element | Reject the script before dispatch. Check the provider log for zero calls. |
+
+Compare the provider log with the receipt for every case. Each dispatched input should appear exactly once.
 
 ## P1 · Reuse and verify tasks
 

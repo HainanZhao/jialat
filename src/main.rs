@@ -98,7 +98,7 @@ tool.capture and output.read require explicit --allow, --tool-cwd DIR,
 --max-memory-mib N stops runs over a peak resident memory threshold (macOS, Linux, Windows).
 --max-calls N caps granted methods (default 10000).
 --max-workers N caps concurrent reads (1 to 8, default 4 for parallel blocks).
---parallel-allow LIST permits concurrent use of specific granted MCP methods.
+--parallel-allow LIST permits concurrent use of host-declared MCP reads.
 --max-processes N caps external launches (default 128).
 --max-steps N limits loop iterations and helper calls (default 1000000).
 --compact renders repeated records as a table.
@@ -574,6 +574,9 @@ fn dispatch(
             "permissions":{"declared":declared,"required":required,"unused":declared.map(|keys| keys.difference(&required).collect::<Vec<_>>())},
             "inputs":params,"returns":result.name(),"defaults":entry.defaults,"needs":needs,"uses":contract.uses,
             "throws":contract.errors,"kernels":contract.kernels,"interpreted":contract.interpreted});
+        if !required.is_empty() {
+            report["effectContracts"] = json!(catalog::effect_contracts(&required, None));
+        }
         if !contract.ensure_lines.is_empty() {
             report["ensureLines"] = json!(contract.ensure_lines);
         }
@@ -663,12 +666,19 @@ fn dispatch(
         {
             require("--reviewed")?;
         }
-        grants.mcp = Some(mcp::Binding::load(
+        let binding = mcp::Binding::load(
             m,
             require("--mcp")?,
             &required,
             get("--timeout-ms").unwrap_or("30000").parse()?,
-        )?);
+        )?;
+        for key in &contract.parallel {
+            if catalog::by_permission(key).is_none() {
+                ensure!(binding.effect(key).is_read(),
+                    "concurrent MCP call requires a host binding effect of read or repeatableRead for {key}");
+            }
+        }
+        grants.mcp = Some(binding);
     } else {
         ensure!(get("--mcp").is_none(), "unused --mcp binding");
     }
