@@ -2169,6 +2169,8 @@ fn runnable_examples_have_exact_headers_and_matching_schemas() {
             let mut args = vec![cmd, relative.as_str(), "--require-permissions"];
             if matches!(file, "issues.jlt" | "related.jlt") {
                 args.extend(["--module", "modules/issues.json"]);
+            } else if file == "handoff.jlt" {
+                args.extend(["--module", "modules/release.json"]);
             }
             run(&args)
         };

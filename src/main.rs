@@ -43,6 +43,7 @@ const HELP: &str = r#"JIALAT 0.2 — typed tasks, system toolkit and numeric JIT
   jialat tools --index [HANDLE,...]    list method names only
   jialat tools --index --allow LIST    show only granted methods and pure operations
   jialat mcp --root DIR --allow LIST [limits]   serve isolated reads over stdio
+  jialat mcp import ROUTES.json   discover a typed contract from trusted stdio providers
   jialat tools [HANDLE[.METHOD],...]   use a type name for its fields
   jialat plan FILE --allow LIST [--journal DIR] [run options]
   jialat journal init DIR              create a new private journal directory
@@ -166,6 +167,13 @@ fn execute(phase: &mut &'static str, session: &mut control::Session) -> Result<O
             return Ok(None);
         }
         "mcp" => {
+            if let [verb, path] = args.as_slice() {
+                if verb == "import" {
+                    *phase = "module";
+                    session.bytes = 65535;
+                    return Ok(Some(mcp::import(path)?));
+                }
+            }
             server::serve(&args.collect::<Vec<_>>())?;
             return Ok(None);
         }

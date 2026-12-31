@@ -6,44 +6,49 @@
 
 JIALAT is a statically typed scripting language for AI agents. An agent can look up the signatures it needs, compose calls across MCP providers, and send the script to JIALAT once. The runtime passes results between tools, runs the loops and filters, and returns just the answer to the model.
 
-## One agent request, two MCP calls, one answer
+## One script across three MCP servers
 
-“Which other open issues affect the same component as #12?”
+“Who owns issue #12, and which builds for that component failed?”
 
-In this [issue tracker](tools/issues_server.py), titles start with the component name. The agent needs the title of #12 to form its search. With separate tool calls, the model sees the issue, writes the search, reads the matches and filters them. With JIALAT, it can express that dependency up front.
+An agent could fetch the issue, read its title, query the team directory, then pull the build history and sift through the results. With JIALAT, the agent submits [one script](examples/handoff.jlt). The issue lookup runs first. As soon as the component is known, the directory and CI lookups run together.
 
 ```jialat
-permissions { issues.get, issues.search }
+permissions { release.issue, release.owner, release.builds }
 
-task related(id: int) {
-  let issue = issues.get(id)
+task handoff(id: int) {
+  let issue = release.issue(id)
   let component = issue.title.words()[0]
-  let matches = issues.search(component)
-  return [m.id for m in matches if m.open and m.id != id]
+  let info = parallel {
+    team: release.owner(component),
+    runs: release.builds(component)
+  }
+  let failed = [run.id for run in info.runs if not run.passed]
+  return { id, team: info.team.name, failed }
 }
 ```
 
-JIALAT reads #12, searches for `Parser`, drops the original issue and a closed match, and returns **`[27]`**. Both tool calls run. The intermediate records stay out of the model's context. The search provider receives only the component name.
+The demo tracker prefixes each title with its component. JIALAT passes just `Parser` to the other two services. The model gets one answer.
 
-**Try it locally.** From a trusted checkout, generate a binding for the included Python demo provider and run the [saved script](examples/related.jlt). The demo works offline.
+```json
+{"failed":[82],"id":12,"team":"compiler"}
+```
+
+All three tool calls still happen. The issue details, build history and intermediate tool replies stay out of the conversation.
+
+**Try it offline.** From a trusted checkout after building JIALAT, generate a binding for the included Python demo servers and run the script.
 
 ```sh
-python3 -I -B tools/issues_server.py --related-binding > target/related-binding.json
-jialat examples/related.jlt --module modules/issues.json --mcp target/related-binding.json --allow issues.get,issues.search --args '{"id":12}'
+python3 -I -B tools/release_servers.py --binding > target/handoff.json
+jialat examples/handoff.jlt --module modules/release.json --mcp target/handoff.json \
+  --allow release.issue,release.owner,release.builds \
+  --parallel-allow release.owner,release.builds --args '{"id":12}'
 ```
 
-- **Discover selectively.** `jialat tools --index --module modules/issues.json` lists names. Ask for `issues.get` to see its signature and record fields.
-- **Check before calling.** `jialat inspect examples/related.jlt --module modules/issues.json` infers the result and required operations offline. A misspelled field or denied operation stops the script before the first provider starts.
-- **Control access.** The host binds methods to trusted providers and grants only the operations the task needs. [See the MCP execution model](runtime.md#call-an-mcp-tool).
+Add `--max-workers 1` to run the same three calls sequentially. The [integration tests](tests/cli/mcp.rs) check both modes and exercise selective discovery from a 100-method catalog.
 
-The demo uses two methods on one local provider. The [100-method integration test](tests/cli/mcp.rs) routes those methods to separate provider processes and checks the call log. Each call starts a fresh process and performs discovery. The saving comes from keeping intermediate replies out of the conversation.
-
-**Independent reads can run together.** With the same binding, an agent can fetch two issues in a [parallel block](runtime.md#parallel-reads). The host approves concurrent calls with `--allow issues.get --parallel-allow issues.get`.
-
-```jialat
-let pair = parallel { first: issues.get(12), second: issues.get(27) }
-return [pair.first.title, pair.second.title]
-```
+- **Connect your tools.** The host selects the routes. [Import their schemas](runtime.md#import-an-mcp-contract) into one typed contract. Each call starts a fresh stdio process and checks its live schema.
+- **Discover selectively.** `jialat tools --index --module modules/release.json` lists names. Request `release.builds` to see one signature and its record fields.
+- **Check before calling.** `jialat inspect examples/handoff.jlt --module modules/release.json` reports the result type, permissions and concurrent operations offline. The runner checks every required grant before starting any provider.
 
 Run `.jlt` files directly on Linux, macOS and Windows. The built-in JIT compiles eligible loops. For jobs that change state, the host can approve a plan and keep a receipt so another agent can recover the outcome after a disconnect.
 
@@ -220,6 +225,7 @@ The last command returns `55.0`, the total milliseconds over the limit. On Windo
 | Read more of a build log without running the build again | `output.read(51, 20)` | [Retained output](runtime.md#read-saved-command-output) |
 | Call an approved MCP tool and keep only the fields you need | [issues.jlt](examples/issues.jlt) | [MCP tools](runtime.md#call-an-mcp-tool) |
 | Feed one MCP result into another tool | [related.jlt](examples/related.jlt) | [Provider bindings](runtime.md#call-an-mcp-tool) |
+| Combine an issue tracker, team directory and CI | [handoff.jlt](examples/handoff.jlt) | [Parallel reads](runtime.md#parallel-reads) |
 | Summarize GitHub Actions runs from a pipe | [recent-ci.jlt](tools/recent-ci.jlt) | [Typed input](runtime.md#piped-input) |
 
 See all [examples](examples).

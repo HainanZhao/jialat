@@ -1,0 +1,1 @@
+{"methods":{"builds":{"inputs":{"component":"string"},"returns":"McpRow3[]"},"issue":{"inputs":{"id":"int"},"returns":"McpRow1"},"owner":{"inputs":{"component":"string"},"returns":"McpRow2"}},"name":"Release","types":{"McpRow1":{"id":"int","open":"bool","title":"string"},"McpRow2":{"name":"string"},"McpRow3":{"id":"int","passed":"bool"}},"version":"1.0.0"}

@@ -63,6 +63,19 @@ def check(binary, node, root):
     related = script("related", "--module", EXAMPLES.parent / "modules/issues.json",
                      "--mcp", binding, "--allow", "issues.get,issues.search", args={"id": 12})
     require(related == [27], "MCP composition")
+    servers = EXAMPLES.parent / "tools/release_servers.py"
+    module = EXAMPLES.parent / "modules/release.json"
+    routes = root / "routes.json"
+    routes.write_bytes(subprocess.check_output(
+        [sys.executable, "-I", "-B", servers, "--routes"], timeout=10))
+    discovered = subprocess.check_output([binary, "mcp", "import", routes], timeout=30)
+    require(json.loads(discovered) == json.loads(module.read_bytes()), "MCP contract drift")
+    binding.write_bytes(subprocess.check_output(
+        [sys.executable, "-I", "-B", servers, "--binding"], timeout=10))
+    result = script("handoff", "--module", module, "--mcp", binding,
+                    "--allow", "release.issue,release.owner,release.builds",
+                    "--parallel-allow", "release.owner,release.builds", args={"id": 12})
+    require(result == {"id": 12, "team": "compiler", "failed": [82]}, "MCP handoff")
     require(script("rank", "--root", EXAMPLES) == [
         {"service": "api", "total": 150}, {"service": "billing", "total": 120},
         {"service": "search", "total": 120}

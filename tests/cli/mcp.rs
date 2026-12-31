@@ -2,6 +2,96 @@ use super::{invoke, run, Workspace};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
+fn python_executable() -> Option<std::path::PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| {
+            dir.join(if cfg!(windows) {
+                "python.exe"
+            } else {
+                "python3"
+            })
+        })
+        .find(|p| p.is_absolute() && p.is_file())
+}
+
+#[test]
+fn handoff_imports_only_selected_schemas_then_calls_three_services() {
+    let Some(python) = python_executable() else {
+        return;
+    };
+    let ws = Workspace::new();
+    let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools");
+    let issue_server = tools.join("issues_server.py");
+    let services = tools.join("release_servers.py");
+    let log = ws.0.join("calls");
+    let providers = json!([
+        {"program":python,"args":["-I","-B",issue_server,"--record","get_issue",log],"tools":{"issue":"get_issue"}},
+        {"program":python,"args":["-I","-B",services,"directory","--record",log],"tools":{"owner":"find_owner"}},
+        {"program":python,"args":["-I","-B",services,"ci","--record",log],"tools":{"builds":"list_builds"}}
+    ]);
+    let routes = json!({"name":"Release","version":"1.0.0","protocolVersion":"2026-07-28","providers":providers});
+    ws.write("routes.json", routes.to_string());
+    let route_path = ws.0.join("routes.json");
+    let import = ["mcp", "import", route_path.to_str().unwrap()];
+    let contract = run(&import);
+    assert_eq!(
+        contract,
+        serde_json::from_slice::<Value>(&fs::read("modules/release.json").unwrap()).unwrap()
+    );
+    assert!(!log.exists());
+    ws.write("module.json", contract.to_string());
+    let module = ws.0.join("module.json");
+    let module = module.to_str().unwrap();
+    let hash = run(&["tools", "--module", module])["module"]["hash"].clone();
+    ws.write(
+        "binding.json",
+        json!({"moduleHash":hash,"protocolVersion":"2026-07-28","providers":providers}).to_string(),
+    );
+    let binding = ws.0.join("binding.json");
+    let args = [
+        "examples/handoff.jlt",
+        "--module",
+        module,
+        "--mcp",
+        binding.to_str().unwrap(),
+        "--args",
+        r#"{"id":12}"#,
+        "--parallel-allow",
+        "release.owner,release.builds",
+        "--allow",
+    ];
+    invoke(
+        &[&args[..], &["release.issue,release.owner"]].concat(),
+        "",
+        false,
+    );
+    assert!(!log.exists());
+    for workers in ["1", "2"] {
+        let result = run(&[
+            &args[..],
+            &[
+                "release.issue,release.owner,release.builds",
+                "--max-workers",
+                workers,
+            ],
+        ]
+        .concat());
+        assert_eq!(result, json!({"failed":[82],"id":12,"team":"compiler"}));
+        let calls = fs::read_to_string(&log).unwrap();
+        let mut lines = calls.lines().collect::<Vec<_>>();
+        if workers == "2" {
+            lines[1..].sort_unstable();
+        }
+        assert_eq!(lines, ["get_issue", "find_owner", "list_builds"]);
+        fs::remove_file(&log).unwrap();
+    }
+    let mut invalid = routes;
+    invalid["providers"][0]["tools"]["issue"] = json!("missing_tool");
+    ws.write("routes.json", invalid.to_string());
+    invoke(&import, "", false);
+    assert!(!log.exists());
+}
+
 #[test]
 fn compose_two_providers_from_a_hundred_method_catalog() {
     let ws = Workspace::new();
@@ -19,16 +109,7 @@ fn compose_two_providers_from_a_hundred_method_catalog() {
         100
     );
     let hash = run(&["tools", "issues.search", "--module", module])["module"]["hash"].clone();
-    let Some(python) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|dir| {
-            dir.join(if cfg!(windows) {
-                "python.exe"
-            } else {
-                "python3"
-            })
-        })
-        .find(|p| p.is_absolute() && p.is_file())
-    else {
+    let Some(python) = python_executable() else {
         return;
     };
     let server = Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/issues_server.py");
@@ -125,16 +206,7 @@ fn module_contracts_are_offline_typed_and_collision_checked() {
 
 #[test]
 fn native_mcp_checks_grants_schemas_and_completion_without_disclosing_provider_logs() {
-    let Some(python) = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|dir| {
-            dir.join(if cfg!(windows) {
-                "python.exe"
-            } else {
-                "python3"
-            })
-        })
-        .find(|p| p.is_absolute() && p.is_file())
-    else {
+    let Some(python) = python_executable() else {
         return;
     };
     let ws = Workspace::new();

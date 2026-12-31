@@ -154,6 +154,7 @@ Nested arrays, bounds checks and nullable lookup are implemented. Extend type ch
 - [x] Load one typed [module contract](modules.md) in the Rust CLI. Check permissions, host routes and the pinned contract before execution.
 - [x] Verify live local stdio calls with two independent providers. Cover paginated discovery, stale schemas, denied calls, malformed and oversized responses, sensitive inputs and results, timeout and lost replies.
 - [x] Route one typed contract across several stdio providers. Check a 100-method catalog and compose dependent calls in one script.
+- [x] Import selected MCP schemas from trusted stdio providers and run the [three-service handoff](examples/handoff.jlt) serially or concurrently.
 - [x] Decode typed JSON and JSON Lines from a pipe, read CSV and text, and fetch host-bound HTTP routes with ordered parallel batches.
 - [x] Run independent file, web and host-approved MCP reads in typed parallel blocks with shared budgets, cancellation and per-call outcomes.
 - [ ] Test interoperability with external SDK servers. Add multi-module loading, persistent sessions and host-managed authentication. Keep credential values outside programs and output.

@@ -68,7 +68,7 @@ pub fn closed<'a>(v: &'a Value, keys: &[&str]) -> Result<&'a Map<String, Value>>
     Ok(obj)
 }
 
-fn ident(s: &str, upper: bool) -> Result<()> {
+pub(crate) fn ident(s: &str, upper: bool) -> Result<()> {
     ensure!(
         s.len() <= 64
             && s.starts_with(|c: char| if upper {
@@ -149,7 +149,7 @@ impl Schemas<'_> {
 }
 
 impl Module {
-    fn parse(spec: &Value, hash: String) -> Result<Self> {
+    pub(crate) fn parse(spec: &Value, hash: String) -> Result<Self> {
         closed(spec, &["name", "version", "types", "methods"])?;
         let name = spec["name"].as_str().context("missing module name")?;
         ident(name, true)?;

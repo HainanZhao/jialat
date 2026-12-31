@@ -802,6 +802,22 @@ jialat eval 'project.test()' --project-root . --test-program "$(command -v cargo
 jialat eval 'project.test()' --project-root . --test-program "$(command -v python3)" --test-args '["-B","-m","unittest","discover","-s","tools"]'
 ```
 
+### Import an MCP contract
+
+`jialat mcp import ROUTES.json` starts the trusted programs listed in a host-supplied file, follows their `tools/list` pages and emits one typed module on stdout. It sends no `tools/call` requests. Use a trusted configuration because the programs run with the current account's OS access.
+
+Try the offline [handoff example](examples/handoff.jlt) from a checkout with an existing `target` directory.
+
+```sh
+python3 -I -B tools/release_servers.py --routes > target/routes.json
+jialat mcp import target/routes.json > target/release-tools.json
+jialat inspect examples/handoff.jlt --module target/release-tools.json
+```
+
+The routes file contains `name`, `version`, `protocolVersion` and a `providers` array. Each provider supplies an absolute `program`, fixed `args` and a `tools` object mapping local method names to MCP tool names. Only selected tools appear in the output. The importer accepts closed required records, arrays, strings, integers and booleans. Unsupported constraints, missing tools and ambiguous routes fail the import. Generated record names follow discovery order. Each provider has a 30-second timeout.
+
+Review the contract before use. To make the execution binding, keep `providers` and `protocolVersion` and replace `name` and `version` with `moduleHash` from the inspected module. The demo's `--binding` option pins the [checked-in module](modules/release.json). The script fetches an issue first and uses its component for both the directory and build queries. Use `--max-workers 1` to serialize those queries.
+
 ### Call an MCP tool
 
 An agent can inspect a typed [contract](modules/issues.json) and check its

@@ -17,6 +17,8 @@ use std::{
 
 pub(crate) const VERSION: &str = "2026-07-28";
 const MAX_FRAME: usize = 1024 * 1024;
+mod import;
+pub use import::import;
 
 pub struct Binding {
     pub(crate) binding_hash: String,
@@ -37,21 +39,13 @@ impl Binding {
         let mut providers = Vec::new();
         if let Some(list) = v.get("providers") {
             module::closed(&v, &["moduleHash", "protocolVersion", "providers"])?;
-            let list = list.as_array().context("expected MCP provider list")?;
-            ensure!(
-                (1..=128).contains(&list.len()),
-                "expected 1 to 128 providers"
-            );
-            for item in list {
-                module::closed(item, &["program", "args", "tools"])?;
-                providers.push(Provider::parse(contract, item)?);
-            }
+            providers = Provider::list(list)?;
         } else {
             module::closed(
                 &v,
                 &["moduleHash", "program", "args", "tools", "protocolVersion"],
             )?;
-            providers.push(Provider::parse(contract, &v)?);
+            providers.push(Provider::parse(&v)?);
         }
         ensure!(
             v["moduleHash"] == contract.hash,
@@ -61,6 +55,15 @@ impl Binding {
             v["protocolVersion"] == VERSION,
             "unsupported MCP protocol version"
         );
+        for provider in &providers {
+            ensure!(
+                provider
+                    .tools
+                    .keys()
+                    .all(|key| contract.methods.contains_key(key)),
+                "unknown module route"
+            );
+        }
         for key in contract.methods.keys() {
             let count = providers
                 .iter()
@@ -100,7 +103,21 @@ impl Binding {
 }
 
 impl Provider {
-    fn parse(contract: &Module, v: &Value) -> Result<Self> {
+    fn list(list: &Value) -> Result<Vec<Self>> {
+        let list = list.as_array().context("expected MCP provider list")?;
+        ensure!(
+            (1..=128).contains(&list.len()),
+            "expected 1 to 128 providers"
+        );
+        list.iter()
+            .map(|item| {
+                module::closed(item, &["program", "args", "tools"])?;
+                Self::parse(item)
+            })
+            .collect()
+    }
+
+    fn parse(v: &Value) -> Result<Self> {
         let program = v["program"]
             .as_str()
             .context("expected MCP executable")?
@@ -112,7 +129,7 @@ impl Provider {
             serde_json::from_value(v["tools"].clone()).context("invalid MCP routes")?;
         let mut targets = BTreeSet::new();
         for (key, target) in &tools {
-            ensure!(contract.methods.contains_key(key), "unknown module route");
+            module::ident(key, false)?;
             ensure!(
                 (1..=128).contains(&target.len())
                     && target
@@ -161,6 +178,7 @@ impl Provider {
             let params = json!({"name":target,"arguments":arguments});
             let mut result = peer.request("tools/call", params)?;
             match &peer.ticket {
+                Ticket::DiscoveryOnly => bail!("unexpected MCP dispatch during import"),
                 Ticket::Serial(_) => limits::received_reply(),
                 Ticket::Parallel(call) => call.replied(),
             }
@@ -184,6 +202,7 @@ impl Provider {
 }
 
 enum Ticket {
+    DiscoveryOnly,
     Serial(Arc<()>),
     Parallel(crate::parallel::Call),
 }
@@ -208,6 +227,7 @@ impl Peer {
         let frame = crate::json::bounded(&request, MAX_FRAME)?;
         if method == "tools/call" {
             match &self.ticket {
+                Ticket::DiscoveryOnly => bail!("tool dispatch disabled during import"),
                 Ticket::Serial(ticket) => limits::dispatch(ticket)?,
                 Ticket::Parallel(call) => call.dispatch()?,
             }
@@ -241,6 +261,26 @@ impl Peer {
     }
 
     fn discover(&mut self, target: &str, spec: &Method) -> Result<()> {
+        let mut found = false;
+        self.list(|name, tool| {
+            if name == target {
+                for (key, want) in [
+                    ("inputSchema", &spec.input_schema),
+                    ("outputSchema", &spec.output_schema),
+                ] {
+                    let schema = tool.get_mut(key).context("missing MCP schema")?;
+                    normalize(schema, 0)?;
+                    ensure!(schema == want, "MCP schema mismatch");
+                }
+                found = true;
+            }
+            Ok(())
+        })?;
+        ensure!(found, "missing MCP tool");
+        Ok(())
+    }
+
+    fn list(&mut self, mut visit: impl FnMut(&str, &mut Value) -> Result<()>) -> Result<()> {
         let mut params = json!({});
         let mut cursors = BTreeSet::new();
         let mut names = BTreeSet::new();
@@ -260,19 +300,9 @@ impl Peer {
                         && names.insert(name.clone()),
                     "duplicate or invalid MCP tool"
                 );
-                if name == target {
-                    for (key, want) in [
-                        ("inputSchema", &spec.input_schema),
-                        ("outputSchema", &spec.output_schema),
-                    ] {
-                        let schema = tool.get_mut(key).context("missing MCP schema")?;
-                        normalize(schema, 0)?;
-                        ensure!(schema == want, "MCP schema mismatch");
-                    }
-                }
+                visit(&name, tool)?;
             }
             let Some(next) = page.get("nextCursor") else {
-                ensure!(names.contains(target), "missing MCP tool");
                 return Ok(());
             };
             let cursor = next.as_str().context("invalid MCP cursor")?;
